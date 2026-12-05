@@ -1,0 +1,12 @@
+# Local credentials, environments and generated caches
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+__pycache__/
+.venv/
+node_modules/
+~$*.docx
+.DS_Store
+Thumbs.db
