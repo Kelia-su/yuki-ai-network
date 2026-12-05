@@ -408,7 +408,7 @@ Retries and reassignments of a work_unit_id settle at most once. Valid leases an
 
 Token price alone cannot determine network size. Participation depends on electricity, whole-system power, depreciation, utilization, connectivity and preferences. For sensitivity analysis only, assume 145 W at the wall, USDT 0.07857143/kWh, USDT 200 capital cost, three-year straight-line depreciation and zero residual value. Daily cost is approximately USDT 0.4561, excluding connectivity, maintenance and downtime. The earlier 145 W GPU / USDT 0.5571 daily claim lacked whole-system and capital assumptions and is not treated as a measurement.
 
-Denomination convention: all former CNY examples use a fixed illustrative conversion of 7 CNY per 1 USDT. This is a modeling convention, not a live exchange rate or a guarantee of fiat parity. USDT is used only to report costs and assumed prices; it is not an additional network reward asset or a commitment to accept payments. Actual spending must use applicable settlement-date rates and fees.
+All monetary cost and hypothetical-price examples are stated in USDT. They are planning assumptions, not verified supplier quotations or earnings forecasts. USDT is a reporting denomination, while YUKI remains the sole proposed network reward asset.
 
 | Assumed Price (USDT/YUKI) | Initial Net Rewards: 990 YUKI/day | Tail Net Rewards: 49.5 YUKI/day |
 | --- | --- | --- |
@@ -418,7 +418,7 @@ Denomination convention: all former CNY examples use a fixed illustrative conver
 
 Table 11. Cost Sensitivity (Neither a Price Forecast nor Hardware Advice)
 
-The theoretical equivalent-device upper bound is net contributor rewards×assumed price/daily device cost. This predicts neither actual online nodes nor reward liquidity. Table 11 uses 990 net YUKI/day in month one and approximately USDT 0.4561/device/day. Costs and assumed YUKI prices are converted using the same basis; device-equivalent figures use unrounded inputs. Tail rewards are only 49.5 net YUKI/day. Long-term availability depends on voluntary supply and funded operations; perpetual capacity is not promised.
+The theoretical equivalent-device upper bound is net contributor rewards×assumed price/daily device cost. This predicts neither actual online nodes nor reward liquidity. Table 11 uses 990 net YUKI/day in month one and approximately USDT 0.4561/device/day. Device-equivalent figures use unrounded cost and price assumptions. Tail rewards are only 49.5 net YUKI/day. Long-term availability depends on voluntary supply and funded operations; perpetual capacity is not promised.
 
 ### 16.8 Supply and Inflation
 
@@ -603,7 +603,7 @@ Before publishing on GitHub, remove secrets, personal information and sensitive 
 
 ## 26. Initial Budget and Funding Uses
 
-The earlier infrastructure range is approximately USDT 0–38.57/month; the technical design's earlier estimate is approximately USDT 11.43–27.14/month on the same conversion basis. Both are unverified control-plane examples, not full operating commitments. Existing equipment still incurs electricity, depreciation and opportunity costs. Include VPS, database backups, object storage/egress, GPU verification and aggregation, retries, community-node costs, audits, labor, legal and privacy work. Verify prices and capabilities before procurement and launch.
+The earlier infrastructure range is approximately USDT 0–38.57/month; the technical design's earlier estimate is approximately USDT 11.43–27.14/month. Both are unverified control-plane examples, not full operating commitments. Existing equipment still incurs electricity, depreciation and opportunity costs. Include VPS, database backups, object storage/egress, GPU verification and aggregation, retries, community-node costs, audits, labor, legal and privacy work. Verify prices and capabilities before procurement and launch.
 
 Only funded, spendable and lawful resources enter the budget. Token prices, future liquidity and locked allocations are not cash:
 
@@ -685,7 +685,7 @@ The community supplies verifiable computation; the network trains and shares usa
 
 Version 0.7 retains community GPU collaboration, open self-developed models, YUKI rewards and capacity-gated chat, while removing points and dual assets. It corrects verification, settlement, aggregation, capacity, privacy, funding and compliance boundaries. Tables 17–21 replace earlier historical change tables so retired rules are not presented as current design.
 
-December 6, 2026 denomination update: costs, operating-budget examples and Table 11 price assumptions are expressed in USDT using a fixed illustrative conversion. Underlying economic amounts, device-equivalent examples, YUKI issuance and reward rules are unchanged.
+December 6, 2026 denomination update: costs, operating-budget examples and Table 11 price assumptions are expressed in USDT. Device-equivalent examples, YUKI issuance and reward rules are unchanged.
 
 | Original Location | Finding | v0.7 Revision |
 | --- | --- | --- |
