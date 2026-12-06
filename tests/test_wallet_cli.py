@@ -1,4 +1,4 @@
-"""End-to-end wallet CLI: create, fund, offline sign, submit, replay, history."""
+﻿"""End-to-end wallet CLI: create, fund, offline sign, submit, replay, history."""
 
 from __future__ import annotations
 
@@ -54,6 +54,10 @@ def test_wallet_offline_signing_flow(tmp_path):
     assert records[0]["source"] == "offline"
     assert records[0]["nonce"] == 0
     assert records[0]["txid"] == payload["txid"]
+    assert main(["wallet", "history", "--state", str(state), "--verify"]) == 0
+    tampered = history.read_text(encoding="utf-8").replace("\"5.00000000\"", "\"9.00000000\"")
+    history.write_text(tampered, encoding="utf-8")
+    assert main(["wallet", "history", "--state", str(state), "--verify"]) == 1
 
 
 def test_wallet_rejects_unknown_recipient(tmp_path):

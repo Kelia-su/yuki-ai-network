@@ -199,11 +199,50 @@ def _history_path(state: Path) -> Path:
     return state.with_suffix(state.suffix + ".history.jsonl")
 
 
+def _record_hash(record: dict) -> str:
+    import hashlib
+
+    payload = {key: value for key, value in record.items() if key != "hash"}
+    return hashlib.sha256(
+        canonical.tagged(b"YUKI/v0.7/wallet-history", canonical.canonical_json(payload))
+    ).hexdigest()
+
+
 def _append_history(state: Path, record: dict) -> None:
+    """Append a hash-chained record: each entry commits to the previous one."""
+    import hashlib
+
     path = _history_path(state)
     path.parent.mkdir(parents=True, exist_ok=True)
+    prev = hashlib.sha256(b"genesis").hexdigest()
+    if path.exists() and path.stat().st_size:
+        last = json.loads(path.read_text(encoding="utf-8").splitlines()[-1])
+        prev = last["hash"]
+    entry = {**record, "prev": prev}
+    entry["hash"] = _record_hash(entry)
     with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def verify_history(path: Path) -> tuple[bool, int, str]:
+    """Recompute the chain.  Detects edits, deletions and reordering."""
+    import hashlib
+
+    if not path.exists():
+        return True, 0, "no history"
+    prev = hashlib.sha256(b"genesis").hexdigest()
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for index, line in enumerate(lines):
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            return False, index, "record is not valid JSON"
+        if record.get("prev") != prev:
+            return False, index, "previous-hash mismatch (record inserted, removed or reordered)"
+        if record.get("hash") != _record_hash(record):
+            return False, index, "record hash mismatch (record edited)"
+        prev = record["hash"]
+    return True, len(lines), "ok"
 
 
 def _txid(envelope: TransferEnvelope, signature) -> str:
@@ -294,6 +333,10 @@ def cmd_submit(args: argparse.Namespace) -> int:
 
 def cmd_history(args: argparse.Namespace) -> int:
     path = _history_path(Path(args.state))
+    if getattr(args, "verify", False):
+        ok, count, reason = verify_history(path)
+        print(f"history chain: {'OK' if ok else 'BROKEN'} ({count} record(s), {reason})")
+        return 0 if ok else 1
     if not path.exists():
         print(f"no transaction history at {path}")
         return 0
@@ -382,6 +425,7 @@ def register(subparsers) -> None:
     history = wallet_sub.add_parser("history", help="print the local transaction log")
     history.add_argument("--state", default="wallet-state.json")
     history.add_argument("--limit", type=int, default=0)
+    history.add_argument("--verify", action="store_true", help="check the hash chain")
     history.set_defaults(func=cmd_history)
 
     fund = wallet_sub.add_parser("fund", help="test faucet for the local state file")
