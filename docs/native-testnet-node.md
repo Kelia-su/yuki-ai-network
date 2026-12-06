@@ -27,7 +27,7 @@ The production-intent path is:
    compares float64 deltas element-wise, and persists work only on a pass.
 5. `NativeNode.seal_training_window(...)` seals a window from stored audited
    weights using the existing `SettlementEngine.freeze` path and
-   `issuance.PoolShares.l0()`: 99% user allocation, 1% treasury, floor8 rules,
+   `issuance.PoolShares.l0()`: 99% user allocation, 1% treasury, floor12 rules,
    original day cap and persisted window cap. The manifest, user rewards and
    treasury payout are written atomically.
 

@@ -26,7 +26,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-It implements the issuance schedule, pool settlement arithmetic (1% fee, floor8, ineligible shares left unissued), frozen manifests with Merkle inclusion proofs, idempotent execution with reorg retry, native accounts with nonce/replay protection and hybrid key rotation, labelled wallet derivation, encrypted backups, lease fencing, event replay and quota reservations, plus a small measured training loop (numpy softmax LM, FedAvg, checkpoint resume) whose effective tokens feed settlement instead of declared numbers.
+It implements the issuance schedule, pool settlement arithmetic (1% fee, floor12, ineligible shares left unissued), frozen manifests with Merkle inclusion proofs, idempotent execution with reorg retry, native accounts with nonce/replay protection and hybrid key rotation, labelled wallet derivation, encrypted backups, lease fencing, event replay and quota reservations, plus a small measured training loop (numpy softmax LM, FedAvg, checkpoint resume) whose effective tokens feed settlement instead of declared numbers.
 
 The newer [text training path](docs/text-lm.md) trains a real byte-level causal Transformer, measures held-out loss, and safely resumes model/optimizer checkpoints. A local 478,976-parameter GPU experiment reduced validation loss from 5.759 to 2.355 after 500 steps; this is a small-model learning result, not a chat-quality claim. Install the optional training dependency with `pip install -e .[train]`. The original numpy demo remains available for accounting experiments.
 

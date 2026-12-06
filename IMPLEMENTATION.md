@@ -106,7 +106,7 @@ Settlement scenarios (all eligible, 1% fee, L0):
 | D5 | 2 | 100 / 1,000 | 980 | 9.8 | 97.02 |
 | D6 | 150 | 100 / 1,000 | 50 | 0.5 | 4.95 |
 
-The treasury formula is the one in §16.5 — `F_p = floor8(ΣR_i / 99)` — not "1% of
+The treasury formula is the one in §16.5 — `F_p = floor12(ΣR_i / 99)` — not "1% of
 gross". Those coincide only when every account is eligible; when someone is
 ineligible the difference is exactly the unissued allowance, and the tests pin
 both behaviours.
@@ -115,7 +115,7 @@ both behaviours.
 
 | Requirement | Where enforced | Test |
 | --- | --- | --- |
-| Amounts floored at 8 decimals, remainders unissued | `units.floor8`, `settlement.freeze` | `test_issuance.py::test_floor8_floors_and_never_rounds_up` |
+| Amounts floored at 12 decimals, remainders unissued | `units.floor_amount`, `settlement.freeze` | `test_issuance.py::test_floor8_floors_and_never_rounds_up` |
 | No floats anywhere in money | `units._to_decimal`, `canonical._reject_floats` | `test_issuance.py::test_rejects_excess_precision_and_floats` |
 | Ineligible accounts stay in the denominator | `SettlementEngine.freeze` | `test_ineligible_accounts_stay_in_the_denominator` |
 | Issuance never exceeds the pool budget | `freeze` invariant + `unissued` | `test_issuance_never_exceeds_the_pool_budget` |
@@ -329,14 +329,14 @@ Three findings:
 
 ## 11. Twelve-decimal amounts, blocks and pool mode
 
-**Precision.** The whitepaper fixes eight decimals (Section 16.4(4)). The
-prototype now uses **twelve** (`units.DECIMALS = 12`), because tail issuance is
-50 YUKI/day shared by 100 blocks and then by every miner in a block: at eight
-decimals a share of 1e-9 floors to zero and the miner is paid nothing for real
-work. Twelve decimals moves that cliff 10,000x further out (1e-12 resolution).
-This is a deliberate deviation from the publication and must be restated in the
-whitepaper before any issuance claim; the operator is not silently rewriting
-Section 16.4.
+**Precision.** Amounts use **twelve** decimals (`units.DECIMALS = 12`), and
+Section 16.4(4) of the whitepaper now says so as well. The earlier draft fixed
+eight decimals, which is not enough for tail issuance: 50 YUKI/day is shared by
+100 blocks and then by every miner in a block, so a share of 1e-9 would floor to
+zero and real work would be paid nothing. Twelve decimals moves that cliff
+10,000x further out (1e-12 resolution). The settlement formula is now written
+`floor12`; the code keeps `floor8` only as an alias of `floor_amount` so older
+scripts keep working.
 
 **Blocks.** A day is cut into `BLOCKS_PER_DAY = 100` settlement windows of 864
 seconds. Each block has its own gross budget (`daily_cap / 100`), its own frozen

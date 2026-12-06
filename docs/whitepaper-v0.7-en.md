@@ -377,7 +377,7 @@ Table 8. YUKI Allocation
 
 (3) For a pool with effective work, its gross budget is D(m)×pool share. Distribute after the 1% fee using the frozen denominator. Ineligible shares remain unissued, never redistributed. The fee is included only in proportion to actual issuance, as specified below.
 
-(4) Round down to units of 10^−8 YUKI. Remainders are unissued and never carried over. Check eligibility and previously executed instructions for every account and hash the frozen manifest.
+(4) Round down to units of 10^−12 YUKI (twelve decimals). Twelve places are required because tail issuance is 50 YUKI per day shared by 100 blocks and by every miner in a block: at eight places a share of 1e-9 floors to zero and the work is paid nothing. Remainders are unissued and never carried over. Check eligibility and previously executed instructions for every account and hash the frozen manifest.
 
 (5) Execute minting or transfer and mark it pending. Confirm only after the chosen network's preannounced finality conditions pass. On timeout, inspect the original transaction and retry idempotently; local failure must not cause duplicate minting.
 
@@ -400,7 +400,7 @@ The examples assume L0, all recipients eligible, a 1% fee and one training famil
 
 Table 9. Six Settlement Scenarios
 
-Let G_p be a nonempty pool's gross budget and s_i=w_i/Σw. An eligible account receives R_i=floor8(0.99×G_p×s_i); an ineligible account receives zero but remains in the denominator. Treasury issuance is F_p=floor8(ΣR_i/99), so actual gross issuance A_p=ΣR_i+F_p≤G_p and unissued allowance=G_p−A_p. Here floor8 rounds down to eight decimal places. With all accounts eligible and no rounding, the treasury receives 1% of G_p. D1 pays the example user 99, rather than 100, YUKI.
+Let G_p be a nonempty pool's gross budget and s_i=w_i/Σw. An eligible account receives R_i=floor12(0.99×G_p×s_i); an ineligible account receives zero but remains in the denominator. Treasury issuance is F_p=floor12(ΣR_i/99), so actual gross issuance A_p=ΣR_i+F_p≤G_p and unissued allowance=G_p−A_p. Here floor12 rounds down to twelve decimal places. With all accounts eligible and no rounding, the treasury receives 1% of G_p. D1 pays the example user 99, rather than 100, YUKI.
 
 ### 16.6 Recognizing Effective Work
 
