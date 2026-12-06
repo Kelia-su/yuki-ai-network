@@ -287,6 +287,9 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--backup", action="store_true", help="also exercise an encrypted wallet backup")
     demo.set_defaults(func=cmd_demo)
 
+    from . import wallet_cli
+    wallet_cli.register(sub)
+
     verify = sub.add_parser("verify", help="run offline consistency self-checks")
     verify.set_defaults(func=cmd_verify)
 

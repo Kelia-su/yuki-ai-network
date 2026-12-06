@@ -742,6 +742,67 @@ class AccountRegistry:
         account = self._require(address)
         account.revoked = True
 
+    # -- persistence (wallet CLI state file) -------------------------------
+
+    def export_state(self) -> dict:
+        """Serialise chain state to JSON-friendly data (amounts stay strings)."""
+        return {
+            "network": self.network,
+            "chain_id": self.chain_id,
+            "suite": self.suite,
+            "height": self._height,
+            "minted": units.format_amount(self.minted),
+            "burned": units.format_amount(self.burned),
+            "fees": units.format_amount(self.fees_collected),
+            "accounts": [
+                {
+                    "address": account.address.hex(),
+                    "key_version": account.key_version,
+                    "public_key": account.public_key.to_bytes().hex(),
+                    "nonce": account.next_nonce,
+                    "balance": units.format_amount(account.balance),
+                    "revoked": account.revoked,
+                    "created_at": account.created_at,
+                }
+                for account in self._accounts.values()
+            ],
+        }
+
+    @classmethod
+    def import_state(cls, data: dict) -> "AccountRegistry":
+        registry = cls(
+            network=data["network"],
+            chain_id=int(data["chain_id"]),
+            suite=data["suite"],
+            height=int(data["height"]),
+        )
+        registry.minted = Decimal(data.get("minted", "0"))
+        registry.burned = Decimal(data.get("burned", "0"))
+        registry.fees_collected = Decimal(data.get("fees", "0"))
+        for item in data.get("accounts", []):
+            public_key = HybridPublicKey.from_bytes(bytes.fromhex(item["public_key"]))
+            address = bytes.fromhex(item["address"])
+            registry._accounts[address] = _Account(
+                address=address,
+                network=registry.network,
+                suite=registry.suite,
+                key_version=int(item["key_version"]),
+                public_key=public_key,
+                next_nonce=int(item["nonce"]),
+                balance=Decimal(item["balance"]),
+                created_at=int(item.get("created_at", 0)),
+                revoked=bool(item.get("revoked", False)),
+                key_history=[
+                    KeyRecord(
+                        key_version=int(item["key_version"]),
+                        public_key=public_key,
+                        suite=registry.suite,
+                        activated_at=int(item.get("created_at", 0)),
+                    )
+                ],
+            )
+        return registry
+
     # -- helpers -----------------------------------------------------------
 
     def _validate_common(
