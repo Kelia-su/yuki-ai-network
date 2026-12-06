@@ -26,7 +26,13 @@ from pathlib import Path
 from . import canonical, units
 from .crypto.hybrid import HybridKeyPair, HybridPublicKey, HybridSignature, verify as hybrid_verify
 
+#: Version 1 is the original account/unit/token/artefact envelope.  It does not
+#: bind a task or a fixed task-spec digest, so the pool rejects it for settlement.
+#: Version 2 adds those fields and uses its own signing context; a v1 signature is
+#: never reinterpreted as v2.
 SIGN_CTX = b"YUKI/v0.7/share"
+SIGN_CTX_V2 = b"YUKI/v0.8/share"
+SHARE_VERSION = 2
 
 
 class ShareError(ValueError):
@@ -49,6 +55,10 @@ class Share:
     tokens: int
     evidence_digest: bytes
     device: str = ""
+    #: Version 2 binding.  Both fields must be present together; leaving both
+    #: empty produces the legacy v1 envelope, which is transport-only.
+    task_id: str = ""
+    spec_digest: str = ""
 
     def __post_init__(self) -> None:
         canonical.fixed(self.account, 32, field="account")
@@ -59,22 +69,51 @@ class Share:
             raise ShareError("tokens must be positive")
         if self.evidence_digest == b"\x00" * 32:
             raise ShareError("evidence digest must be a real hash, not zeros")
+        if bool(self.task_id) != bool(self.spec_digest):
+            raise ShareError("task_id and spec_digest must be set together")
+        if self.spec_digest and (
+            len(self.spec_digest) != 64
+            or any(char not in "0123456789abcdef" for char in self.spec_digest)
+        ):
+            raise ShareError("spec_digest must be a 64-character lowercase sha256 hex digest")
+
+    @property
+    def version(self) -> int:
+        return SHARE_VERSION if self.task_id else 1
+
+    def signing_context(self) -> bytes:
+        return SIGN_CTX_V2 if self.version == SHARE_VERSION else SIGN_CTX
 
     def payload(self) -> dict:
+        if self.version == 1:
+            return {
+                "domain": "yuki-share/v1",
+                "account": self.account.hex(),
+                "work_unit_id": self.work_unit_id,
+                "tokens": int(self.tokens),
+                "evidence_digest": self.evidence_digest.hex(),
+                "device": self.device,
+            }
         return {
-            "domain": "yuki-share/v1",
+            "domain": "yuki-share/v2",
+            "version": SHARE_VERSION,
             "account": self.account.hex(),
             "work_unit_id": self.work_unit_id,
             "tokens": int(self.tokens),
             "evidence_digest": self.evidence_digest.hex(),
             "device": self.device,
+            "task_id": self.task_id,
+            "spec_digest": self.spec_digest,
         }
 
     def signing_message(self) -> bytes:
-        return canonical.tagged(SIGN_CTX, canonical.canonical_json(self.payload()))
+        return canonical.tagged(self.signing_context(), canonical.canonical_json(self.payload()))
 
     def sign(self, key_pair: HybridKeyPair) -> "SignedShare":
-        return SignedShare(share=self, signature=key_pair.sign(self.signing_message(), ctx=SIGN_CTX))
+        return SignedShare(
+            share=self,
+            signature=key_pair.sign(self.signing_message(), ctx=self.signing_context()),
+        )
 
     @property
     def weight(self):
@@ -87,7 +126,12 @@ class SignedShare:
     signature: HybridSignature
 
     def verify(self, public_key: HybridPublicKey) -> None:
-        hybrid_verify(public_key, self.share.signing_message(), self.signature, ctx=SIGN_CTX)
+        hybrid_verify(
+            public_key,
+            self.share.signing_message(),
+            self.signature,
+            ctx=self.share.signing_context(),
+        )
 
 
 class ShareLedger:

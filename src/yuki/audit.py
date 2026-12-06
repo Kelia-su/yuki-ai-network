@@ -1,4 +1,4 @@
-﻿"""Task-locked shares, deterministic replay and audit records.
+"""Task-locked shares, deterministic replay and audit records.
 
 The gap this closes: a miner could submit a self-consistent result that does not
 belong to the task it claimed.  Signatures and hashes cannot detect that, because
@@ -90,6 +90,11 @@ class TaskSpec:
             canonical.tagged(b"YUKI/v0.7/task-spec", canonical.canonical_json(self.to_dict()))
         ).hexdigest()
 
+    @property
+    def work_units(self) -> int:
+        """Task-derived work: every step predicts ``batch`` targets."""
+        return self.steps * self.batch
+
 
 def delta_digest(delta: Mapping[str, np.ndarray]) -> str:
     """Canonical digest of a parameter delta, shape-aware and order-stable."""
@@ -114,6 +119,11 @@ class Submission:
     signature: bytes = b""
     status: str = RECEIVED
     reason: str = ""
+    #: Optional per-work binding.  The pool always fills these; legacy callers
+    #: that leave them empty retain the old (account, task)-scoped behaviour.
+    work_unit_id: str = ""
+    spec_digest: str = ""
+    artefact_digest: bytes = b""
 
 
 @dataclass
@@ -127,10 +137,10 @@ class AuditStats:
 
     def to_dict(self) -> dict:
         return {
-            "max_abs": self.max_abs,
-            "mean_abs": self.mean_abs,
-            "max_rel": self.max_rel,
-            "mean_rel": self.mean_rel,
+            "max_abs": canonical.decimal_text(self.max_abs),
+            "mean_abs": canonical.decimal_text(self.mean_abs),
+            "max_rel": canonical.decimal_text(self.max_rel),
+            "mean_rel": canonical.decimal_text(self.mean_rel),
             "tensors": self.tensors,
             "elements": self.elements,
         }
@@ -222,6 +232,12 @@ class Auditor:
     def submit(self, submission: Submission, spec: TaskSpec) -> AuditRecord:
         if submission.task_id != spec.task_id:
             raise AuditError(f"submission is for task {submission.task_id}, not {spec.task_id}")
+        if submission.spec_digest and submission.spec_digest != spec.digest:
+            raise AuditError("submission spec digest does not match the fixed task spec")
+        if submission.work_unit_id and not submission.spec_digest:
+            raise AuditError("a bound work unit must carry its fixed spec digest")
+        if submission.artefact_digest:
+            canonical.fixed(submission.artefact_digest, 32, field="artefact_digest")
         actual = delta_digest(submission.delta)
         if actual != submission.claimed_digest:
             raise AuditError("claimed delta digest does not match the submitted parameters")

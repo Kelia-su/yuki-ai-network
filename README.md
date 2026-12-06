@@ -2,7 +2,7 @@
 
 A proposed community-driven distributed AI training network.
 
-**Status: research and design documentation.** This repository does not yet provide a verified production implementation, a live token issuance system, a public testnet, or an available chat service. Described controls and milestones are requirements, not claims of completion.
+**Status: research, local training and native testnet prototypes.** This repository does not yet provide a verified production implementation, a live token issuance system, a public testnet, or an available chat service. Implementation and measured results are distinguished from proposed controls below.
 
 ## Read the v0.7 whitepaper
 
@@ -23,12 +23,14 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m yuki verify     # reproduces the published schedule numbers
 .\.venv\Scripts\python.exe -m yuki demo       # registration, signed transfer, frozen settlement, finality
 .\.venv\Scripts\python.exe -m yuki train      # measured training -> settlement weights
-.\.venv\Scripts\python.exe -m pytest          # 134 tests
+.\.venv\Scripts\python.exe -m pytest
 ```
 
 It implements the issuance schedule, pool settlement arithmetic (1% fee, floor8, ineligible shares left unissued), frozen manifests with Merkle inclusion proofs, idempotent execution with reorg retry, native accounts with nonce/replay protection and hybrid key rotation, labelled wallet derivation, encrypted backups, lease fencing, event replay and quota reservations, plus a small measured training loop (numpy softmax LM, FedAvg, checkpoint resume) whose effective tokens feed settlement instead of declared numbers.
 
-It is **not** a network, a consensus client, a training system or a production implementation. There is no peer-to-peer transport, no on-chain settlement, no verified training, no inference service and no real asset. Contribution weights are asserted inputs, not measured computation. Test YUKI has no value.
+The newer [text training path](docs/text-lm.md) trains a real byte-level causal Transformer, measures held-out loss, and safely resumes model/optimizer checkpoints. A local 478,976-parameter GPU experiment reduced validation loss from 5.759 to 2.355 after 500 steps; this is a small-model learning result, not a chat-quality claim. Install the optional training dependency with `pip install -e .[train]`. The original numpy demo remains available for accounting experiments.
+
+The native testnet library adds durable accounts, signed transfers and single-producer blocks. `native_rpc` provides a loopback integration API; `exchange_sandbox` tests signed withdrawal retries and reversible deposit observations. See [implementation evidence and limits](IMPLEMENTATION.md#12-native-testnet-and-measured-text-training-2026-12-06). These local components do not provide peer-to-peer consensus, a public testnet, an inference service, an exchange listing or a production asset. Test YUKI has no value.
 
 ### Running instance
 

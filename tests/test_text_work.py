@@ -1,0 +1,380 @@
+"""Stage-3: real tiny text segment -> replay audit -> sealed settlement.
+
+The training fixture is deliberately tiny.  These tests prove the plumbing and
+the audit verdict, not model quality or production-scale audit cost.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from yuki import SIGNATURE_SUITE, canonical, text_lm, text_work
+from yuki.accounts import registration_message
+from yuki.crypto.address import address_commitment
+from yuki.crypto.hybrid import HybridKeyPair
+from yuki.native_node import (
+    BudgetExceeded,
+    FreezeNotAllowed,
+    NativeNode,
+    NativeNodeError,
+)
+
+
+def register(node, key_pair):
+    message = registration_message(
+        key_pair.public_key,
+        network=node.network,
+        suite=SIGNATURE_SUITE,
+        activation_height=node.status()["height"],
+    )
+    proof = key_pair.sign(message, ctx=canonical.MLDSA_CTX_POP)
+    address = node.register(key_pair.public_key, proof)
+    assert address == address_commitment(
+        key_pair.public_key, network=node.network, suite=SIGNATURE_SUITE
+    )
+    return address
+
+
+def make_node(path, *, producer, treasury_account=None):
+    return NativeNode(
+        path,
+        network="yuki-testnet",
+        producer_key=producer,
+        treasury_account=treasury_account,
+    )
+
+
+@pytest.fixture(scope="module")
+def text_fixture(tmp_path_factory):
+    root = tmp_path_factory.mktemp("text-work")
+    corpus_path = root / "corpus.txt"
+    corpus_path.write_text(
+        (
+            "Alice was beginning to get very tired of sitting by her sister. "
+            "The rabbit hole went straight on like a tunnel for some way. "
+        )
+        * 4,
+        encoding="utf-8",
+    )
+    cfg = text_lm.TrainingConfig(
+        context=8,
+        n_layer=1,
+        n_head=1,
+        d_model=8,
+        d_ff=16,
+        batch=2,
+        eval_batch=2,
+        lr=1e-2,
+        precision="float64",
+        seed=77,
+    )
+    corpus = text_lm.load_corpus(corpus_path)
+    baseline_path = root / "baseline.pt"
+    text_lm.train(
+        corpus,
+        cfg,
+        steps=1,
+        checkpoint_path=baseline_path,
+        report_path=None,
+        device="cpu",
+    )
+    loaded = text_lm.load_checkpoint(
+        baseline_path, expected_config=cfg, expected_corpus_sha256=corpus.sha256
+    )
+    alice_key = HybridKeyPair.from_seeds(b"\x01" * 32, b"\x02" * 32)
+    treasury_key = HybridKeyPair.from_seeds(b"\x03" * 32, b"\x04" * 32)
+    alice = address_commitment(
+        alice_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
+    )
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
+    )
+    assignment = text_work.TextWorkAssignment(
+        task_id="tiny-text-segment-1",
+        account=alice,
+        config=cfg,
+        corpus_sha256=corpus.sha256,
+        baseline_file_sha256=text_lm.checkpoint_sha256(baseline_path),
+        baseline_weights_digest=str(loaded.payload["weights_digest"]),
+        start_step=1,
+        end_step=2,
+    )
+    worker = text_work.run_worker_segment(
+        assignment,
+        baseline_path=baseline_path,
+        corpus_path=corpus_path,
+        work_dir=root / "worker",
+    )
+    evidence = Path(worker.evidence_path).read_bytes()
+    share = text_work.build_signed_share(
+        assignment, evidence_digest=worker.evidence_digest, key_pair=alice_key
+    )
+    return SimpleNamespace(
+        root=root,
+        corpus_path=corpus_path,
+        baseline_path=baseline_path,
+        assignment=assignment,
+        worker=worker,
+        evidence=evidence,
+        share=share,
+        alice=alice,
+        alice_key=alice_key,
+        treasury=treasury,
+        treasury_key=treasury_key,
+    )
+
+
+def _prepare_node(tmp_path, fixture):
+    producer = HybridKeyPair.generate()
+    node = make_node(
+        tmp_path / "node.db",
+        producer=producer,
+        treasury_account=fixture.treasury,
+    )
+    assert register(node, fixture.alice_key) == fixture.alice
+    assert register(node, fixture.treasury_key) == fixture.treasury
+    return node, producer
+
+
+def _submit(node, fixture, auditor_name):
+    return node.submit_text_work_result(
+        fixture.assignment,
+        baseline_path=fixture.baseline_path,
+        corpus_path=fixture.corpus_path,
+        evidence_bytes=fixture.evidence,
+        signed_share=fixture.share,
+        public_key=fixture.alice_key.public_key,
+        auditor_dir=fixture.root / auditor_name,
+        settlement_day=0,
+        window_id="window-1",
+        result_checkpoint_path=fixture.worker.checkpoint_path,
+    )
+
+
+def _seal(node):
+    node.advance_test_clock(8)
+    node.resolve_disputes(0)
+    return node.seal_training_window(0, "window-1", window_cap=Decimal("10"))
+
+
+def _forge_checkpoint(fixture, target, *, mutate_model: bool):
+    """Rebuild a well-formed checkpoint with changed model and/or optimizer.
+
+    The attacker recomputes ``weights_digest`` and then the evidence checkpoint
+    digest, so file-hash and self-digest checks alone cannot catch this.
+    """
+    payload = torch.load(
+        Path(fixture.worker.checkpoint_path), map_location="cpu", weights_only=True
+    )
+    forged = copy.deepcopy(payload)
+    if mutate_model:
+        name = sorted(forged["model_state"])[0]
+        forged["model_state"][name] = forged["model_state"][name] + 0.25
+    mutated_optimizer = False
+    for key in sorted(forged["optimizer_state"]["state"]):
+        state = forged["optimizer_state"]["state"][key]
+        for field, value in list(state.items()):
+            if torch.is_tensor(value) and value.is_floating_point():
+                state[field] = value + 0.5
+                mutated_optimizer = True
+                break
+        if mutated_optimizer:
+            break
+    assert mutated_optimizer, "fixture optimizer state has no floating tensor to forge"
+    forged["weights_digest"] = text_lm.state_dict_digest(forged["model_state"])
+    torch.save(forged, target)
+    return text_lm.checkpoint_sha256(target)
+
+
+def _evidence_with_checkpoint(fixture, checkpoint_sha256: str):
+    header, delta = text_work.parse_evidence(fixture.evidence)
+    evidence = text_work.encode_evidence(
+        fixture.assignment,
+        delta=delta,
+        result_checkpoint_sha256=checkpoint_sha256,
+        losses=[float(loss) for loss in header["losses"]],
+    )
+    digest = hashlib.sha256(evidence).hexdigest()
+    signed = text_work.build_signed_share(
+        fixture.assignment, evidence_digest=digest, key_pair=fixture.alice_key
+    )
+    return evidence, signed
+
+
+def test_real_segment_audits_and_settles_with_treasury(tmp_path, text_fixture):
+    node, producer = _prepare_node(tmp_path, text_fixture)
+    submitted = _submit(node, text_fixture, "audit-success")
+    assert submitted["idempotent"] is False
+    assert submitted["work"]["result_digest"] == text_fixture.worker.evidence_digest
+    assert submitted["audit"]["passed"] is True
+    assert submitted["audit"]["mode"] == "audit_all_cpu_test"
+
+    sealed = _seal(node)
+    assert sealed["idempotent"] is False
+    assert sealed["manifest"]["user_total"] == "9.900000000000"
+    assert sealed["manifest"]["treasury"] == "0.100000000000"
+    assert sealed["entries"][0]["amount"] == "9.900000000000"
+    assert sealed["treasury"]["amount"] == "0.100000000000"
+
+    frozen = node.reconcile()
+    assert Decimal(frozen["frozen_rewards"]) == Decimal("9.9")
+    assert Decimal(frozen["frozen_treasury"]) == Decimal("0.1")
+    assert Decimal(frozen["total_supply"]) == Decimal("0")
+
+    retry = _seal(node)
+    assert retry["idempotent"] is True
+    assert retry["sealed_digest"] == sealed["sealed_digest"]
+    with pytest.raises(NativeNodeError):
+        node.seal_training_window(0, "window-1", window_cap=Decimal("9"))
+    with pytest.raises(BudgetExceeded):
+        node.seal_training_window(0, "window-2", window_cap=Decimal("1001"))
+    with pytest.raises(FreezeNotAllowed):
+        node.submit_audited_work(
+            text_fixture.assignment.task_id,
+            account=text_fixture.alice,
+            result_digest=bytes.fromhex(text_fixture.worker.evidence_digest),
+            audit_digest=bytes.fromhex(submitted["audit"]["audit_digest"]),
+            settlement_day=0,
+            window_id="window-1",
+        )
+
+    restarted = make_node(tmp_path / "node.db", producer=producer)
+    retry_again = _seal(restarted)
+    assert retry_again["idempotent"] is True
+    assert retry_again["sealed_digest"] == sealed["sealed_digest"]
+
+    for _ in range(4):
+        restarted.produce_block()
+    balanced = restarted.reconcile()
+    assert Decimal(balanced["confirmed_rewards"]) == Decimal("9.9")
+    assert Decimal(balanced["confirmed_treasury"]) == Decimal("0.1")
+    assert Decimal(balanced["minted"]) == Decimal("10")
+    assert Decimal(balanced["total_supply"]) == Decimal("10")
+    assert balanced["reconciled"] is True
+    assert restarted.account(text_fixture.alice).balance == Decimal("9.9")
+    assert restarted.account(text_fixture.treasury).balance == Decimal("0.1")
+    assert restarted.status()["rewards"] == 1
+
+    restarted_again = make_node(tmp_path / "node.db", producer=producer)
+    stable = restarted_again.reconcile()
+    assert Decimal(stable["confirmed_rewards"]) == Decimal("9.9")
+    assert Decimal(stable["confirmed_treasury"]) == Decimal("0.1")
+    assert Decimal(stable["minted"]) == Decimal("10")
+    assert stable["reconciled"] is True
+
+
+def test_fake_checkpoint_is_rejected_before_persisting_work(tmp_path, text_fixture):
+    node, _ = _prepare_node(tmp_path, text_fixture)
+    fake = tmp_path / "fake-checkpoint.pt"
+    original = Path(text_fixture.worker.checkpoint_path).read_bytes()
+    fake.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
+    with pytest.raises(NativeNodeError, match="replay audit rejected"):
+        node.submit_text_work_result(
+            text_fixture.assignment,
+            baseline_path=text_fixture.baseline_path,
+            corpus_path=text_fixture.corpus_path,
+            evidence_bytes=text_fixture.evidence,
+            signed_share=text_fixture.share,
+            public_key=text_fixture.alice_key.public_key,
+            auditor_dir=tmp_path / "audit-fake",
+            settlement_day=0,
+            window_id="window-bad",
+            result_checkpoint_path=fake,
+        )
+    assert node.status()["works"] == 0
+    assert node.status()["rewards"] == 0
+
+
+@pytest.mark.parametrize("mutate_model", [True, False])
+def test_self_consistent_forged_checkpoint_is_rejected(
+    tmp_path, text_fixture, mutate_model
+):
+    """A changed model and/or optimizer with recomputed digests still fails.
+
+    The evidence tensor delta is the honest one.  The first case changes the
+    loaded worker model and optimizer, so the model-minus-baseline check fails.
+    The second leaves the model honest and changes only AdamW state, so the
+    independent optimizer replay check must catch it.
+    """
+    node, _ = _prepare_node(tmp_path, text_fixture)
+    forged_path = tmp_path / f"forged-{mutate_model}.pt"
+    forged_sha = _forge_checkpoint(
+        text_fixture, forged_path, mutate_model=mutate_model
+    )
+    forged_evidence, forged_share = _evidence_with_checkpoint(text_fixture, forged_sha)
+    with pytest.raises(NativeNodeError, match="replay audit rejected"):
+        node.submit_text_work_result(
+            text_fixture.assignment,
+            baseline_path=text_fixture.baseline_path,
+            corpus_path=text_fixture.corpus_path,
+            evidence_bytes=forged_evidence,
+            signed_share=forged_share,
+            public_key=text_fixture.alice_key.public_key,
+            auditor_dir=tmp_path / f"audit-forged-{mutate_model}",
+            settlement_day=0,
+            window_id=f"window-forged-{mutate_model}",
+            result_checkpoint_path=forged_path,
+        )
+    assert node.status()["works"] == 0
+    assert node.status()["rewards"] == 0
+
+
+def test_production_coordinator_rejects_missing_checkpoint(tmp_path, text_fixture):
+    node, _ = _prepare_node(tmp_path, text_fixture)
+    with pytest.raises(NativeNodeError, match="replay audit rejected"):
+        node.submit_text_work_result(
+            text_fixture.assignment,
+            baseline_path=text_fixture.baseline_path,
+            corpus_path=text_fixture.corpus_path,
+            evidence_bytes=text_fixture.evidence,
+            signed_share=text_fixture.share,
+            public_key=text_fixture.alice_key.public_key,
+            auditor_dir=tmp_path / "audit-missing",
+            settlement_day=0,
+            window_id="window-missing",
+        )
+    assert node.status()["works"] == 0
+    assert node.status()["rewards"] == 0
+
+
+def test_tampered_delta_and_duplicate_work_are_not_rewarded(tmp_path, text_fixture):
+    node, _ = _prepare_node(tmp_path, text_fixture)
+    header, original_delta = text_work.parse_evidence(text_fixture.evidence)
+    tampered_delta = {name: value.copy() for name, value in original_delta.items()}
+    # A low mantissa-bit flip can fall inside the declared numerical tolerance.
+    # Forge a finite, well-formed delta with a material out-of-tolerance change.
+    tampered_delta[sorted(tampered_delta)[0]].flat[0] += 0.01
+    bad_evidence = text_work.encode_evidence(
+        text_fixture.assignment, delta=tampered_delta,
+        result_checkpoint_sha256=header["result_checkpoint_sha256"],
+        losses=[float(value) for value in header["losses"]],
+    )
+    bad_digest = hashlib.sha256(bad_evidence).hexdigest()
+    bad_share = text_work.build_signed_share(
+        text_fixture.assignment,
+        evidence_digest=bad_digest,
+        key_pair=text_fixture.alice_key,
+    )
+    with pytest.raises(NativeNodeError, match="replay audit rejected"):
+        node.submit_text_work_result(
+            text_fixture.assignment,
+            baseline_path=text_fixture.baseline_path,
+            corpus_path=text_fixture.corpus_path,
+            evidence_bytes=bad_evidence,
+            signed_share=bad_share,
+            public_key=text_fixture.alice_key.public_key,
+            auditor_dir=tmp_path / "audit-tampered",
+            settlement_day=0,
+            window_id="window-tampered",
+            result_checkpoint_path=text_fixture.worker.checkpoint_path,
+        )
+    assert node.status()["works"] == 0
+    assert node.status()["rewards"] == 0

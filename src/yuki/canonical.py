@@ -22,6 +22,8 @@ Rules
 from __future__ import annotations
 
 import json
+import math
+from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable
 
 # --- domain separation tags -------------------------------------------------
@@ -98,6 +100,36 @@ def tagged(domain: bytes, payload: bytes) -> bytes:
     if not domain:
         raise CanonicalError("domain tag must not be empty")
     return u16(len(domain)) + bytes(domain) + bytes(payload)
+
+
+def decimal_text(value: float | int | Decimal) -> str:
+    """Explicit decimal text for a finite numeric value.
+
+    Canonical JSON still rejects ``float`` objects.  Callers that need to carry
+    a float-valued setting (for example a learning rate) in a signed or hashed
+    payload must convert it to a string first.  ``repr`` gives Python's shortest
+    round-tripping float form; ``Decimal`` then removes exponent notation so the
+    result is an explicit decimal such as ``"0.0003"`` rather than ``"3e-04"``.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise CanonicalError(
+            f"decimal text requires an int, float or Decimal, got {type(value).__name__}"
+        )
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise CanonicalError(f"decimal text requires a finite value, got {value!r}")
+        text = repr(value)
+    else:
+        if not value.is_finite():
+            raise CanonicalError(f"decimal text requires a finite value, got {value!r}")
+        text = str(value)
+    try:
+        parsed = Decimal(text)
+    except InvalidOperation as exc:  # pragma: no cover - guarded by finite check
+        raise CanonicalError(f"not a decimal value: {value!r}") from exc
+    return format(parsed, "f")
 
 
 def canonical_json(value: Any) -> bytes:

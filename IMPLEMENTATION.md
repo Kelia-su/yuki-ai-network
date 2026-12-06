@@ -1,4 +1,4 @@
-﻿# Prototype implementation notes
+# Prototype implementation notes
 
 **Status: local simulation prototype (v0.1).** This is real, tested code — but it
 is not a network, not a chain, not distributed training, and not a production
@@ -36,6 +36,24 @@ open-source-licensed and must not be treated as such.
 | Training result -> verified contribution event | §6, §14.1 | `src/yuki/work.py` |
 | CLI demo and self-checks | — | `src/yuki/cli.py` |
 
+### Per-work pool audit (in-memory, stage 1)
+
+`src/yuki/pool.py` binds one signed v2 share to account, fixed `spec_digest`,
+`work_unit_id` and result-byte digest. The pool issues one deterministic
+assignment per `(account, spec digest)`, fetches the artefact by content id,
+verifies the signature, replays the fixed spec and stores the audit record with
+that work item. Weight is derived from `TaskSpec.steps * TaskSpec.batch`, not
+from the miner's token claim; a v1 share has no task binding and is rejected for
+settlement. `src/yuki/pool_http.py` is only a thin POST/GET entry point, so an
+independent client that POSTs a share gets the same audit path.
+
+A work item is bound to exactly one settlement day when its events are first
+exported. Re-exporting the same day returns the same event ids (so a failed
+send can retry); exporting it for another day raises. This is still an
+in-memory prototype: assignments, work records and audit records are not
+persisted, and replay auditing is not a training proof. Persistence, restart
+recovery and the training-model stage remain future work, not completed here.
+
 ## 2. Run it
 
 Windows, from the repository root:
@@ -49,7 +67,8 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-Current result: **134 tests, all passing** (about 5 seconds).
+Current result: run `pytest` for the current count; the suite now includes the
+cross-module pool regressions.
 
 Measured training run:
 
@@ -337,3 +356,69 @@ authorised operator, fork choice, absolute finality and P2P gossip. With one
 producer there is no fork to choose; finality is defined as "the block's
 manifest is frozen and its seven-day appeal window has closed"; propagation is
 HTTP polling, which costs a few kilobytes per block.
+
+## 12. Native testnet and measured text training (2026-12-06)
+
+The new `text_lm` path trains a byte-level causal Transformer on actual text.
+The local Alice acceptance run used 151,095 bytes of independently hashed text,
+contiguous 80/10/10 partitions, 478,976 parameters, and 500 optimizer steps on
+an RTX 3070 Laptop GPU. Training consumed 1,024,000 next-byte targets. Held-out
+validation loss fell from 5.758964 to 2.354976; test loss was 2.356382. These
+are learning measurements for a small experimental model, not conversational
+quality or general intelligence claims. The source text and original license
+notice are retained outside this repository in the local dataset directory.
+
+The measured artifacts are in
+`D:\YukiRuntime\training\alice-20261206-211327`, including `acceptance.json`,
+the model checkpoint, report and generated sample. Corpus SHA256 is
+`b44b499274ef98e0bc12c190ee08d9c63480b7c96946101a540a0cb24b3a944c`.
+Controlled same-environment GPU resume matched uninterrupted training exactly
+in the acceptance check. General cross-GPU reproducibility is not established.
+
+`native_node` and `node_store` add a SQLite-backed single-producer native
+testnet library. Runtime databases and test temporary files belong on local
+disk (`D:\YukiRuntime`), while source remains on X:. Account registration,
+signed transfers, nonces, receipts, signed v2 blocks and rollback are durable.
+The test clock is explicitly manual: advancing it does not establish that seven
+real days elapsed. The new v2 native block format is separate from the older
+settlement header simulation. Its account snapshot commitment is not a full
+independently replayable consensus state commitment.
+
+`native_rpc.make_server` exposes loopback-only health/network, head/block,
+account and transaction queries, plus signed registration and transfer.
+Accepted transfers change the current account view before block inclusion;
+deposit consumers must check canonical inclusion and confirmation counts.
+There are no RPC endpoints for funding, signing, rewards, clock advancement,
+rollback or block production. The in-process faucet is testnet-only issuance.
+
+`exchange_sandbox.ExchangeSandbox` provides a local durable outbox for exact
+externally signed withdrawal bytes and reversible deposit observations. A
+retry uses the same request/transaction identity, including after a lost
+response or process restart. Every tracked deposit, including previously
+credited ones, must be rechecked after head changes; a reorg can return it to
+pending or reverted. A real exchange must atomically reconcile those changes
+with its own customer ledger. This sandbox does not connect an exchange,
+credit customer funds, provide automatic chain-wide deposit discovery, or
+establish eligibility for a listing.
+
+Production release still requires multi-producer consensus/fork handling,
+complete state replay and data availability, durable wallet/operator workflows,
+independent security review, broader adversarial and long-running tests, and
+the selected exchange's technical and legal review. No mainnet or asset
+issuance was performed as part of this implementation.
+
+The `text_work` coordinator now connects real fixed text-model segments to
+native testnet settlement. Signed evidence binds the exact task, corpus,
+baseline checkpoint (including optimizer) and target count. Independent CPU
+replay checks both the model delta and the final optimizer. Only passing work
+is persisted. A sealed window uses stored weights, fixed day/window budgets,
+the existing 99%/1% allocation and durable treasury accounting. All submissions
+are replayed in this phase; sampling cost curves and heterogeneous hardware
+tolerances remain research. The coordinator methods remain trusted in-process
+interfaces and are not exposed through the loopback RPC.
+
+Final host validation for this working tree: **264 passed in 36.05 seconds**.
+Tests used the project CPU environment, one OpenMP/MKL thread and a fresh local
+temporary directory on D:. The original pipeline demo and the separate GPU
+acceptance experiment were also executed. No commit, push or deployment was
+performed. This local handoff closes the current implementation step.

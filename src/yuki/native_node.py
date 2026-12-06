@@ -1,0 +1,1734 @@
+"""Restartable native testnet node: accounts, transfers, work and blocks.
+
+Scope and honesty
+-----------------
+This is a **single-producer testnode**.  It is not consensus, not mainnet, not a
+production issuance system, and not a proof that useful training happened.
+SQLite provides crash atomicity; the producer key is the only block authority.
+The clock is advanced only through :meth:`NativeNode.advance_test_clock` and is
+reported as ``manual-test-clock``.  The seven-day dispute window and the four
+subsequent blocks used for confirmation are separate checks and never consult
+wall time.
+
+Blocks use an explicit v2/native format with their own domain
+(``YUKI/native/v2/...``).  The existing ``BlockHeader``/whitepaper format is not
+silently changed.  A native block commits to its transaction ids, work-credit
+ids, state snapshot root and previous block hash, and is signed by the producer.
+
+Rollback is intentionally controlled: only a canonical prefix can be restored,
+the old blocks are marked non-canonical, included/transactions accepted after
+the target are reverted, and reward credits above the target become pending or
+frozen again.  A transfer that depended on reverted issuance is therefore
+reverted too; it can be resubmitted after its issuance is re-confirmed.  This is
+not a general fork-choice protocol.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from typing import Iterable
+
+from . import CHAIN_ID, SIGNATURE_SUITE, canonical, issuance, units
+from .accounts import AccountRegistry, BadNonce, TransferEnvelope
+from .chain import BLOCKS_PER_DAY
+from .credits import CONFIRMATIONS
+from .crypto.hybrid import (
+    HybridCryptoError,
+    HybridKeyPair,
+    HybridPublicKey,
+    HybridSignature,
+    verify,
+)
+from .node_store import NodeStore
+from .settlement import (
+    APPEAL_WINDOW_DAYS,
+    POOL_TRAINING,
+    ContributionEvent,
+    SettlementEngine,
+)
+
+GENESIS_PREVIOUS = "0" * 64
+NATIVE_BLOCK_VERSION = 2
+DOMAIN_NATIVE_BLOCK = b"YUKI/native/v2/block"
+DOMAIN_NATIVE_BLOCK_SIGN = b"YUKI/native/v2/block-sign"
+DOMAIN_NATIVE_STATE = b"YUKI/native/v2/state"
+DOMAIN_NATIVE_TXSET = b"YUKI/native/v2/tx-set"
+DOMAIN_NATIVE_TX = b"YUKI/native/v2/transfer"
+DOMAIN_NATIVE_ASSIGNMENT = b"YUKI/native/v2/assignment"
+
+
+class NativeNodeError(ValueError):
+    """Base class for node-level rejections."""
+
+
+class BlockValidationError(NativeNodeError):
+    pass
+
+
+class UnknownLedgerObject(NativeNodeError):
+    pass
+
+
+class TaskExists(NativeNodeError):
+    pass
+
+
+class AssignmentExists(NativeNodeError):
+    pass
+
+
+class DuplicateWork(NativeNodeError):
+    pass
+
+
+class DuplicateReward(NativeNodeError):
+    pass
+
+
+class NonceConflict(NativeNodeError):
+    pass
+
+
+class BudgetExceeded(NativeNodeError):
+    pass
+
+
+class FreezeNotAllowed(NativeNodeError):
+    pass
+
+
+class DisputeOpen(NativeNodeError):
+    pass
+
+
+class RollbackRefused(NativeNodeError):
+    pass
+
+
+def _sha256(domain: bytes, payload: bytes) -> str:
+    return hashlib.sha256(canonical.tagged(domain, payload)).hexdigest()
+
+
+def _digest32(value: bytes | str, *, field: str) -> bytes:
+    if isinstance(value, str):
+        try:
+            value = bytes.fromhex(value)
+        except ValueError as exc:
+            raise NativeNodeError(f"{field} must be 32-byte hex or bytes") from exc
+    value = bytes(value)
+    if len(value) != 32:
+        raise NativeNodeError(f"{field} must be exactly 32 bytes")
+    return value
+
+
+def _window_id(value: str) -> str:
+    text = str(value)
+    if not text or len(text) > 128:
+        raise NativeNodeError("window_id must be 1..128 characters")
+    return text
+
+
+def _assignment_key(
+    *, kind: str, round_no: int, shard: int, step_start: int, step_end: int, base_digest: bytes
+) -> str:
+    payload = canonical.canonical_json(
+        {
+            "domain": "yuki-native-assignment/v2",
+            "kind": kind,
+            "round": round_no,
+            "shard": shard,
+            "step_start": step_start,
+            "step_end": step_end,
+            "base_digest": base_digest.hex(),
+        }
+    )
+    return _sha256(DOMAIN_NATIVE_ASSIGNMENT, payload)
+
+
+def _state_root(registry_json: str) -> str:
+    return _sha256(DOMAIN_NATIVE_STATE, registry_json.encode("utf-8"))
+
+
+def _tx_root(txids: Iterable[str]) -> str:
+    return _sha256(DOMAIN_NATIVE_TXSET, canonical.canonical_json(list(txids)))
+
+
+@dataclass(frozen=True)
+class NativeBlock:
+    height: int
+    previous_hash: str
+    state_root: str
+    tx_root: str
+    txids: tuple[str, ...]
+    reward_ids: tuple[int, ...]
+    producer: str
+    signature: str = ""
+
+    def __post_init__(self) -> None:
+        if self.height < 0:
+            raise BlockValidationError("block height must not be negative")
+        for name in ("previous_hash", "state_root", "tx_root"):
+            if len(getattr(self, name)) != 64:
+                raise BlockValidationError(f"{name} must be a 64-character digest")
+        if len(set(self.txids)) != len(self.txids):
+            raise BlockValidationError("block contains duplicate transaction ids")
+        if len(set(self.reward_ids)) != len(self.reward_ids):
+            raise BlockValidationError("block contains duplicate reward ids")
+
+    def payload(self) -> dict:
+        return {
+            "domain": "yuki-native-block/v2",
+            "version": NATIVE_BLOCK_VERSION,
+            "height": self.height,
+            "previous_hash": self.previous_hash,
+            "state_root": self.state_root,
+            "tx_root": self.tx_root,
+            "txids": list(self.txids),
+            "reward_ids": list(self.reward_ids),
+            "producer": self.producer,
+        }
+
+    @property
+    def hash(self) -> str:
+        return hashlib.sha256(
+            canonical.tagged(
+                DOMAIN_NATIVE_BLOCK,
+                canonical.canonical_json(self.payload()),
+            )
+        ).hexdigest()
+
+    def signing_message(self) -> bytes:
+        return canonical.tagged(DOMAIN_NATIVE_BLOCK_SIGN, self.hash.encode())
+
+    def to_dict(self) -> dict:
+        return {**self.payload(), "signature": self.signature, "hash": self.hash}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "NativeBlock":
+        if int(data.get("version", 0)) != NATIVE_BLOCK_VERSION:
+            raise BlockValidationError("not a native block v2")
+        block = cls(
+            height=int(data["height"]),
+            previous_hash=str(data["previous_hash"]),
+            state_root=str(data["state_root"]),
+            tx_root=str(data["tx_root"]),
+            txids=tuple(str(item) for item in data.get("txids", [])),
+            reward_ids=tuple(int(item) for item in data.get("reward_ids", [])),
+            producer=str(data["producer"]),
+            signature=str(data.get("signature", "")),
+        )
+        if data.get("hash") != block.hash:
+            raise BlockValidationError("native block hash does not match its contents")
+        return block
+
+
+class NativeNode:
+    """A single-producer native testnode backed by one SQLite database."""
+
+    def __init__(
+        self,
+        db_path,
+        *,
+        network: str,
+        producer_key: HybridKeyPair,
+        clock_day: int = 0,
+        window_cap: Decimal | None = None,
+        treasury_account: bytes | None = None,
+    ) -> None:
+        if not isinstance(producer_key, HybridKeyPair):
+            raise NativeNodeError("producer_key must be a HybridKeyPair")
+        if clock_day < 0:
+            raise NativeNodeError("clock_day must not be negative")
+        self.store = NodeStore(db_path, network=network)
+        self.network = network
+        self.chain_id = CHAIN_ID
+        self.producer_key = producer_key
+        self.producer_public = producer_key.public_key.to_bytes().hex()
+        self.treasury_account = (
+            None if treasury_account is None else canonical.fixed(
+                bytes(treasury_account), 32, field="treasury_account"
+            )
+        )
+        if window_cap is not None:
+            cap = units.floor8(units.parse(window_cap, field="window_cap"))
+            if cap <= units.ZERO:
+                raise NativeNodeError("window_cap must be positive")
+            self.window_cap = cap
+        else:
+            self.window_cap = None
+        self.clock_is_manual = True
+        self.clock_mode = "manual-test-clock"
+        with self.store.transaction() as conn:
+            self._bootstrap(conn, clock_day)
+
+    # -- bootstrap / validation -------------------------------------------
+
+    def _check_or_set(self, conn: sqlite3.Connection, key: str, value: str) -> None:
+        row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            conn.execute("INSERT INTO meta(key, value) VALUES(?, ?)", (key, value))
+        elif row["value"] != value:
+            raise BlockValidationError(
+                f"database {key}={row['value']!r} does not match {value!r}"
+            )
+
+    def _bootstrap(self, conn: sqlite3.Connection, clock_day: int) -> None:
+        self._check_or_set(conn, "chain_id", str(self.chain_id))
+        self._check_or_set(conn, "producer_public", self.producer_public)
+        stored_window = conn.execute(
+            "SELECT value FROM meta WHERE key = 'window_cap'"
+        ).fetchone()
+        if stored_window is None:
+            value = "auto" if self.window_cap is None else units.format_amount(self.window_cap)
+            conn.execute("INSERT INTO meta(key, value) VALUES('window_cap', ?)", (value,))
+        else:
+            stored_text = str(stored_window["value"])
+            if stored_text == "auto":
+                if self.window_cap is not None:
+                    raise BlockValidationError(
+                        "database window_cap=auto does not match an explicitly configured cap"
+                    )
+                self.window_cap = None
+            else:
+                stored_cap = units.floor8(units.parse(stored_text, field="window_cap"))
+                if self.window_cap is None:
+                    self.window_cap = stored_cap
+                elif self.window_cap != stored_cap:
+                    raise BlockValidationError(
+                        f"database window_cap={stored_text!r} does not match "
+                        f"{units.format_amount(self.window_cap)!r}"
+                    )
+        stored_treasury = conn.execute(
+            "SELECT value FROM meta WHERE key = 'treasury_account'"
+        ).fetchone()
+        if stored_treasury is None:
+            value = "" if self.treasury_account is None else self.treasury_account.hex()
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('treasury_account', ?)", (value,)
+            )
+        else:
+            treasury_text = str(stored_treasury["value"])
+            if treasury_text:
+                try:
+                    stored_account = bytes.fromhex(treasury_text)
+                except ValueError as exc:
+                    raise BlockValidationError(
+                        "persisted treasury account is not valid hex"
+                    ) from exc
+                if len(stored_account) != 32:
+                    raise BlockValidationError(
+                        "persisted treasury account is not 32 bytes"
+                    )
+                if self.treasury_account is None:
+                    self.treasury_account = stored_account
+                elif self.treasury_account != stored_account:
+                    raise BlockValidationError(
+                        "database treasury_account does not match the requested treasury"
+                    )
+            elif self.treasury_account is not None:
+                raise BlockValidationError(
+                    "database treasury_account is unset but a treasury was supplied"
+                )
+        state = conn.execute("SELECT * FROM node_state WHERE id = 1").fetchone()
+        if state is None:
+            existing = conn.execute(
+                "SELECT COUNT(*) AS n FROM blocks WHERE canonical = 1"
+            ).fetchone()["n"]
+            if existing:
+                raise BlockValidationError("blocks exist without a node state snapshot")
+            registry = AccountRegistry(
+                network=self.network, chain_id=self.chain_id, height=0
+            )
+            registry_json = canonical.canonical_json(registry.export_state()).decode("utf-8")
+            conn.execute(
+                "INSERT INTO node_state(id, registry_json, state_root, height, current_day) "
+                "VALUES(1, ?, ?, 0, ?)",
+                (registry_json, _state_root(registry_json), clock_day),
+            )
+            self._write_block(
+                conn,
+                registry,
+                height=0,
+                previous_hash=GENESIS_PREVIOUS,
+                txids=[],
+                reward_ids=[],
+            )
+        else:
+            if int(state["current_day"]) < 0:
+                raise BlockValidationError("persisted current day is negative")
+            self._validate_chain(conn)
+
+    def _verify_block(self, block: NativeBlock) -> None:
+        if block.producer != self.producer_public:
+            raise BlockValidationError(
+                f"block {block.height} producer does not match the configured producer key"
+            )
+        try:
+            public_key = HybridPublicKey.from_bytes(bytes.fromhex(block.producer))
+            signature = HybridSignature.from_bytes(bytes.fromhex(block.signature))
+            verify(
+                public_key,
+                block.signing_message(),
+                signature,
+                ctx=DOMAIN_NATIVE_BLOCK_SIGN,
+            )
+        except (HybridCryptoError, ValueError) as exc:
+            raise BlockValidationError(
+                f"block {block.height} signature rejected: {exc}"
+            ) from exc
+
+    def _registry_from_json(self, registry_json: str) -> AccountRegistry:
+        try:
+            registry = AccountRegistry.import_state(json.loads(registry_json))
+        except Exception as exc:  # noqa: BLE001 - normalise snapshot corruption
+            raise BlockValidationError(f"state snapshot is invalid: {exc}") from exc
+        if registry.network != self.network or registry.chain_id != self.chain_id:
+            raise BlockValidationError("state snapshot belongs to another network")
+        registry.check_supply()
+        return registry
+
+    def _validate_chain(self, conn: sqlite3.Connection) -> None:
+        rows = conn.execute(
+            "SELECT * FROM blocks WHERE canonical = 1 ORDER BY height"
+        ).fetchall()
+        if not rows:
+            raise BlockValidationError("canonical chain is empty")
+        previous_hash = GENESIS_PREVIOUS
+        for expected, row in enumerate(rows):
+            if int(row["height"]) != expected:
+                raise BlockValidationError("canonical block heights are not contiguous")
+            try:
+                block = NativeBlock(
+                    height=int(row["height"]),
+                    previous_hash=str(row["previous_hash"]),
+                    state_root=str(row["state_root"]),
+                    tx_root=str(row["tx_root"]),
+                    txids=tuple(json.loads(row["txids_json"])),
+                    reward_ids=tuple(json.loads(row["reward_ids_json"])),
+                    producer=str(row["producer"]),
+                    signature=str(row["signature"]),
+                )
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                raise BlockValidationError(f"block {expected} is malformed: {exc}") from exc
+            if block.hash != str(row["hash"]):
+                raise BlockValidationError(f"block {expected} hash mismatch")
+            if block.previous_hash != previous_hash:
+                raise BlockValidationError(f"block {expected} does not link to its predecessor")
+            if block.tx_root != _tx_root(block.txids):
+                raise BlockValidationError(f"block {expected} transaction root mismatch")
+            if block.state_root != _state_root(str(row["state_json"])):
+                raise BlockValidationError(f"block {expected} state root mismatch")
+            self._registry_from_json(str(row["state_json"]))
+            self._verify_block(block)
+            for txid in block.txids:
+                tx = conn.execute(
+                    "SELECT block_height, status FROM transactions WHERE txid = ?",
+                    (txid,),
+                ).fetchone()
+                if tx is None or int(tx["block_height"] or -1) != expected:
+                    raise BlockValidationError(
+                        f"block {expected} references missing/non-canonical transaction {txid}"
+                    )
+            previous_hash = block.hash
+        state = conn.execute("SELECT * FROM node_state WHERE id = 1").fetchone()
+        if state is None:
+            raise BlockValidationError("missing node state")
+        if int(state["height"]) != int(rows[-1]["height"]):
+            raise BlockValidationError("node height does not match the canonical tip")
+        if str(state["state_root"]) != _state_root(str(state["registry_json"])):
+            raise BlockValidationError("current state root mismatch")
+        self._registry_from_json(str(state["registry_json"]))
+
+    # -- state helpers -----------------------------------------------------
+
+    def _write_block(
+        self,
+        conn: sqlite3.Connection,
+        registry: AccountRegistry,
+        *,
+        height: int,
+        previous_hash: str,
+        txids: list[str],
+        reward_ids: list[int],
+    ) -> NativeBlock:
+        registry_json = canonical.canonical_json(registry.export_state()).decode("utf-8")
+        unsigned = NativeBlock(
+            height=height,
+            previous_hash=previous_hash,
+            state_root=_state_root(registry_json),
+            tx_root=_tx_root(txids),
+            txids=tuple(txids),
+            reward_ids=tuple(reward_ids),
+            producer=self.producer_public,
+        )
+        signature = self.producer_key.sign(
+            unsigned.signing_message(), ctx=DOMAIN_NATIVE_BLOCK_SIGN
+        )
+        block = replace(unsigned, signature=signature.to_bytes().hex())
+        conn.execute(
+            "INSERT INTO blocks(height, hash, previous_hash, state_root, tx_root, "
+            "txids_json, reward_ids_json, producer, signature, state_json, canonical) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+            (
+                block.height,
+                block.hash,
+                block.previous_hash,
+                block.state_root,
+                block.tx_root,
+                canonical.canonical_json(list(block.txids)).decode("utf-8"),
+                canonical.canonical_json(list(block.reward_ids)).decode("utf-8"),
+                block.producer,
+                block.signature,
+                registry_json,
+            ),
+        )
+        return block
+
+    def _save_state(
+        self,
+        conn: sqlite3.Connection,
+        registry: AccountRegistry,
+        *,
+        height: int,
+        day: int,
+    ) -> str:
+        registry_json = canonical.canonical_json(registry.export_state()).decode("utf-8")
+        conn.execute(
+            "UPDATE node_state SET registry_json = ?, state_root = ?, height = ?, "
+            "current_day = ? WHERE id = 1",
+            (registry_json, _state_root(registry_json), height, day),
+        )
+        return registry_json
+
+    def _load(self, conn: sqlite3.Connection) -> tuple[sqlite3.Row, AccountRegistry]:
+        state = conn.execute("SELECT * FROM node_state WHERE id = 1").fetchone()
+        if state is None:
+            raise NativeNodeError("node state is missing")
+        registry_json = str(state["registry_json"])
+        if _state_root(registry_json) != str(state["state_root"]):
+            raise BlockValidationError("current state root mismatch")
+        return state, self._registry_from_json(registry_json)
+
+    @staticmethod
+    def _block_row_to_object(row: sqlite3.Row) -> NativeBlock:
+        return NativeBlock(
+            height=int(row["height"]),
+            previous_hash=str(row["previous_hash"]),
+            state_root=str(row["state_root"]),
+            tx_root=str(row["tx_root"]),
+            txids=tuple(json.loads(row["txids_json"])),
+            reward_ids=tuple(json.loads(row["reward_ids_json"])),
+            producer=str(row["producer"]),
+            signature=str(row["signature"]),
+        )
+
+    # -- registration and testnet funding ---------------------------------
+
+    def register(self, public_key: HybridPublicKey, proof: HybridSignature) -> bytes:
+        """Register with the existing proof-of-possession scheme."""
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            address = registry.register(public_key, proof, activation_height=int(state["height"]))
+            self._save_state(
+                conn, registry, height=int(state["height"]), day=int(state["current_day"])
+            )
+            return address
+
+    def testnet_faucet(self, address: bytes, amount: Decimal) -> dict:
+        """Explicit test-only funding; never a settlement reward or mainnet mint."""
+        if self.network not in ("yuki-testnet", "yuki-devnet"):
+            raise NativeNodeError("faucet is testnet/devnet only")
+        value = units.floor8(units.parse(amount, field="faucet amount"))
+        if value <= units.ZERO:
+            raise NativeNodeError("faucet amount must be positive")
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            registry.mint(address, value, reason="testnet faucet")
+            self._save_state(
+                conn, registry, height=int(state["height"]), day=int(state["current_day"])
+            )
+            return {
+                "kind": "testnet-faucet",
+                "network": self.network,
+                "address": bytes(address).hex(),
+                "amount": units.format_amount(value),
+                "height": int(state["height"]),
+            }
+
+    def rotate(self, envelope, signature, possession_proof) -> dict:
+        """Persist an immediate key rotation authorized by the old key.
+
+        Phase 1 stores no future ``pending_rotation`` in the snapshot, so a
+        non-immediate activation height is refused rather than silently lost on
+        restart.  The proof still has to cover the new key, sender, network,
+        version and activation height via the existing rotation scheme.
+        """
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            height = int(state["height"])
+            if int(envelope.activation_height) != height:
+                raise NativeNodeError(
+                    "phase-1 native node supports immediate key rotation only "
+                    "(activation_height must equal the current height)"
+                )
+            receipt = registry.rotate(
+                envelope,
+                signature,
+                possession_proof,
+                height=height,
+            )
+            self._save_state(
+                conn, registry, height=height, day=int(state["current_day"])
+            )
+            return {
+                "status": "accepted",
+                "tx_type": "rotation",
+                "address": receipt.address.hex(),
+                "nonce": receipt.nonce,
+                "height": height,
+                "key_version": envelope.new_key_version,
+                "activation_height": envelope.activation_height,
+            }
+
+    # -- native transfers --------------------------------------------------
+
+    @staticmethod
+    def transaction_id(
+        envelope: TransferEnvelope, signature: HybridSignature
+    ) -> str:
+        return _sha256(DOMAIN_NATIVE_TX, envelope.to_bytes() + signature.to_bytes())
+
+    def _receipt(
+        self, txid: str, envelope: TransferEnvelope, height: int
+    ) -> dict:
+        return {
+            "txid": txid,
+            "status": "accepted",
+            "height": height,
+            "sender": envelope.sender.hex(),
+            "recipient": envelope.recipient.hex(),
+            "amount": units.format_amount(envelope.amount),
+            "fee": units.format_amount(envelope.fee),
+            "nonce": envelope.nonce,
+            "key_version": envelope.key_version,
+            "chain_id": envelope.chain_id,
+        }
+
+    def transfer(
+        self, envelope: TransferEnvelope, signature: HybridSignature
+    ) -> dict:
+        """Validate and atomically apply a signed transfer; idempotent by txid."""
+        txid = self.transaction_id(envelope, signature)
+        with self.store.transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM transactions WHERE txid = ?", (txid,)
+            ).fetchone()
+            if existing is not None and existing["status"] == "active":
+                return json.loads(existing["receipt_json"])
+            conflict = conn.execute(
+                "SELECT txid FROM transactions WHERE sender = ? AND nonce = ? "
+                "AND status = 'active'",
+                (bytes(envelope.sender), envelope.nonce),
+            ).fetchone()
+            if conflict is not None and conflict["txid"] != txid:
+                raise NonceConflict(
+                    f"nonce {envelope.nonce} already consumed by {conflict['txid']}"
+                )
+            state, registry = self._load(conn)
+            height = int(state["height"])
+            try:
+                receipt = registry.transfer(envelope, signature, height=height)
+            except BadNonce as exc:
+                raise NonceConflict(str(exc)) from exc
+            receipt_json = canonical.canonical_json(
+                self._receipt(txid, envelope, height)
+            ).decode("utf-8")
+            envelope_bytes = envelope.to_bytes()
+            signature_bytes = signature.to_bytes()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO transactions(txid, sender, nonce, recipient, envelope, "
+                    "signature, receipt_json, status, block_height, accepted_height) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?)",
+                    (
+                        txid,
+                        bytes(envelope.sender),
+                        envelope.nonce,
+                        bytes(envelope.recipient),
+                        envelope_bytes,
+                        signature_bytes,
+                        receipt_json,
+                        height,
+                    ),
+                )
+            else:
+                conn.execute(
+                    "UPDATE transactions SET envelope = ?, signature = ?, receipt_json = ?, "
+                    "status = 'active', block_height = NULL, accepted_height = ? "
+                    "WHERE txid = ?",
+                    (envelope_bytes, signature_bytes, receipt_json, height, txid),
+                )
+            self._save_state(
+                conn, registry, height=height, day=int(state["current_day"])
+            )
+            return json.loads(receipt_json)
+
+    # -- fixed work assignments and audited evidence -----------------------
+
+    def register_task(
+        self,
+        task_id: str,
+        *,
+        account: bytes,
+        round_no: int,
+        shard: int,
+        step_start: int,
+        step_end: int,
+        base_digest: bytes | str,
+        units_per_step: int,
+        kind: str = "training",
+    ) -> dict:
+        """Bind a fixed work range to exactly one beneficiary.
+
+        ``task_id`` is only a label.  The uniqueness key is the pool-fixed
+        ``(kind, round, shard, step_start, step_end, base_digest)`` tuple, so
+        renaming a task or switching accounts cannot create a second reward.
+        Weight is derived from the range and ``units_per_step``; callers cannot
+        supply a different claimed weight.
+        """
+        if not str(task_id).strip():
+            raise NativeNodeError("task_id must not be empty")
+        if kind not in ("training", "verification"):
+            raise NativeNodeError("task kind must be training or verification")
+        if any(
+            not isinstance(item, int) or isinstance(item, bool) or item < 0
+            for item in (round_no, shard, step_start, step_end)
+        ):
+            raise NativeNodeError("round/shard/step coordinates must be non-negative integers")
+        if step_end < step_start:
+            raise NativeNodeError("step_end must not precede step_start")
+        if not isinstance(units_per_step, int) or isinstance(units_per_step, bool) or units_per_step <= 0:
+            raise NativeNodeError("units_per_step must be a positive integer")
+        normalized_digest = _digest32(base_digest, field="base_digest")
+        assignment_key = _assignment_key(
+            kind=kind,
+            round_no=round_no,
+            shard=shard,
+            step_start=step_start,
+            step_end=step_end,
+            base_digest=normalized_digest,
+        )
+        weight = (step_end - step_start + 1) * units_per_step
+        with self.store.transaction() as conn:
+            _, registry = self._load(conn)
+            if not registry.exists(bytes(account)):
+                raise NativeNodeError("beneficiary account is not registered")
+            try:
+                conn.execute(
+                    "INSERT INTO tasks(task_id, kind, account, round, shard, step_start, "
+                    "step_end, base_digest, units_per_step, assignment_key, work_id, weight) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        str(task_id),
+                        kind,
+                        bytes(account),
+                        round_no,
+                        shard,
+                        step_start,
+                        step_end,
+                        normalized_digest.hex(),
+                        units_per_step,
+                        assignment_key,
+                        f"wu-{assignment_key}",
+                        str(weight),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                exists = conn.execute(
+                    "SELECT task_id FROM tasks WHERE task_id = ?", (str(task_id),)
+                ).fetchone()
+                if exists is not None:
+                    raise TaskExists(f"task {task_id} already exists") from exc
+                raise AssignmentExists(
+                    "this fixed work range is already assigned to another beneficiary"
+                ) from exc
+            return {
+                "task_id": str(task_id),
+                "kind": kind,
+                "account": bytes(account).hex(),
+                "assignment_key": assignment_key,
+                "work_id": f"wu-{assignment_key}",
+                "weight": str(weight),
+                "domain": "yuki-native-assignment/v2",
+            }
+
+    def submit_audited_work(
+        self,
+        task_id: str,
+        *,
+        account: bytes,
+        result_digest: bytes | str,
+        audit_digest: bytes | str,
+        settlement_day: int,
+        window_id: str,
+    ) -> dict:
+        """Trusted internal/testing primitive: persist caller-supplied evidence.
+
+        This does **not** replay training and must not be exposed over HTTP.
+        Production ingestion goes through :meth:`submit_text_work_result`, which
+        runs the independent replay auditor first and then calls the same
+        persistence path.
+        """
+        result = _digest32(result_digest, field="result_digest")
+        audit = _digest32(audit_digest, field="audit_digest")
+        window = _window_id(window_id)
+        if settlement_day < 0:
+            raise NativeNodeError("settlement_day must not be negative")
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            if settlement_day > int(state["current_day"]):
+                raise NativeNodeError("settlement day is in the future of the test clock")
+            if conn.execute(
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
+                (settlement_day, window),
+            ).fetchone() is not None:
+                raise FreezeNotAllowed(
+                    "the settlement window is already sealed; late work cannot "
+                    "alter its denominator"
+                )
+            task = conn.execute("SELECT * FROM tasks WHERE task_id = ?", (str(task_id),)).fetchone()
+            if task is None:
+                raise UnknownLedgerObject(f"unknown task {task_id}")
+            if bytes(task["account"]) != bytes(account):
+                raise NativeNodeError("work beneficiary does not match the fixed assignment")
+            try:
+                conn.execute(
+                    "INSERT INTO works(work_id, assignment_key, task_id, account, weight, "
+                    "result_digest, audit_digest, settlement_day, window_id, accepted_height, "
+                    "status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audited')",
+                    (
+                        str(task["work_id"]),
+                        str(task["assignment_key"]),
+                        str(task_id),
+                        bytes(account),
+                        str(task["weight"]),
+                        result.hex(),
+                        audit.hex(),
+                        settlement_day,
+                        window,
+                        int(state["height"]),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateWork(
+                    "this fixed work range already has a recorded audited result"
+                ) from exc
+            row = conn.execute(
+                "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)
+            ).fetchone()
+            return self._work_dict(row)
+
+    @staticmethod
+    def _work_dict(row: sqlite3.Row) -> dict:
+        return {
+            "work_id": str(row["work_id"]),
+            "assignment_key": str(row["assignment_key"]),
+            "task_id": str(row["task_id"]),
+            "account": bytes(row["account"]).hex(),
+            "weight": str(row["weight"]),
+            "result_digest": str(row["result_digest"]),
+            "audit_digest": str(row["audit_digest"]),
+            "settlement_day": int(row["settlement_day"]),
+            "window_id": str(row["window_id"]),
+            "accepted_height": int(row["accepted_height"]),
+            "status": str(row["status"]),
+        }
+
+    # -- fixed window/day budget -------------------------------------------
+
+    def _window_budget(self, day: int) -> tuple[Decimal, Decimal, Decimal]:
+        """Return ``(fixed_cap, max_window_cap, day_cap)`` for this day.
+
+        The fixed cap comes from the bootstrap setting (explicit or ``auto``).
+        The per-window ceiling is the existing 100-windows-per-day schedule:
+        ``day_cap / BLOCKS_PER_DAY``.  Nothing is clamped silently; a configured
+        cap above the ceiling, or a requested cap that differs from the fixed
+        setting, is an error for the caller to resolve.
+        """
+        day_cap = units.floor8(issuance.cap_for_day(day))
+        max_window = units.floor8(day_cap / Decimal(BLOCKS_PER_DAY))
+        if max_window <= units.ZERO:
+            raise BudgetExceeded("daily cap is too small for a positive window budget")
+        fixed = max_window if self.window_cap is None else units.floor8(self.window_cap)
+        if fixed > max_window:
+            raise BudgetExceeded(
+                f"configured window cap {units.format_amount(fixed)} exceeds "
+                f"day {day} maximum {units.format_amount(max_window)}"
+            )
+        return fixed, max_window, day_cap
+
+    def _day_reserved(self, conn: sqlite3.Connection, day: int) -> Decimal:
+        """Committed day budget from sealed caps plus trusted legacy claims.
+
+        A sealed window reserves its full gross cap, which already covers its
+        user rewards and treasury payout.  Rewards in windows that are not
+        sealed are legacy ``claim_reward`` reservations and must be added
+        separately.  ``max`` with actual reward+treasury rows keeps the check
+        conservative if an older database has unusual rows.
+        """
+        sealed_caps = units.ZERO
+        for row in conn.execute(
+            "SELECT cap FROM sealed_windows WHERE day = ? AND status != 'reverted'",
+            (day,),
+        ).fetchall():
+            sealed_caps += Decimal(str(row["cap"]))
+        unsealed_rewards = units.ZERO
+        for row in conn.execute(
+            "SELECT r.amount FROM rewards r WHERE r.day = ? AND r.status != 'reverted' "
+            "AND NOT EXISTS (SELECT 1 FROM sealed_windows s WHERE s.day = r.day "
+            "AND s.window_id = r.window_id AND s.status != 'reverted')",
+            (day,),
+        ).fetchall():
+            unsealed_rewards += Decimal(str(row["amount"]))
+        actual = self._reward_sum(conn, "day = ?", (day,)) + self._treasury_sum(
+            conn, "day = ?", (day,)
+        )
+        return units.parse(
+            max(sealed_caps + unsealed_rewards, actual), field="reserved day budget"
+        )
+
+    # -- text-work coordinator and sealed settlement windows -----------------
+
+    def submit_text_work_result(
+        self,
+        assignment,
+        *,
+        baseline_path,
+        corpus_path,
+        evidence_bytes: bytes,
+        signed_share,
+        public_key: HybridPublicKey,
+        auditor_dir,
+        settlement_day: int,
+        window_id: str,
+        result_checkpoint_path=None,
+        rtol: float = 1e-7,
+        atol: float = 1e-9,
+    ) -> dict:
+        """Replay a fixed text-LM segment, then persist the audited work.
+
+        This is the trusted single-producer coordinator entry point.  The replay
+        happens before the database transaction; only a passing verdict is
+        persisted.  Callers cannot supply a pass flag or a free-form weight.
+        """
+        from .text_work import TextWorkAssignment, audit_worker_result
+
+        if not isinstance(assignment, TextWorkAssignment):
+            raise NativeNodeError("assignment must be a TextWorkAssignment")
+        if result_checkpoint_path is None:
+            raise NativeNodeError(
+                "text replay audit rejected: worker result checkpoint is required"
+            )
+        verdict = audit_worker_result(
+            assignment,
+            evidence_bytes=evidence_bytes,
+            signed_share=signed_share,
+            public_key=public_key,
+            baseline_path=baseline_path,
+            corpus_path=corpus_path,
+            auditor_dir=auditor_dir,
+            result_checkpoint_path=result_checkpoint_path,
+            rtol=rtol,
+            atol=atol,
+        )
+        if not verdict.passed:
+            raise NativeNodeError(f"text replay audit rejected: {verdict.reason}")
+
+        window = _window_id(window_id)
+        if settlement_day < 0:
+            raise NativeNodeError("settlement_day must not be negative")
+        base_digest = bytes.fromhex(assignment.coordinate_digest)
+        assignment_key = _assignment_key(
+            kind="training",
+            round_no=0,
+            shard=0,
+            step_start=assignment.start_step,
+            step_end=assignment.end_step - 1,
+            base_digest=base_digest,
+        )
+        weight = Decimal(assignment.work_units)
+        step_end = assignment.end_step - 1
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            if settlement_day > int(state["current_day"]):
+                raise NativeNodeError("settlement day is in the future of the test clock")
+            if conn.execute(
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
+                (settlement_day, window),
+            ).fetchone() is not None:
+                raise FreezeNotAllowed(
+                    "the settlement window is already sealed; late work cannot "
+                    "alter its denominator"
+                )
+            if not registry.exists(bytes(assignment.account)):
+                raise NativeNodeError("text-work beneficiary is not registered")
+            stored_key = registry.account(bytes(assignment.account)).public_key.to_bytes()
+            if stored_key != public_key.to_bytes():
+                raise NativeNodeError("share public key is not the registered account key")
+
+            task = conn.execute(
+                "SELECT * FROM tasks WHERE task_id = ?", (assignment.task_id,)
+            ).fetchone()
+            expected_task = {
+                "kind": "training",
+                "account": bytes(assignment.account),
+                "round": 0,
+                "shard": 0,
+                "step_start": assignment.start_step,
+                "step_end": step_end,
+                "base_digest": base_digest.hex(),
+                "units_per_step": assignment.config.batch * assignment.config.context,
+                "assignment_key": assignment_key,
+                "work_id": f"wu-{assignment_key}",
+                "weight": str(weight),
+            }
+            if task is None:
+                try:
+                    conn.execute(
+                        "INSERT INTO tasks(task_id, kind, account, round, shard, step_start, "
+                        "step_end, base_digest, units_per_step, assignment_key, work_id, weight) "
+                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            assignment.task_id,
+                            expected_task["kind"],
+                            expected_task["account"],
+                            expected_task["round"],
+                            expected_task["shard"],
+                            expected_task["step_start"],
+                            expected_task["step_end"],
+                            expected_task["base_digest"],
+                            expected_task["units_per_step"],
+                            expected_task["assignment_key"],
+                            expected_task["work_id"],
+                            expected_task["weight"],
+                        ),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise AssignmentExists(
+                        "this text-work coordinate is already assigned"
+                    ) from exc
+                task = conn.execute(
+                    "SELECT * FROM tasks WHERE task_id = ?", (assignment.task_id,)
+                ).fetchone()
+            else:
+                for key, value in expected_task.items():
+                    if task[key] != value:
+                        raise TaskExists(
+                            f"task {assignment.task_id} exists with different fixed inputs"
+                        )
+
+            existing = conn.execute(
+                "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)
+            ).fetchone()
+            if existing is not None:
+                if (
+                    bytes(existing["account"]) == bytes(assignment.account)
+                    and str(existing["result_digest"]) == verdict.submitted_evidence_digest
+                    and str(existing["audit_digest"]) == verdict.audit_digest
+                    and int(existing["settlement_day"]) == settlement_day
+                    and str(existing["window_id"]) == window
+                ):
+                    return {
+                        "work": self._work_dict(existing),
+                        "audit": verdict.to_dict(),
+                        "idempotent": True,
+                    }
+                raise DuplicateWork("this fixed text-work coordinate already has a result")
+            try:
+                conn.execute(
+                    "INSERT INTO works(work_id, assignment_key, task_id, account, weight, "
+                    "result_digest, audit_digest, settlement_day, window_id, accepted_height, "
+                    "status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audited')",
+                    (
+                        str(task["work_id"]),
+                        str(task["assignment_key"]),
+                        assignment.task_id,
+                        bytes(assignment.account),
+                        str(task["weight"]),
+                        verdict.submitted_evidence_digest,
+                        verdict.audit_digest,
+                        settlement_day,
+                        window,
+                        int(state["height"]),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateWork("this fixed text-work coordinate already has a result") from exc
+            row = conn.execute(
+                "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)
+            ).fetchone()
+            return {
+                "work": self._work_dict(row),
+                "audit": verdict.to_dict(),
+                "idempotent": False,
+            }
+
+    def seal_training_window(
+        self,
+        day: int,
+        window_id: str,
+        *,
+        window_cap: Decimal,
+        manifest_version: int = 1,
+    ) -> dict:
+        """Seal one training window from stored weights and the 99%/1% rules.
+
+        The cap is a budget cap, not a reward amount.  It must match the window
+        setting persisted at bootstrap and may not exceed ``day_cap /
+        BLOCKS_PER_DAY``.  It is persisted before allocation and can never exceed
+        the original day cap or the combined sealed/legacy reservations for that
+        day.  Entries, user rewards and the treasury payout are written in one
+        transaction.  Retrying the same inputs returns the stored receipt;
+        changing cap/version after sealing is rejected.
+        """
+        from .issuance import PoolShares
+
+        window = _window_id(window_id)
+        if day < 0:
+            raise NativeNodeError("day must not be negative")
+        cap = units.floor8(units.parse(window_cap, field="window_cap"))
+        if cap <= units.ZERO:
+            raise NativeNodeError("window_cap must be positive")
+        if manifest_version < 1:
+            raise NativeNodeError("manifest_version starts at 1")
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            current_day = int(state["current_day"])
+            if current_day < day + 1 + APPEAL_WINDOW_DAYS:
+                raise FreezeNotAllowed(
+                    f"day {day} cannot be sealed before test day "
+                    f"{day + 1 + APPEAL_WINDOW_DAYS} (current manual day {current_day})"
+                )
+            if conn.execute("SELECT 1 FROM disputes WHERE day = ?", (day,)).fetchone() is None:
+                raise DisputeOpen(f"day {day} still has unresolved disputes")
+
+            existing = conn.execute(
+                "SELECT * FROM sealed_windows WHERE day = ? AND window_id = ?",
+                (day, window),
+            ).fetchone()
+            if existing is not None:
+                if (
+                    Decimal(str(existing["cap"])) != cap
+                    or int(existing["manifest_version"]) != manifest_version
+                ):
+                    raise NativeNodeError(
+                        "sealed window retry supplied a different cap or manifest version"
+                    )
+                manifest = json.loads(str(existing["manifest_json"]))
+                stored_works = sorted(
+                    str(entry["work_unit_id"]) for entry in manifest.get("entries", [])
+                )
+                current_works = sorted(
+                    str(row["work_id"])
+                    for row in conn.execute(
+                        "SELECT work_id FROM works WHERE settlement_day = ? AND window_id = ?",
+                        (day, window),
+                    ).fetchall()
+                )
+                if stored_works != current_works:
+                    raise NativeNodeError(
+                        "sealed window denominator changed; late work is not allowed"
+                    )
+                treasury = conn.execute(
+                    "SELECT * FROM treasury_payouts WHERE day = ? AND window_id = ?",
+                    (day, window),
+                ).fetchone()
+                return {
+                    "day": day,
+                    "window_id": window,
+                    "cap": units.format_amount(cap),
+                    "manifest_version": manifest_version,
+                    "manifest_digest": str(existing["manifest_digest"]),
+                    "sealed_digest": str(existing["sealed_digest"]),
+                    "manifest": manifest,
+                    "treasury": None if treasury is None else self._treasury_dict(treasury),
+                    "idempotent": True,
+                }
+
+            setting = conn.execute(
+                "SELECT cap FROM settlement_windows WHERE day = ? AND window_id = ?",
+                (day, window),
+            ).fetchone()
+            if setting is not None and Decimal(str(setting["cap"])) != cap:
+                raise NativeNodeError("window cap is already fixed at a different value")
+            fixed_cap, max_window_cap, day_cap = self._window_budget(day)
+            if cap > max_window_cap:
+                raise BudgetExceeded(
+                    f"window cap {units.format_amount(cap)} exceeds day {day} "
+                    f"per-window maximum {units.format_amount(max_window_cap)} "
+                    f"(day cap / {BLOCKS_PER_DAY})"
+                )
+            if cap != fixed_cap:
+                raise NativeNodeError(
+                    f"window cap {units.format_amount(cap)} does not match the "
+                    f"fixed window setting {units.format_amount(fixed_cap)}"
+                )
+            reserved = self._day_reserved(conn, day)
+            if reserved + cap > day_cap:
+                raise BudgetExceeded(
+                    f"sealed windows and reserved claims for day {day} already total "
+                    f"{units.format_amount(reserved)}; another "
+                    f"{units.format_amount(cap)} would exceed the day cap "
+                    f"{units.format_amount(day_cap)}"
+                )
+
+            rows = conn.execute(
+                "SELECT w.*, t.kind AS task_kind FROM works w "
+                "JOIN tasks t ON t.task_id = w.task_id "
+                "WHERE w.settlement_day = ? AND w.window_id = ? "
+                "ORDER BY w.work_id",
+                (day, window),
+            ).fetchall()
+            if not rows:
+                raise NativeNodeError("cannot seal a settlement window with no audited work")
+            for row in rows:
+                if str(row["task_kind"]) != "training":
+                    raise NativeNodeError(
+                        "verification work cannot be mixed into a training settlement window"
+                    )
+                if not registry.exists(bytes(row["account"])):
+                    raise NativeNodeError("work beneficiary is no longer registered")
+                if conn.execute(
+                    "SELECT 1 FROM rewards WHERE work_id = ?", (str(row["work_id"]),)
+                ).fetchone() is not None:
+                    raise NativeNodeError("work already has a reward; refusing double settlement")
+
+            engine = SettlementEngine(
+                chain_id=self.chain_id, fee_rate=issuance.PROTOCOL_FEE_RATE
+            )
+            for row in rows:
+                engine.add_event(
+                    ContributionEvent(
+                        event_id=str(row["work_id"]),
+                        work_unit_id=str(row["work_id"]),
+                        account=bytes(row["account"]),
+                        pool=POOL_TRAINING,
+                        weight=Decimal(str(row["weight"])),
+                        evidence_digest=bytes.fromhex(str(row["result_digest"])),
+                        settlement_day=day,
+                        accepted_height=int(row["accepted_height"]),
+                    )
+                )
+            engine.resolve_disputes(day)
+            height = int(state["height"])
+            manifest = engine.freeze(
+                day=day,
+                pool=POOL_TRAINING,
+                shares=PoolShares.l0(),
+                current_day=current_day,
+                height=height,
+                eligible=[bytes(row["account"]) for row in rows],
+                manifest_version=manifest_version,
+                cap_override=cap,
+            )
+            if manifest.treasury > units.ZERO:
+                if self.treasury_account is None:
+                    raise NativeNodeError(
+                        "settlement produced treasury issuance but no treasury account is configured"
+                    )
+                if not registry.exists(self.treasury_account):
+                    raise NativeNodeError("treasury account is not registered")
+            manifest_json = canonical.canonical_json(manifest.to_dict()).decode("utf-8")
+            sealed_digest = _sha256(
+                b"YUKI/native/v2/sealed-window",
+                canonical.canonical_json(
+                    {"window_id": window, "manifest": manifest.to_dict()}
+                ),
+            )
+            if setting is None:
+                conn.execute(
+                    "INSERT INTO settlement_windows(day, window_id, cap) VALUES(?, ?, ?)",
+                    (day, window, units.format_amount(cap)),
+                )
+            conn.execute(
+                "INSERT INTO sealed_windows(day, window_id, cap, manifest_version, "
+                "manifest_digest, sealed_digest, manifest_json, sealed_height, status) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'sealed')",
+                (
+                    day,
+                    window,
+                    units.format_amount(cap),
+                    manifest_version,
+                    manifest.digest.hex(),
+                    sealed_digest,
+                    manifest_json,
+                    height,
+                ),
+            )
+            rewarded = []
+            for entry in manifest.entries:
+                if entry.allocation <= units.ZERO:
+                    continue
+                cursor = conn.execute(
+                    "INSERT INTO rewards(work_id, account, day, window_id, amount, status, "
+                    "frozen_height) VALUES(?, ?, ?, ?, ?, 'frozen', ?)",
+                    (
+                        entry.work_unit_id,
+                        entry.account,
+                        day,
+                        window,
+                        units.format_amount(entry.allocation),
+                        height,
+                    ),
+                )
+                rewarded.append(
+                    {
+                        "reward_id": int(cursor.lastrowid),
+                        "work_unit_id": entry.work_unit_id,
+                        "account": entry.account.hex(),
+                        "amount": units.format_amount(entry.allocation),
+                    }
+                )
+            treasury = None
+            if manifest.treasury > units.ZERO:
+                cursor = conn.execute(
+                    "INSERT INTO treasury_payouts(day, window_id, account, amount, status, "
+                    "frozen_height) VALUES(?, ?, ?, ?, 'frozen', ?)",
+                    (
+                        day,
+                        window,
+                        bytes(self.treasury_account),
+                        units.format_amount(manifest.treasury),
+                        height,
+                    ),
+                )
+                treasury = conn.execute(
+                    "SELECT * FROM treasury_payouts WHERE id = ?", (cursor.lastrowid,)
+                ).fetchone()
+            conn.execute(
+                "INSERT OR IGNORE INTO frozen_days(day, frozen_height) VALUES(?, ?)",
+                (day, height),
+            )
+            manifest_dict = json.loads(manifest_json)
+            return {
+                "day": day,
+                "window_id": window,
+                "cap": units.format_amount(cap),
+                "manifest_version": manifest_version,
+                "manifest_digest": manifest.digest.hex(),
+                "sealed_digest": sealed_digest,
+                "manifest": manifest_dict,
+                "entries": rewarded,
+                "treasury": None if treasury is None else self._treasury_dict(treasury),
+                "idempotent": False,
+            }
+
+    @staticmethod
+    def _treasury_dict(row: sqlite3.Row) -> dict:
+        return {
+            "id": int(row["id"]),
+            "day": int(row["day"]),
+            "window_id": str(row["window_id"]),
+            "account": bytes(row["account"]).hex(),
+            "amount": str(row["amount"]),
+            "status": str(row["status"]),
+        }
+
+    # -- settlement budget, disputes, freeze and confirmation --------------
+
+    def claim_reward(self, work_id: str, amount: Decimal) -> dict:
+        """Trusted internal/testing primitive: caller supplies the amount.
+
+        It is retained for accounting fixtures and must not be exposed over
+        HTTP.  The coordinator path uses :meth:`seal_training_window`, which
+        derives amounts from stored weights and the existing settlement rules.
+        """
+        value = units.floor8(units.parse(amount, field="reward amount"))
+        if value <= units.ZERO:
+            raise NativeNodeError("reward amount must be positive")
+        with self.store.transaction() as conn:
+            _, _ = self._load(conn)
+            work = conn.execute("SELECT * FROM works WHERE work_id = ?", (str(work_id),)).fetchone()
+            if work is None:
+                raise UnknownLedgerObject(f"unknown work {work_id}")
+            if conn.execute(
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
+                (int(work["settlement_day"]), str(work["window_id"])),
+            ).fetchone() is not None:
+                raise FreezeNotAllowed(
+                    "the settlement window is sealed; use its stored manifest allocation"
+                )
+            if conn.execute(
+                "SELECT id FROM rewards WHERE work_id = ?", (str(work_id),)
+            ).fetchone() is not None:
+                raise DuplicateReward(f"work {work_id} already has a reward claim")
+            day = int(work["settlement_day"])
+            if conn.execute("SELECT day FROM frozen_days WHERE day = ?", (day,)).fetchone():
+                raise FreezeNotAllowed(f"settlement day {day} is already frozen")
+            fixed_cap, _, day_cap = self._window_budget(day)
+            window = str(work["window_id"])
+            window_row = conn.execute(
+                "SELECT cap FROM settlement_windows WHERE day = ? AND window_id = ?",
+                (day, window),
+            ).fetchone()
+            if window_row is None:
+                cap = fixed_cap
+                conn.execute(
+                    "INSERT INTO settlement_windows(day, window_id, cap) VALUES(?, ?, ?)",
+                    (day, window, units.format_amount(cap)),
+                )
+            else:
+                cap = Decimal(str(window_row["cap"]))
+            reserved = self._day_reserved(conn, day)
+            window_spent = self._reward_sum(
+                conn, "day = ? AND window_id = ?", (day, window)
+            )
+            if reserved + value > day_cap:
+                raise BudgetExceeded(
+                    f"day {day} cap {units.format_amount(day_cap)} would be exceeded "
+                    f"(reserved {units.format_amount(reserved)})"
+                )
+            if window_spent + value > cap:
+                raise BudgetExceeded(
+                    f"day {day} window {window} cap {units.format_amount(cap)} would be exceeded"
+                )
+            cursor = conn.execute(
+                "INSERT INTO rewards(work_id, account, day, window_id, amount, status) "
+                "VALUES(?, ?, ?, ?, ?, 'pending')",
+                (
+                    str(work_id),
+                    bytes(work["account"]),
+                    day,
+                    window,
+                    units.format_amount(value),
+                ),
+            )
+            return {
+                "reward_id": int(cursor.lastrowid),
+                "work_id": str(work_id),
+                "account": bytes(work["account"]).hex(),
+                "day": day,
+                "window_id": window,
+                "amount": units.format_amount(value),
+                "status": "pending",
+            }
+
+    @staticmethod
+    def _reward_sum(
+        conn: sqlite3.Connection, predicate: str, params: tuple
+    ) -> Decimal:
+        rows = conn.execute(
+            f"SELECT amount FROM rewards WHERE status != 'reverted' AND {predicate}",
+            params,
+        ).fetchall()
+        total = units.ZERO
+        for row in rows:
+            total += Decimal(str(row["amount"]))
+        return units.parse(total, field="reward total")
+
+    @staticmethod
+    def _treasury_sum(
+        conn: sqlite3.Connection, predicate: str, params: tuple
+    ) -> Decimal:
+        rows = conn.execute(
+            f"SELECT amount FROM treasury_payouts WHERE status != 'reverted' AND {predicate}",
+            params,
+        ).fetchall()
+        total = units.ZERO
+        for row in rows:
+            total += Decimal(str(row["amount"]))
+        return units.parse(total, field="treasury total")
+
+    def resolve_disputes(self, day: int) -> None:
+        if day < 0:
+            raise NativeNodeError("day must not be negative")
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            if day > int(state["current_day"]):
+                raise NativeNodeError("cannot resolve disputes for a future day")
+            conn.execute(
+                "INSERT OR IGNORE INTO disputes(day, resolved_at_day) VALUES(?, ?)",
+                (day, int(state["current_day"])),
+            )
+
+    def advance_test_clock(self, day: int) -> dict:
+        """Move the manual test clock; this is not proof that wall time passed."""
+        if day < 0:
+            raise NativeNodeError("day must not be negative")
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            current = int(state["current_day"])
+            if day < current:
+                raise NativeNodeError(f"test clock cannot go backwards ({day} < {current})")
+            conn.execute("UPDATE node_state SET current_day = ? WHERE id = 1", (day,))
+            return {
+                "clock_mode": self.clock_mode,
+                "manual": True,
+                "previous_day": current,
+                "day": day,
+            }
+
+    def freeze_day(self, day: int) -> dict:
+        """Freeze a day after day+1+7 and resolved disputes; does not mint yet."""
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            existing = conn.execute(
+                "SELECT frozen_height FROM frozen_days WHERE day = ?", (day,)
+            ).fetchone()
+            if existing is not None:
+                return {
+                    "day": day,
+                    "frozen": True,
+                    "already_frozen": True,
+                    "frozen_height": int(existing["frozen_height"]),
+                    "rewards": 0,
+                }
+            current_day = int(state["current_day"])
+            earliest = day + 1 + APPEAL_WINDOW_DAYS
+            if current_day < earliest:
+                raise FreezeNotAllowed(
+                    f"day {day} cannot be frozen before test day {earliest} "
+                    f"(current manual day {current_day})"
+                )
+            if conn.execute("SELECT day FROM disputes WHERE day = ?", (day,)).fetchone() is None:
+                raise DisputeOpen(f"day {day} still has unresolved disputes")
+            height = int(state["height"])
+            cursor = conn.execute(
+                "UPDATE rewards SET status = 'frozen', frozen_height = ? "
+                "WHERE day = ? AND status = 'pending'",
+                (height, day),
+            )
+            conn.execute(
+                "INSERT INTO frozen_days(day, frozen_height) VALUES(?, ?)",
+                (day, height),
+            )
+            return {
+                "day": day,
+                "frozen": True,
+                "already_frozen": False,
+                "frozen_height": height,
+                "rewards": int(cursor.rowcount),
+            }
+
+    # -- blocks and rollback ----------------------------------------------
+
+    def produce_block(self) -> dict:
+        """Confirm eligible rewards and append one signed native v2 block."""
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            height = int(state["height"]) + 1
+            day = int(state["current_day"])
+            registry.advance_to(height)
+            due = conn.execute(
+                "SELECT id, account, amount FROM rewards WHERE status = 'frozen' "
+                "AND frozen_height IS NOT NULL AND frozen_height <= ? ORDER BY id",
+                (height - CONFIRMATIONS,),
+            ).fetchall()
+            for reward in due:
+                registry.mint(
+                    bytes(reward["account"]),
+                    Decimal(str(reward["amount"])),
+                    reason="confirmed work reward",
+                )
+            due_treasury = conn.execute(
+                "SELECT id, account, amount FROM treasury_payouts WHERE status = 'frozen' "
+                "AND frozen_height IS NOT NULL AND frozen_height <= ? ORDER BY id",
+                (height - CONFIRMATIONS,),
+            ).fetchall()
+            for payout in due_treasury:
+                registry.mint(
+                    bytes(payout["account"]),
+                    Decimal(str(payout["amount"])),
+                    reason="confirmed settlement treasury",
+                )
+            transaction_rows = conn.execute(
+                "SELECT txid FROM transactions WHERE status = 'active' "
+                "AND block_height IS NULL ORDER BY rowid"
+            ).fetchall()
+            txids = [str(row["txid"]) for row in transaction_rows]
+            registry_json = canonical.canonical_json(registry.export_state()).decode("utf-8")
+            previous = conn.execute(
+                "SELECT hash FROM blocks WHERE canonical = 1 ORDER BY height DESC LIMIT 1"
+            ).fetchone()
+            if previous is None:
+                raise BlockValidationError("cannot produce a block without a genesis block")
+            prev_hash = str(previous["hash"])
+            block = self._write_block(
+                conn,
+                registry,
+                height=height,
+                previous_hash=prev_hash,
+                txids=txids,
+                reward_ids=[int(row["id"]) for row in due],
+            )
+            conn.execute(
+                "UPDATE node_state SET registry_json = ?, state_root = ?, height = ?, "
+                "current_day = ? WHERE id = 1",
+                (registry_json, _state_root(registry_json), height, day),
+            )
+            for row in transaction_rows:
+                conn.execute(
+                    "UPDATE transactions SET block_height = ? WHERE txid = ?",
+                    (height, str(row["txid"])),
+                )
+            for reward in due:
+                conn.execute(
+                    "UPDATE rewards SET status = 'confirmed', credited_height = ?, "
+                    "confirmed_height = ? WHERE id = ?",
+                    (height, height, int(reward["id"])),
+                )
+            for payout in due_treasury:
+                conn.execute(
+                    "UPDATE treasury_payouts SET status = 'confirmed', "
+                    "confirmed_height = ? WHERE id = ?",
+                    (height, int(payout["id"])),
+                )
+            return block.to_dict()
+
+    def rollback_to(self, height: int) -> dict:
+        """Restore a prior canonical snapshot and revert dependent activity.
+
+        Transactions in removed blocks or accepted after the target are marked
+        reverted.  Rewards confirmed above the target become frozen (or pending
+        if their freeze also disappears).  They can be confirmed again after
+        four new blocks, and reverted transfers can then be resubmitted.
+        """
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            current = int(state["height"])
+            if height < 0 or height >= current:
+                raise RollbackRefused(
+                    f"rollback target must be an existing height below {current}"
+                )
+            target = conn.execute(
+                "SELECT * FROM blocks WHERE height = ? AND canonical = 1", (height,)
+            ).fetchone()
+            if target is None:
+                raise RollbackRefused(f"no canonical block at height {height}")
+            target_json = str(target["state_json"])
+            if _state_root(target_json) != str(target["state_root"]):
+                raise BlockValidationError("target block state root mismatch")
+            registry = self._registry_from_json(target_json)
+            for row in conn.execute("SELECT DISTINCT account FROM works").fetchall():
+                if not registry.exists(bytes(row["account"])):
+                    raise RollbackRefused(
+                        "rollback would orphan persisted audited work; choose a "
+                        "height whose snapshot contains every work beneficiary"
+                    )
+            conn.execute(
+                "UPDATE blocks SET canonical = 0 WHERE canonical = 1 AND height > ?",
+                (height,),
+            )
+            conn.execute(
+                "UPDATE transactions SET status = 'reverted', block_height = NULL "
+                "WHERE status = 'active' AND (block_height IS NULL OR block_height > ?)",
+                (height,),
+            )
+            conn.execute(
+                "UPDATE rewards SET status = 'pending', frozen_height = NULL, "
+                "credited_height = NULL, confirmed_height = NULL "
+                "WHERE frozen_height IS NOT NULL AND frozen_height > ?",
+                (height,),
+            )
+            conn.execute(
+                "UPDATE rewards SET status = 'frozen', credited_height = NULL, "
+                "confirmed_height = NULL WHERE status = 'confirmed' AND confirmed_height > ?",
+                (height,),
+            )
+            conn.execute(
+                "UPDATE treasury_payouts SET status = 'frozen', confirmed_height = NULL "
+                "WHERE status = 'confirmed' AND confirmed_height > ?",
+                (height,),
+            )
+            conn.execute("DELETE FROM frozen_days WHERE frozen_height > ?", (height,))
+            self._save_state(
+                conn,
+                registry,
+                height=height,
+                day=int(state["current_day"]),
+            )
+            return {
+                "height": height,
+                "state_root": _state_root(target_json),
+                "reverted_blocks_above": current - height,
+                "clock_mode": self.clock_mode,
+            }
+
+    # -- views and reconciliation -----------------------------------------
+
+    def status(self) -> dict:
+        with self.store.read() as conn:
+            state = conn.execute("SELECT * FROM node_state WHERE id = 1").fetchone()
+            counts = {
+                "blocks": conn.execute(
+                    "SELECT COUNT(*) AS n FROM blocks WHERE canonical = 1"
+                ).fetchone()["n"],
+                "active_transactions": conn.execute(
+                    "SELECT COUNT(*) AS n FROM transactions WHERE status = 'active'"
+                ).fetchone()["n"],
+                "works": conn.execute("SELECT COUNT(*) AS n FROM works").fetchone()["n"],
+                "rewards": conn.execute("SELECT COUNT(*) AS n FROM rewards").fetchone()["n"],
+            }
+            return {
+                "network": self.network,
+                "mode": "native-testnet",
+                "production": False,
+                "chain_id": self.chain_id,
+                "height": int(state["height"]),
+                "day": int(state["current_day"]),
+                "clock_mode": self.clock_mode,
+                "manual_clock": True,
+                "producer": self.producer_public,
+                **counts,
+            }
+
+    def account(self, address: bytes):
+        with self.store.read() as conn:
+            _, registry = self._load(conn)
+            return registry.account(bytes(address))
+
+    def blocks(self) -> list[dict]:
+        with self.store.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM blocks WHERE canonical = 1 ORDER BY height"
+            ).fetchall()
+            return [self._block_row_to_object(row).to_dict() for row in rows]
+
+    def reconcile(self) -> dict:
+        """Explicit supply buckets: pending rewards are not yet supply."""
+        with self.store.read() as conn:
+            _, registry = self._load(conn)
+            registry.check_supply()
+            pending = self._reward_sum(conn, "status = 'pending'", ())
+            frozen = self._reward_sum(conn, "status = 'frozen'", ())
+            confirmed = self._reward_sum(conn, "status = 'confirmed'", ())
+            pending_treasury = self._treasury_sum(conn, "status = 'pending'", ())
+            frozen_treasury = self._treasury_sum(conn, "status = 'frozen'", ())
+            confirmed_treasury = self._treasury_sum(conn, "status = 'confirmed'", ())
+            balances = units.ZERO
+            for balance in registry.balances().values():
+                balances += balance
+            fees = registry.fees_collected
+            supply = registry.minted - registry.burned
+            return {
+                "network": self.network,
+                "clock_mode": self.clock_mode,
+                "pending_rewards": units.format_amount(pending),
+                "frozen_rewards": units.format_amount(frozen),
+                "confirmed_rewards": units.format_amount(confirmed),
+                "pending_treasury": units.format_amount(pending_treasury),
+                "frozen_treasury": units.format_amount(frozen_treasury),
+                "confirmed_treasury": units.format_amount(confirmed_treasury),
+                "available_balances": units.format_amount(balances),
+                "fees_collected": units.format_amount(fees),
+                "minted": units.format_amount(registry.minted),
+                "burned": units.format_amount(registry.burned),
+                "total_supply": units.format_amount(supply),
+                "pending_in_total_supply": False,
+                "identity": "available_balances + fees_collected == total_supply",
+                "reconciled": balances + fees == supply,
+            }

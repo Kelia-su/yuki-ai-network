@@ -1,0 +1,932 @@
+"""Fixed text-LM work assignments with independent replay auditing.
+
+This is the stage-3 bridge between the real text-LM trainer and the native
+node ledger.  It is deliberately a *new versioned path* rather than a rewrite of
+``PoolService``/``TaskSpec`` v1, whose work-unit semantics are different.
+
+A fixed assignment binds the canonical model config, corpus hash, the full
+baseline checkpoint file hash (which includes AdamW state), the baseline model
+state digest, exact ``[start_step, end_step)`` and the derived target count
+``steps * batch * context``.  The worker trains that segment in its own
+directory and exports a checkpoint plus a deterministic evidence file.  The
+auditor independently trains the same segment from the trusted baseline and
+corpus in a separate directory, validates tensor keys/shapes/dtypes/finiteness,
+compares the submitted float64 deltas element-wise within tolerance, checks that
+the worker checkpoint's model minus the trusted baseline equals the submitted
+delta, and checks the worker AdamW state against the replayed optimizer.  A
+result checkpoint is required for a settleable training verdict.
+
+Honest limits:
+
+* audit-all test mode only: every submission is replayed; there is no sampling
+  estimate and no "unselected is verified" claim;
+* CPU/same-torch environment only in this phase.  Bitwise equality across GPUs,
+  drivers, cuBLAS versions or attention backends is not guaranteed and is not
+  claimed;
+* replay proves that the segment can be reproduced from the fixed inputs.  It
+  does not prove that the worker performed no extra off-protocol computation;
+* checkpoint loading uses ``torch.load(..., weights_only=True)`` through
+  :mod:`yuki.text_lm`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+import numpy as np
+
+from . import audit, canonical, text_lm
+from .crypto.hybrid import HybridKeyPair, HybridPublicKey
+from .shares import Share, SignedShare
+
+FORMAT_ASSIGNMENT = "yuki-text-work-assignment/v1"
+FORMAT_EVIDENCE = "yuki-text-work-evidence/v1"
+FORMAT_AUDIT = "yuki-text-work-audit/v1"
+EVIDENCE_MAGIC = b"YUKI/text-work-evidence/v1\n"
+DOMAIN = b"YUKI/v2/text-work"
+AUDIT_MODE = "audit_all_cpu_test"
+
+
+class TextWorkError(ValueError):
+    """Fixed assignment, evidence or replay failure."""
+
+
+class TextWorkBindingError(TextWorkError):
+    """The signed share is not bound to this assignment/result."""
+
+
+def _sha256(domain: bytes, payload: bytes) -> str:
+    return hashlib.sha256(canonical.tagged(domain, payload)).hexdigest()
+
+
+def _is_digest(value: Any) -> bool:
+    if not isinstance(value, str) or len(value) != 64:
+        return False
+    try:
+        int(value, 16)
+    except ValueError:
+        return False
+    return True
+
+
+def _require_digest(value: str, field: str) -> str:
+    text = str(value).lower()
+    if not _is_digest(text):
+        raise TextWorkError(f"{field} must be a 64-character hex digest")
+    return text
+
+
+def _account(value: bytes) -> bytes:
+    data = bytes(value)
+    if len(data) != 32:
+        raise TextWorkError("account must be exactly 32 bytes")
+    return data
+
+
+@dataclass(frozen=True)
+class TextWorkAssignment:
+    """A pool-fixed training segment; the task id is not the identity."""
+
+    task_id: str
+    account: bytes
+    config: text_lm.TrainingConfig
+    corpus_sha256: str
+    baseline_file_sha256: str
+    baseline_weights_digest: str
+    start_step: int
+    end_step: int
+    device: str = "cpu"
+    optimizer: str = "adamw"
+    code_version: str = text_lm.CODE_VERSION
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.config, text_lm.TrainingConfig):
+            raise TextWorkError("config must be a TrainingConfig")
+        if not str(self.task_id).strip():
+            raise TextWorkError("task_id must not be empty")
+        object.__setattr__(self, "account", _account(self.account))
+        object.__setattr__(
+            self, "corpus_sha256", _require_digest(self.corpus_sha256, "corpus_sha256")
+        )
+        object.__setattr__(
+            self,
+            "baseline_file_sha256",
+            _require_digest(self.baseline_file_sha256, "baseline_file_sha256"),
+        )
+        object.__setattr__(
+            self,
+            "baseline_weights_digest",
+            _require_digest(self.baseline_weights_digest, "baseline_weights_digest"),
+        )
+        for name in ("start_step", "end_step"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise TextWorkError(f"{name} must be a non-negative integer")
+        if self.end_step <= self.start_step:
+            raise TextWorkError("end_step must be greater than start_step")
+        if self.device != "cpu":
+            raise TextWorkError("phase-3 replay supports the same CPU environment only")
+        if self.optimizer != "adamw":
+            raise TextWorkError("fixed optimizer must be adamw")
+        self.config.digest()
+
+    @property
+    def steps(self) -> int:
+        return self.end_step - self.start_step
+
+    @property
+    def targets_per_step(self) -> int:
+        return self.config.batch * self.config.context
+
+    @property
+    def work_units(self) -> int:
+        return self.steps * self.targets_per_step
+
+    def coordinate_dict(self) -> dict[str, Any]:
+        """Identity that excludes the mutable task-id label and beneficiary."""
+        return {
+            "domain": FORMAT_ASSIGNMENT,
+            "version": 1,
+            "config": self.config.canonical_dict(),
+            "config_digest": self.config.digest(),
+            "corpus_sha256": self.corpus_sha256,
+            "baseline_file_sha256": self.baseline_file_sha256,
+            "baseline_weights_digest": self.baseline_weights_digest,
+            "start_step": self.start_step,
+            "end_step": self.end_step,
+            "steps": self.steps,
+            "batch": self.config.batch,
+            "context": self.config.context,
+            "targets_per_step": self.targets_per_step,
+            "work_units": self.work_units,
+            "optimizer": self.optimizer,
+            "precision": self.config.precision,
+            "device": self.device,
+            "code_version": self.code_version,
+        }
+
+    @property
+    def coordinate_digest(self) -> str:
+        return _sha256(DOMAIN + b"/coordinate", canonical.canonical_json(self.coordinate_dict()))
+
+    @property
+    def work_unit_id(self) -> str:
+        return "tw-" + self.coordinate_digest
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            **self.coordinate_dict(),
+            "task_id": self.task_id,
+            "account": self.account.hex(),
+            "work_unit_id": self.work_unit_id,
+            "mode": AUDIT_MODE,
+        }
+
+    @property
+    def digest(self) -> str:
+        return _sha256(DOMAIN + b"/assignment", canonical.canonical_json(self.to_dict()))
+
+
+def _delta_arrays(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, np.ndarray]:
+    if set(before) != set(after):
+        raise TextWorkError("model state keys differ before/after segment")
+    result: dict[str, np.ndarray] = {}
+    for name in sorted(before):
+        left = before[name]
+        right = after[name]
+        if tuple(left.shape) != tuple(right.shape):
+            raise TextWorkError(f"{name}: shape changed during segment")
+        array = (
+            right.detach().cpu().to(dtype=right.dtype).numpy().astype(np.float64, copy=False)
+            - left.detach().cpu().to(dtype=left.dtype).numpy().astype(np.float64, copy=False)
+        )
+        if not np.all(np.isfinite(array)):
+            raise TextWorkError(f"{name}: non-finite delta")
+        result[name] = np.ascontiguousarray(array, dtype="<f8")
+    return result
+
+
+def _require_finite_model_state(
+    state: Mapping[str, Any], *, field: str
+) -> dict[str, Any]:
+    torch = text_lm._torch()
+    if not isinstance(state, dict) or not state:
+        raise TextWorkError(f"{field} must be a non-empty mapping")
+    checked: dict[str, Any] = {}
+    for name in sorted(state):
+        value = state[name]
+        if not torch.is_tensor(value):
+            raise TextWorkError(f"{field}.{name} is not a tensor")
+        if not value.is_floating_point():
+            raise TextWorkError(f"{field}.{name} must be floating point")
+        if not bool(torch.isfinite(value).all()):
+            raise TextWorkError(f"{field}.{name} contains non-finite values")
+        checked[name] = value
+    return checked
+
+
+def _worker_model_delta(
+    worker_state: Mapping[str, Any], baseline_state: Mapping[str, Any]
+) -> dict[str, np.ndarray]:
+    """Compute worker-minus-trusted-baseline tensors with structural checks."""
+    torch = text_lm._torch()
+    worker = _require_finite_model_state(worker_state, field="worker model_state")
+    baseline = _require_finite_model_state(baseline_state, field="baseline model_state")
+    if set(worker) != set(baseline):
+        raise TextWorkError("worker checkpoint model keys differ from the trusted baseline")
+    result: dict[str, np.ndarray] = {}
+    for name in sorted(worker):
+        left = worker[name]
+        right = baseline[name]
+        if tuple(left.shape) != tuple(right.shape):
+            raise TextWorkError(f"{name}: worker model shape differs from the baseline")
+        if left.dtype != right.dtype:
+            raise TextWorkError(f"{name}: worker model dtype differs from the baseline")
+        left_array = left.detach().cpu().to(dtype=torch.float64).numpy()
+        right_array = right.detach().cpu().to(dtype=torch.float64).numpy()
+        delta = left_array - right_array
+        if not np.all(np.isfinite(delta)):
+            raise TextWorkError(f"{name}: worker model delta is non-finite")
+        result[name] = np.ascontiguousarray(delta, dtype="<f8")
+    return result
+
+
+def _compare_optimizer_state(
+    worker: Any,
+    replay: Any,
+    *,
+    rtol: float,
+    atol: float,
+    path: str = "optimizer_state",
+) -> tuple[bool, str]:
+    """Compare torch optimizer state recursively, including meta tensors.
+
+    State dict keys, scalar steps and parameter-group structure must match
+    exactly.  Floating tensors and scalar hyperparameters use the same
+    element-wise tolerance as the model delta; integer/bool tensors and
+    strings must be identical.  Shapes and dtypes are checked before values.
+    """
+    torch = text_lm._torch()
+    if torch.is_tensor(worker) or torch.is_tensor(replay):
+        if not (torch.is_tensor(worker) and torch.is_tensor(replay)):
+            return False, f"{path}: tensor type mismatch"
+        if tuple(worker.shape) != tuple(replay.shape):
+            return False, f"{path}: shape {tuple(worker.shape)} != {tuple(replay.shape)}"
+        if worker.dtype != replay.dtype:
+            return False, f"{path}: dtype {worker.dtype} != {replay.dtype}"
+        if worker.is_floating_point() and not bool(torch.isfinite(worker).all()):
+            return False, f"{path}: worker tensor contains non-finite values"
+        if replay.is_floating_point() and not bool(torch.isfinite(replay).all()):
+            return False, f"{path}: replay tensor contains non-finite values"
+        left_array = worker.detach().cpu().numpy()
+        right_array = replay.detach().cpu().numpy()
+        if worker.is_floating_point():
+            diff = np.abs(left_array.astype(np.float64) - right_array.astype(np.float64))
+            scale = np.maximum(
+                np.abs(left_array.astype(np.float64)),
+                np.abs(right_array.astype(np.float64)),
+            )
+            bad = diff > atol + rtol * scale
+            if bool(np.any(bad)):
+                return False, f"{path}: {int(bad.sum())} element(s) outside tolerance"
+            return True, ""
+        if not np.array_equal(left_array, right_array):
+            return False, f"{path}: integer/bool tensor values differ"
+        return True, ""
+    if type(worker) is not type(replay):
+        return False, f"{path}: type {type(worker).__name__} != {type(replay).__name__}"
+    if isinstance(worker, dict):
+        if set(worker) != set(replay):
+            return False, f"{path}: keys differ"
+        for key in worker:
+            ok, reason = _compare_optimizer_state(
+                worker[key], replay[key], rtol=rtol, atol=atol, path=f"{path}[{key!r}]"
+            )
+            if not ok:
+                return ok, reason
+        return True, ""
+    if isinstance(worker, (list, tuple)):
+        if len(worker) != len(replay):
+            return False, f"{path}: length {len(worker)} != {len(replay)}"
+        for index, (left, right) in enumerate(zip(worker, replay)):
+            ok, reason = _compare_optimizer_state(
+                left, right, rtol=rtol, atol=atol, path=f"{path}[{index}]"
+            )
+            if not ok:
+                return ok, reason
+        return True, ""
+    if isinstance(worker, float) or isinstance(replay, float):
+        if not (isinstance(worker, float) and isinstance(replay, float)):
+            return False, f"{path}: numeric type mismatch"
+        if not math.isfinite(worker) or not math.isfinite(replay):
+            return False, f"{path}: non-finite scalar"
+        if not math.isclose(worker, replay, rel_tol=rtol, abs_tol=atol):
+            return False, f"{path}: scalar {worker!r} != {replay!r}"
+        return True, ""
+    if worker != replay:
+        return False, f"{path}: {worker!r} != {replay!r}"
+    return True, ""
+
+
+def _tensor_metadata(delta: Mapping[str, np.ndarray]) -> list[dict[str, Any]]:
+    return [
+        {"name": name, "shape": list(delta[name].shape), "dtype": "<f8"}
+        for name in sorted(delta)
+    ]
+
+
+def encode_evidence(
+    assignment: TextWorkAssignment,
+    *,
+    delta: Mapping[str, np.ndarray],
+    result_checkpoint_sha256: str,
+    losses: list[float],
+) -> bytes:
+    checkpoint_digest = _require_digest(result_checkpoint_sha256, "result_checkpoint_sha256")
+    header = {
+        "format": FORMAT_EVIDENCE,
+        "version": 1,
+        "domain": "yuki-text-work-evidence/v1",
+        "assignment_digest": assignment.digest,
+        "coordinate_digest": assignment.coordinate_digest,
+        "task_id": assignment.task_id,
+        "account": assignment.account.hex(),
+        "work_unit_id": assignment.work_unit_id,
+        "config_digest": assignment.config.digest(),
+        "corpus_sha256": assignment.corpus_sha256,
+        "baseline_file_sha256": assignment.baseline_file_sha256,
+        "baseline_weights_digest": assignment.baseline_weights_digest,
+        "start_step": assignment.start_step,
+        "end_step": assignment.end_step,
+        "steps": assignment.steps,
+        "batch": assignment.config.batch,
+        "context": assignment.config.context,
+        "work_units": assignment.work_units,
+        "optimizer": assignment.optimizer,
+        "precision": assignment.config.precision,
+        "device": assignment.device,
+        "result_checkpoint_sha256": checkpoint_digest,
+        "losses": [canonical.decimal_text(float(loss)) for loss in losses],
+        "tensors": _tensor_metadata(delta),
+        "mode": AUDIT_MODE,
+        "note": "replay evidence is a tensor delta, not proof of unique computation",
+    }
+    header_bytes = canonical.canonical_json(header)
+    if len(header_bytes) > 4 * 1024 * 1024:
+        raise TextWorkError("evidence header is unreasonably large")
+    parts = [EVIDENCE_MAGIC, len(header_bytes).to_bytes(4, "big"), header_bytes]
+    for name in sorted(delta):
+        array = np.ascontiguousarray(delta[name], dtype="<f8")
+        parts.append(array.tobytes(order="C"))
+    return b"".join(parts)
+
+
+def parse_evidence(raw: bytes) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    if not isinstance(raw, bytes) or not raw.startswith(EVIDENCE_MAGIC):
+        raise TextWorkError("not a text-work evidence file")
+    offset = len(EVIDENCE_MAGIC)
+    if len(raw) < offset + 4:
+        raise TextWorkError("truncated evidence header")
+    header_length = int.from_bytes(raw[offset : offset + 4], "big")
+    offset += 4
+    if header_length < 2 or header_length > 4 * 1024 * 1024 or offset + header_length > len(raw):
+        raise TextWorkError("invalid evidence header length")
+    try:
+        header = json.loads(raw[offset : offset + header_length].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise TextWorkError(f"invalid evidence header: {exc}") from exc
+    offset += header_length
+    if not isinstance(header, dict) or header.get("format") != FORMAT_EVIDENCE:
+        raise TextWorkError("wrong evidence format")
+    if int(header.get("version", 0)) != 1:
+        raise TextWorkError("unsupported evidence version")
+    tensors = header.get("tensors")
+    if not isinstance(tensors, list) or not tensors:
+        raise TextWorkError("evidence has no tensors")
+    delta: dict[str, np.ndarray] = {}
+    for item in tensors:
+        if not isinstance(item, dict):
+            raise TextWorkError("malformed tensor metadata")
+        name = str(item.get("name", ""))
+        if not name or name in delta:
+            raise TextWorkError("tensor names must be non-empty and unique")
+        if item.get("dtype") != "<f8":
+            raise TextWorkError("all evidence tensors must be little-endian float64")
+        shape_raw = item.get("shape")
+        if not isinstance(shape_raw, list):
+            raise TextWorkError(f"{name}: shape must be a list")
+        shape = tuple(int(value) for value in shape_raw)
+        if any(value < 0 for value in shape):
+            raise TextWorkError(f"{name}: negative shape")
+        count = math.prod(shape)
+        byte_count = count * 8
+        if offset + byte_count > len(raw):
+            raise TextWorkError(f"{name}: truncated tensor bytes")
+        array = np.frombuffer(raw[offset : offset + byte_count], dtype="<f8")
+        delta[name] = np.array(array.reshape(shape), dtype="<f8", copy=True)
+        offset += byte_count
+        if not np.all(np.isfinite(delta[name])):
+            raise TextWorkError(f"{name}: non-finite tensor")
+    if offset != len(raw):
+        raise TextWorkError("trailing bytes after evidence tensors")
+    return header, delta
+
+
+def _check_header_assignment(header: Mapping[str, Any], assignment: TextWorkAssignment) -> None:
+    expected = {
+        "assignment_digest": assignment.digest,
+        "coordinate_digest": assignment.coordinate_digest,
+        "task_id": assignment.task_id,
+        "account": assignment.account.hex(),
+        "work_unit_id": assignment.work_unit_id,
+        "config_digest": assignment.config.digest(),
+        "corpus_sha256": assignment.corpus_sha256,
+        "baseline_file_sha256": assignment.baseline_file_sha256,
+        "baseline_weights_digest": assignment.baseline_weights_digest,
+        "start_step": assignment.start_step,
+        "end_step": assignment.end_step,
+        "steps": assignment.steps,
+        "batch": assignment.config.batch,
+        "context": assignment.config.context,
+        "work_units": assignment.work_units,
+        "optimizer": assignment.optimizer,
+        "precision": assignment.config.precision,
+        "device": assignment.device,
+        "mode": AUDIT_MODE,
+    }
+    for key, value in expected.items():
+        if header.get(key) != value:
+            raise TextWorkError(f"evidence {key} does not match the fixed assignment")
+
+
+def _load_fixed_context(
+    assignment: TextWorkAssignment,
+    *,
+    baseline_path: str | os.PathLike[str],
+    corpus_path: str | os.PathLike[str],
+):
+    checkpoint_path = Path(baseline_path)
+    if not checkpoint_path.is_file():
+        raise TextWorkError(f"baseline checkpoint is not a file: {checkpoint_path}")
+    actual_file_digest = text_lm.checkpoint_sha256(checkpoint_path)
+    if actual_file_digest != assignment.baseline_file_sha256:
+        raise TextWorkError("baseline checkpoint file digest does not match the assignment")
+    corpus = text_lm.load_corpus(
+        corpus_path, expected_sha256=assignment.corpus_sha256
+    )
+    loaded = text_lm.load_checkpoint(
+        checkpoint_path,
+        expected_config=assignment.config,
+        expected_corpus_sha256=assignment.corpus_sha256,
+    )
+    if loaded.step != assignment.start_step:
+        raise TextWorkError(
+            f"baseline step {loaded.step} != assignment start_step {assignment.start_step}"
+        )
+    if loaded.payload.get("weights_digest") != assignment.baseline_weights_digest:
+        raise TextWorkError("baseline model-state digest does not match the assignment")
+    if not isinstance(loaded.payload.get("optimizer_state"), dict):
+        raise TextWorkError("baseline checkpoint has no optimizer state")
+    text_lm._validate_corpus_against_checkpoint(corpus, assignment.config, loaded.corpus)
+    text_lm.configure_determinism(assignment.config.seed)
+    model, resolved = text_lm.model_from_checkpoint(loaded, device="cpu")
+    if str(resolved) != "cpu":
+        raise TextWorkError("phase-3 replay must resolve to CPU")
+    optimizer = text_lm.optimizer_from_checkpoint(loaded, model, resolved)
+    return corpus, loaded, model, optimizer, resolved
+
+
+def _execute_fixed_segment(
+    assignment: TextWorkAssignment,
+    *,
+    baseline_path: str | os.PathLike[str],
+    corpus_path: str | os.PathLike[str],
+    work_dir: str | os.PathLike[str],
+) -> dict[str, Any]:
+    target_dir = Path(work_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = target_dir / "result.pt"
+    evidence_path = target_dir / "evidence.bin"
+    if checkpoint_path.exists() or evidence_path.exists():
+        raise TextWorkError(f"work directory already contains a result: {target_dir}")
+    corpus, loaded, model, optimizer, resolved = _load_fixed_context(
+        assignment, baseline_path=baseline_path, corpus_path=corpus_path
+    )
+    tokens = np.frombuffer(corpus.data, dtype=np.uint8)
+    ranges = text_lm.split_ranges(len(tokens), assignment.config)
+    train_start, train_end = ranges["train"]
+    train_tokens = tokens[train_start:train_end]
+    losses = text_lm.run_steps(
+        model,
+        optimizer,
+        train_tokens,
+        assignment.config,
+        start_step=assignment.start_step,
+        steps=assignment.steps,
+        device=resolved,
+    )
+    checkpoint_sha = text_lm.save_checkpoint(
+        checkpoint_path,
+        cfg=assignment.config,
+        corpus=corpus,
+        model=model,
+        optimizer=optimizer,
+        step=assignment.end_step,
+        base_digest=loaded.base_digest,
+        recent_losses=losses,
+    )
+    delta = _delta_arrays(loaded.payload["model_state"], model.state_dict())
+    evidence = encode_evidence(
+        assignment,
+        delta=delta,
+        result_checkpoint_sha256=checkpoint_sha,
+        losses=losses,
+    )
+    evidence_path.write_bytes(evidence)
+    return {
+        "evidence": evidence,
+        "evidence_digest": hashlib.sha256(evidence).hexdigest(),
+        "delta_digest": audit.delta_digest(delta),
+        "checkpoint_path": str(checkpoint_path),
+        "evidence_path": str(evidence_path),
+        "checkpoint_sha256": checkpoint_sha,
+        "losses": losses,
+        "step": assignment.end_step,
+        "device": str(resolved),
+        # Kept in-memory for the coordinator audit; these are the independent
+        # replay's trusted baseline and final optimizer state, not file bytes.
+        "baseline_model_state": loaded.payload["model_state"],
+        "optimizer_state": optimizer.state_dict(),
+    }
+
+
+@dataclass(frozen=True)
+class TextWorkerResult:
+    assignment_digest: str
+    coordinate_digest: str
+    evidence_digest: str
+    delta_digest: str
+    checkpoint_sha256: str
+    checkpoint_path: str
+    evidence_path: str
+    step: int
+    losses: tuple[float, ...]
+
+
+def run_worker_segment(
+    assignment: TextWorkAssignment,
+    *,
+    baseline_path: str | os.PathLike[str],
+    corpus_path: str | os.PathLike[str],
+    work_dir: str | os.PathLike[str],
+) -> TextWorkerResult:
+    """Train exactly one fixed segment and export checkpoint + evidence bytes."""
+    result = _execute_fixed_segment(
+        assignment,
+        baseline_path=baseline_path,
+        corpus_path=corpus_path,
+        work_dir=work_dir,
+    )
+    return TextWorkerResult(
+        assignment_digest=assignment.digest,
+        coordinate_digest=assignment.coordinate_digest,
+        evidence_digest=result["evidence_digest"],
+        delta_digest=result["delta_digest"],
+        checkpoint_sha256=result["checkpoint_sha256"],
+        checkpoint_path=result["checkpoint_path"],
+        evidence_path=result["evidence_path"],
+        step=result["step"],
+        losses=tuple(float(loss) for loss in result["losses"]),
+    )
+
+
+def build_signed_share(
+    assignment: TextWorkAssignment,
+    *,
+    evidence_digest: str,
+    key_pair: HybridKeyPair,
+) -> SignedShare:
+    digest = _require_digest(evidence_digest, "evidence_digest")
+    share = Share(
+        account=assignment.account,
+        work_unit_id=assignment.work_unit_id,
+        tokens=assignment.work_units,
+        evidence_digest=bytes.fromhex(digest),
+        device=assignment.device,
+        task_id=assignment.task_id,
+        spec_digest=assignment.digest,
+    )
+    return share.sign(key_pair)
+
+
+@dataclass(frozen=True)
+class TextWorkAudit:
+    assignment_digest: str
+    submitted_evidence_digest: str
+    submitted_delta_digest: str
+    recomputed_delta_digest: str
+    audit_digest: str
+    passed: bool
+    reason: str
+    stats: dict[str, Any]
+    worker_checkpoint_sha256: str
+    auditor_checkpoint_sha256: str
+    mode: str = AUDIT_MODE
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "format": FORMAT_AUDIT,
+            "version": 1,
+            "domain": "yuki-text-work-audit/v1",
+            "assignment_digest": self.assignment_digest,
+            "submitted_evidence_digest": self.submitted_evidence_digest,
+            "submitted_delta_digest": self.submitted_delta_digest,
+            "recomputed_delta_digest": self.recomputed_delta_digest,
+            "audit_digest": self.audit_digest,
+            "passed": self.passed,
+            "reason": self.reason,
+            "stats": self.stats,
+            "worker_checkpoint_sha256": self.worker_checkpoint_sha256,
+            "auditor_checkpoint_sha256": self.auditor_checkpoint_sha256,
+            "mode": self.mode,
+            "note": "audit_all_cpu_test; passed means replay within tolerance, not a compute proof",
+        }
+
+
+def _audit_digest(
+    assignment: TextWorkAssignment,
+    *,
+    submitted_evidence_digest: str,
+    submitted_delta_digest: str,
+    recomputed_delta_digest: str,
+    passed: bool,
+    reason: str,
+    stats: dict[str, Any],
+    worker_checkpoint_sha256: str,
+    rtol: float,
+    atol: float,
+) -> str:
+    payload = {
+        "format": FORMAT_AUDIT,
+        "version": 1,
+        "assignment_digest": assignment.digest,
+        "coordinate_digest": assignment.coordinate_digest,
+        "submitted_evidence_digest": submitted_evidence_digest,
+        "submitted_delta_digest": submitted_delta_digest,
+        "recomputed_delta_digest": recomputed_delta_digest,
+        "passed": bool(passed),
+        "reason": reason,
+        "stats": stats,
+        "worker_checkpoint_sha256": worker_checkpoint_sha256,
+        "rtol": canonical.decimal_text(rtol),
+        "atol": canonical.decimal_text(atol),
+        "mode": AUDIT_MODE,
+    }
+    return _sha256(DOMAIN + b"/audit", canonical.canonical_json(payload))
+
+
+def _failed_audit(
+    assignment: TextWorkAssignment,
+    *,
+    evidence: bytes,
+    reason: str,
+    worker_checkpoint_sha256: str = "",
+    rtol: float,
+    atol: float,
+) -> TextWorkAudit:
+    evidence_digest = hashlib.sha256(evidence).hexdigest()
+    audit_digest = _audit_digest(
+        assignment,
+        submitted_evidence_digest=evidence_digest,
+        submitted_delta_digest="",
+        recomputed_delta_digest="",
+        passed=False,
+        reason=reason,
+        stats={},
+        worker_checkpoint_sha256=worker_checkpoint_sha256,
+        rtol=rtol,
+        atol=atol,
+    )
+    return TextWorkAudit(
+        assignment_digest=assignment.digest,
+        submitted_evidence_digest=evidence_digest,
+        submitted_delta_digest="",
+        recomputed_delta_digest="",
+        audit_digest=audit_digest,
+        passed=False,
+        reason=reason,
+        stats={},
+        worker_checkpoint_sha256=worker_checkpoint_sha256,
+        auditor_checkpoint_sha256="",
+    )
+
+
+def audit_worker_result(
+    assignment: TextWorkAssignment,
+    *,
+    evidence_bytes: bytes,
+    signed_share: SignedShare,
+    public_key: HybridPublicKey,
+    baseline_path: str | os.PathLike[str],
+    corpus_path: str | os.PathLike[str],
+    auditor_dir: str | os.PathLike[str],
+    result_checkpoint_path: str | os.PathLike[str] | None = None,
+    rtol: float = 1e-7,
+    atol: float = 1e-9,
+) -> TextWorkAudit:
+    """Replay the fixed segment and return an auditor verdict (no pass flag)."""
+    if not 0.0 <= rtol <= 1.0 or not 0.0 <= atol <= 1.0:
+        raise TextWorkError("tolerances must be in [0, 1]")
+    share = signed_share.share
+    if share.version != 2:
+        raise TextWorkBindingError("settlement requires a signed Share v2")
+    if share.account != assignment.account:
+        raise TextWorkBindingError("share account does not match the assignment")
+    if share.task_id != assignment.task_id:
+        raise TextWorkBindingError("share task_id does not match the assignment")
+    if share.spec_digest != assignment.digest:
+        raise TextWorkBindingError("share spec_digest does not match the assignment")
+    if share.work_unit_id != assignment.work_unit_id:
+        raise TextWorkBindingError("share work_unit_id does not match the fixed coordinate")
+    if share.tokens != assignment.work_units:
+        raise TextWorkBindingError("share token count does not match fixed work units")
+    actual_evidence_digest = hashlib.sha256(evidence_bytes).hexdigest()
+    if bytes(share.evidence_digest).hex() != actual_evidence_digest:
+        raise TextWorkBindingError("share evidence digest does not match the result bytes")
+    try:
+        signed_share.verify(public_key)
+    except Exception as exc:  # noqa: BLE001 - normalise hybrid verification errors
+        raise TextWorkBindingError(f"share signature rejected: {exc}") from exc
+
+    header, submitted_delta = parse_evidence(evidence_bytes)
+    _check_header_assignment(header, assignment)
+    worker_checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
+    if not _is_digest(worker_checkpoint_sha):
+        raise TextWorkError("evidence has no valid result checkpoint digest")
+    if result_checkpoint_path is None:
+        return _failed_audit(
+            assignment,
+            evidence=evidence_bytes,
+            reason="worker result checkpoint is required for a settleable training audit",
+            worker_checkpoint_sha256=worker_checkpoint_sha,
+            rtol=rtol,
+            atol=atol,
+        )
+    try:
+        actual_checkpoint = text_lm.checkpoint_sha256(result_checkpoint_path)
+    except OSError as exc:
+        return _failed_audit(
+            assignment,
+            evidence=evidence_bytes,
+            reason=f"worker checkpoint is unavailable: {exc}",
+            worker_checkpoint_sha256=worker_checkpoint_sha,
+            rtol=rtol,
+            atol=atol,
+        )
+    if actual_checkpoint != worker_checkpoint_sha:
+        return _failed_audit(
+            assignment,
+            evidence=evidence_bytes,
+            reason="worker checkpoint file digest does not match evidence",
+            worker_checkpoint_sha256=worker_checkpoint_sha,
+            rtol=rtol,
+            atol=atol,
+        )
+    try:
+        loaded_worker = text_lm.load_checkpoint(
+            result_checkpoint_path,
+            expected_config=assignment.config,
+            expected_corpus_sha256=assignment.corpus_sha256,
+        )
+    except Exception as exc:  # noqa: BLE001 - malformed checkpoints are a failed audit
+        return _failed_audit(
+            assignment,
+            evidence=evidence_bytes,
+            reason=f"worker checkpoint rejected: {type(exc).__name__}: {exc}",
+            worker_checkpoint_sha256=worker_checkpoint_sha,
+            rtol=rtol,
+            atol=atol,
+        )
+    if loaded_worker.step != assignment.end_step:
+        return _failed_audit(
+            assignment,
+            evidence=evidence_bytes,
+            reason="worker checkpoint is not at the assigned end_step",
+            worker_checkpoint_sha256=worker_checkpoint_sha,
+            rtol=rtol,
+            atol=atol,
+        )
+
+    try:
+        recomputed = _execute_fixed_segment(
+            assignment,
+            baseline_path=baseline_path,
+            corpus_path=corpus_path,
+            work_dir=auditor_dir,
+        )
+    except Exception as exc:  # noqa: BLE001 - auditor failure is not a pass
+        return _failed_audit(
+            assignment,
+            evidence=evidence_bytes,
+            reason=f"auditor replay failed: {type(exc).__name__}: {exc}",
+            worker_checkpoint_sha256=worker_checkpoint_sha,
+            rtol=rtol,
+            atol=atol,
+        )
+
+    try:
+        worker_delta = _worker_model_delta(
+            loaded_worker.payload["model_state"], recomputed["baseline_model_state"]
+        )
+        model_ok, _, model_reason = audit.compare(
+            submitted_delta, worker_delta, rtol=rtol, atol=atol
+        )
+        if not model_ok:
+            return _failed_audit(
+                assignment,
+                evidence=evidence_bytes,
+                reason=f"worker checkpoint model delta does not match evidence: {model_reason}",
+                worker_checkpoint_sha256=worker_checkpoint_sha,
+                rtol=rtol,
+                atol=atol,
+            )
+        optimizer_ok, optimizer_reason = _compare_optimizer_state(
+            loaded_worker.payload["optimizer_state"],
+            recomputed["optimizer_state"],
+            rtol=rtol,
+            atol=atol,
+        )
+        if not optimizer_ok:
+            return _failed_audit(
+                assignment,
+                evidence=evidence_bytes,
+                reason=f"worker optimizer state does not match replay: {optimizer_reason}",
+                worker_checkpoint_sha256=worker_checkpoint_sha,
+                rtol=rtol,
+                atol=atol,
+            )
+    except Exception as exc:  # noqa: BLE001 - malformed worker state is a failed audit
+        return _failed_audit(
+            assignment,
+            evidence=evidence_bytes,
+            reason=f"worker checkpoint state rejected: {type(exc).__name__}: {exc}",
+            worker_checkpoint_sha256=worker_checkpoint_sha,
+            rtol=rtol,
+            atol=atol,
+        )
+
+    _, recomputed_delta = parse_evidence(recomputed["evidence"])
+    submitted_digest = audit.delta_digest(submitted_delta)
+    recomputed_digest = audit.delta_digest(recomputed_delta)
+    passed, stats, reason = audit.compare(
+        submitted_delta, recomputed_delta, rtol=rtol, atol=atol
+    )
+    if passed and not any(float(np.any(array != 0.0)) for array in recomputed_delta.values()):
+        passed = False
+        reason = "recomputed parameter delta is all zero (no-op segment)"
+    stats_dict = stats.to_dict()
+    verdict_digest = _audit_digest(
+        assignment,
+        submitted_evidence_digest=actual_evidence_digest,
+        submitted_delta_digest=submitted_digest,
+        recomputed_delta_digest=recomputed_digest,
+        passed=passed,
+        reason=reason,
+        stats=stats_dict,
+        worker_checkpoint_sha256=worker_checkpoint_sha,
+        rtol=rtol,
+        atol=atol,
+    )
+    return TextWorkAudit(
+        assignment_digest=assignment.digest,
+        submitted_evidence_digest=actual_evidence_digest,
+        submitted_delta_digest=submitted_digest,
+        recomputed_delta_digest=recomputed_digest,
+        audit_digest=verdict_digest,
+        passed=passed,
+        reason=reason,
+        stats=stats_dict,
+        worker_checkpoint_sha256=worker_checkpoint_sha,
+        auditor_checkpoint_sha256=recomputed["checkpoint_sha256"],
+    )
+
+
+def load_evidence_file(path: str | os.PathLike[str]) -> bytes:
+    return Path(path).read_bytes()
+
+
+def write_evidence_file(path: str | os.PathLike[str], evidence: bytes) -> None:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    with open(temporary, "wb") as handle:
+        handle.write(evidence)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, target)

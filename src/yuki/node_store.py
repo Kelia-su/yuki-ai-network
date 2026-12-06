@@ -1,0 +1,286 @@
+"""SQLite persistence for the native testnet node.
+
+This module is deliberately small: it owns the database file, schema, path
+safety checks and transaction boundary.  Consensus-adjacent rules live in
+:mod:`yuki.native_node`.
+
+Operational rules enforced here
+-------------------------------
+* Only ``yuki-testnet`` and ``yuki-devnet`` are accepted.  There is no
+  "mainnet" switch and no silent fallback.
+* The database path must be explicit and absolute.  UNC/URI database paths are
+  rejected.  The node uses SQLite's rollback journal (``journal_mode=DELETE``)
+  and never enables WAL: WAL over SMB/UNC or a mapped network share is not a
+  supported runtime configuration.  A mapped drive cannot be classified
+  reliably with the Python standard library, so operators must put the file on
+  a local disk (the current plan is ``D:\\YukiRuntime``).
+* Every write goes through ``BEGIN IMMEDIATE``.  A failed operation rolls the
+  whole unit of work back.
+
+The schema stores a canonical ``AccountRegistry`` snapshot plus append-only
+event rows for transactions, work evidence, rewards and blocks.  Unique
+constraints make replay and duplicate-work protection database properties, not
+just process-local checks.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS node_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    registry_json TEXT NOT NULL,
+    state_root TEXT NOT NULL,
+    height INTEGER NOT NULL,
+    current_day INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS transactions (
+    txid TEXT PRIMARY KEY,
+    sender BLOB NOT NULL,
+    nonce INTEGER NOT NULL,
+    recipient BLOB NOT NULL,
+    envelope BLOB NOT NULL,
+    signature BLOB NOT NULL,
+    receipt_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('active', 'reverted')),
+    block_height INTEGER,
+    accepted_height INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_tx_active_nonce
+    ON transactions(sender, nonce) WHERE status = 'active';
+
+CREATE INDEX IF NOT EXISTS ix_tx_block_height ON transactions(block_height);
+
+CREATE TABLE IF NOT EXISTS blocks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    height INTEGER NOT NULL,
+    hash TEXT NOT NULL,
+    previous_hash TEXT NOT NULL,
+    state_root TEXT NOT NULL,
+    tx_root TEXT NOT NULL,
+    txids_json TEXT NOT NULL,
+    reward_ids_json TEXT NOT NULL,
+    producer TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    canonical INTEGER NOT NULL CHECK (canonical IN (0, 1))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_block_canonical_height
+    ON blocks(height) WHERE canonical = 1;
+
+CREATE TABLE IF NOT EXISTS tasks (
+    task_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('training', 'verification')),
+    account BLOB NOT NULL,
+    round INTEGER NOT NULL,
+    shard INTEGER NOT NULL,
+    step_start INTEGER NOT NULL,
+    step_end INTEGER NOT NULL,
+    base_digest TEXT NOT NULL,
+    units_per_step INTEGER NOT NULL,
+    assignment_key TEXT NOT NULL UNIQUE,
+    work_id TEXT NOT NULL UNIQUE,
+    weight TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS works (
+    work_id TEXT PRIMARY KEY,
+    assignment_key TEXT NOT NULL UNIQUE,
+    task_id TEXT NOT NULL REFERENCES tasks(task_id),
+    account BLOB NOT NULL,
+    weight TEXT NOT NULL,
+    result_digest TEXT NOT NULL,
+    audit_digest TEXT NOT NULL,
+    settlement_day INTEGER NOT NULL,
+    window_id TEXT NOT NULL,
+    accepted_height INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('audited', 'reverted'))
+);
+
+CREATE TABLE IF NOT EXISTS settlement_windows (
+    day INTEGER NOT NULL,
+    window_id TEXT NOT NULL,
+    cap TEXT NOT NULL,
+    PRIMARY KEY (day, window_id)
+);
+
+CREATE TABLE IF NOT EXISTS rewards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    work_id TEXT NOT NULL UNIQUE REFERENCES works(work_id),
+    account BLOB NOT NULL,
+    day INTEGER NOT NULL,
+    window_id TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    status TEXT NOT NULL
+        CHECK (status IN ('pending', 'frozen', 'confirmed', 'reverted')),
+    frozen_height INTEGER,
+    credited_height INTEGER,
+    confirmed_height INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS ix_reward_day ON rewards(day, status);
+CREATE INDEX IF NOT EXISTS ix_reward_account ON rewards(account, status);
+
+CREATE TABLE IF NOT EXISTS frozen_days (
+    day INTEGER PRIMARY KEY,
+    frozen_height INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sealed_windows (
+    day INTEGER NOT NULL,
+    window_id TEXT NOT NULL,
+    cap TEXT NOT NULL,
+    manifest_version INTEGER NOT NULL,
+    manifest_digest TEXT NOT NULL,
+    sealed_digest TEXT NOT NULL,
+    manifest_json TEXT NOT NULL,
+    sealed_height INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('sealed', 'reverted')),
+    PRIMARY KEY (day, window_id)
+);
+
+CREATE TABLE IF NOT EXISTS treasury_payouts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day INTEGER NOT NULL,
+    window_id TEXT NOT NULL,
+    account BLOB NOT NULL,
+    amount TEXT NOT NULL,
+    status TEXT NOT NULL
+        CHECK (status IN ('pending', 'frozen', 'confirmed', 'reverted')),
+    frozen_height INTEGER,
+    confirmed_height INTEGER,
+    UNIQUE (day, window_id)
+);
+
+CREATE TABLE IF NOT EXISTS disputes (
+    day INTEGER PRIMARY KEY,
+    resolved_at_day INTEGER NOT NULL
+);
+"""
+
+
+class NodeStoreError(RuntimeError):
+    """Base class for persistence-layer failures."""
+
+
+class UnsupportedNetwork(NodeStoreError):
+    pass
+
+
+class UnsafeDatabasePath(NodeStoreError):
+    pass
+
+
+def validate_database_path(path: str | Path) -> Path:
+    """Reject paths that cannot safely host a rollback-journal database."""
+    text = str(path)
+    if not text.strip():
+        raise UnsafeDatabasePath("database path must not be empty")
+    if text.startswith("\\\\") or text.startswith("//"):
+        raise UnsafeDatabasePath(
+            "UNC database paths are not supported: use a local disk path such as "
+            "D:\\YukiRuntime\\yuki-testnet.db"
+        )
+    if text.lower().startswith("file:"):
+        raise UnsafeDatabasePath("SQLite URI paths are not supported")
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        raise UnsafeDatabasePath("database path must be absolute")
+    if candidate.name in ("", ".", ".."):
+        raise UnsafeDatabasePath("database path must name a file")
+    return candidate
+
+
+class NodeStore:
+    """One SQLite connection and an explicit immediate-write transaction API."""
+
+    def __init__(self, path: str | Path, *, network: str) -> None:
+        if network not in SUPPORTED_NETWORKS:
+            raise UnsupportedNetwork(
+                f"network must be one of {SUPPORTED_NETWORKS}, got {network!r}"
+            )
+        self.path = validate_database_path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.network = network
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            str(self.path), isolation_level=None, check_same_thread=False
+        )
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 5000")
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        mode = self._conn.execute("PRAGMA journal_mode = DELETE").fetchone()[0]
+        if str(mode).lower() != "delete":
+            self._conn.close()
+            raise NodeStoreError(
+                "could not disable WAL; the node refuses network/WAL operation"
+            )
+        self._conn.execute("PRAGMA synchronous = FULL")
+        self._conn.executescript(SCHEMA)
+        with self.transaction() as conn:
+            self._check_or_set(conn, "schema_version", str(SCHEMA_VERSION))
+            self._check_or_set(conn, "network", network)
+            self._check_or_set(conn, "mode", "native-testnet")
+
+    # -- metadata ----------------------------------------------------------
+
+    @staticmethod
+    def _check_or_set(conn: sqlite3.Connection, key: str, value: str) -> None:
+        row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            conn.execute("INSERT INTO meta(key, value) VALUES(?, ?)", (key, value))
+        elif row["value"] != value:
+            raise NodeStoreError(
+                f"database metadata {key}={row['value']!r} does not match {value!r}"
+            )
+
+    def get_meta(self, key: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM meta WHERE key = ?", (key,)
+            ).fetchone()
+            return None if row is None else str(row["value"])
+
+    # -- transactions ------------------------------------------------------
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """``BEGIN IMMEDIATE``; commit on success and roll back on any error."""
+        with self._lock:
+            if self._conn.in_transaction:
+                raise NodeStoreError("nested NodeStore transaction")
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.rollback()
+                raise
+            else:
+                self._conn.commit()
+
+    @contextmanager
+    def read(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            yield self._conn
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()

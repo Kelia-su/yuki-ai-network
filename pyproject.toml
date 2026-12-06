@@ -18,6 +18,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Optional: byte-level text LM.  The accounting CLI and `import yuki` do not
+# import torch; install this extra only where real training is needed.
+train = ["torch>=2.2"]
 
 [project.scripts]
 yuki = "yuki.cli:main"

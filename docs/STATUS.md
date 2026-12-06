@@ -4,8 +4,18 @@ Three categories, kept separate on purpose.  A feature that exists but has not
 been exercised end to end does not belong in the first category, and a research
 question does not belong in the second.
 
-Repository state: commit `a66afdd`, 228 tests passing (`pytest -q`, about 7 s),
-19 test files, 31 modules under `src/yuki/`.
+Historical baseline: commit `a66afdd`, with the test evidence recorded below.
+The 2026-12-06 local working changes extend the newer `a92740c` checkout;
+they have not been committed or published. See the current acceptance notes in
+[IMPLEMENTATION section 12](../IMPLEMENTATION.md#12-native-testnet-and-measured-text-training-2026-12-06)
+for real text-model measurements and native testnet/RPC integration scope.
+Historical test totals below are not the current working-tree test total.
+
+Current local acceptance (2026-12-06): **264 passed in 36.05 seconds**, using
+the project CPU environment with PyTorch installed and test temporary files on
+local D:. This includes real text-segment replay, forged model/optimizer
+rejection, persistent reward budgets, RPC restart and reorg observations.
+The separate GPU learning experiment is recorded in IMPLEMENTATION section 12.
 
 ---
 
@@ -60,8 +70,7 @@ all three now have a regression test.
 | Reorg left confirmations behind | Block-0 credit stayed available after rewinding to height 2: `revert_from()` removed the credits of deleted blocks but never re-tested the surviving ones against the four-block rule | confirmations are recomputed from the current height for every credit, so growing and shrinking the chain agree (`a66afdd`) | `test_reorg_removes_confirmation_of_surviving_credits`: available 10 → rewind → 0 (still pending) → regrow → 10 |
 | Demo credited a fixed amount | The pipeline credited `5` YUKI per audited account, so it proved ordering but not the money | events built from verified token totals, block budget from `DayBudget`, real manifest frozen, credits taken from each allocation (`a66afdd`) | block budget 10.0000, denominator 720, honest 9.90 / treasury 0.10, lazy 0.00 |
 
-One lint warning remains (`pipeline_demo.py`, unused `Decimal` import); it is
-cosmetic and listed here rather than fixed silently.
+The later pipeline rewrite uses `Decimal` for budget and settlement handling.
 
 Both items above were reported after an independent run of 224 tests and the
 payout demo; the source of each report is reproduced as a regression test, not
