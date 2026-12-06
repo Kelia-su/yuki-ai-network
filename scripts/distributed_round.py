@@ -1,4 +1,4 @@
-﻿"""One real distributed training round across two GPUs.
+"""One real distributed training round across two GPUs.
 
 Coordinator mode splits a round into units, runs half locally, launches the
 other half on the second machine over SSH, then aggregates and reports
@@ -123,10 +123,8 @@ def run(units: int, steps: int, root: Path) -> int:
     remote_started = time.time()
 
     local_started = time.time()
-    local_results = [
+    for unit in local_units:
         train_unit(base_path, unit, seed=1000 + unit, steps=steps, out_dir=run_dir)
-        for unit in local_units
-    ]
     local_elapsed = time.time() - local_started
 
     remote_out = stdout.read().decode("utf-8", "replace") + stderr.read().decode("utf-8", "replace")

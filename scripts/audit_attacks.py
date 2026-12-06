@@ -20,8 +20,6 @@ ROOT = Path(r"X:\Yuki\yuki-ai-network")
 sys.path.insert(0, str(ROOT / "src"))
 
 from yuki.audit import (  # noqa: E402
-    AUDITED_PASS,
-    AUDIT_FAILED,
     TaskSpec,
     Auditor,
     Submission,

@@ -9,7 +9,6 @@ baseline and only audited-pass shares reach settlement.
 
 from __future__ import annotations
 
-import hashlib
 import sys
 from pathlib import Path
 
@@ -18,12 +17,7 @@ import numpy as np
 ROOT = Path(r"X:\Yuki\yuki-ai-network")
 sys.path.insert(0, str(ROOT / "src"))
 
-from yuki import units  # noqa: E402
 from yuki.audit import (  # noqa: E402
-    AUDITED_PASS,
-    AUDIT_FAILED,
-    NOT_SAMPLED,
-    PENDING_REVIEW,
     TaskSpec,
     Auditor,
     Submission,

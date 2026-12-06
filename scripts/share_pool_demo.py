@@ -18,7 +18,6 @@ import json
 import sys
 import threading
 import urllib.request
-from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 

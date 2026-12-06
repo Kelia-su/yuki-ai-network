@@ -20,7 +20,6 @@ import glob
 import json
 import sys
 import threading
-import time
 import urllib.request
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
