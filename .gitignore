@@ -7,6 +7,12 @@
 __pycache__/
 .venv/
 node_modules/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
 ~$*.docx
 .DS_Store
 Thumbs.db

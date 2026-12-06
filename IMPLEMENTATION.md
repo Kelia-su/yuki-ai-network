@@ -1,0 +1,160 @@
+# Prototype implementation notes
+
+**Status: local simulation prototype (v0.1).** This is real, tested code — but it
+is not a network, not a chain, not distributed training, and not a production
+implementation.
+
+There is no consensus, no peer-to-peer transport, no on-chain settlement, no
+trained model, no inference service and no real asset. Every YUKI number below
+is simulated. The prototype exists to make the whitepaper's *testable* claims
+executable, so that errors in arithmetic, encoding or state transitions show up
+as failing tests instead of as review comments.
+
+Licensing: the repository has no selected license. This code is not
+open-source-licensed and must not be treated as such.
+
+---
+
+## 1. What is implemented
+
+| Area | Whitepaper | Module |
+| --- | --- | --- |
+| Eight-decimal arithmetic, floor-not-round | §16.4(4), §16.5 | `src/yuki/units.py` |
+| Canonical encodings, domain separation | §20.6, §20.8 | `src/yuki/canonical.py` |
+| 181-month issuance schedule | §16.1–16.3 | `src/yuki/issuance.py` |
+| Ed25519 + ML-DSA-44 hybrid authorization | §20.6 | `src/yuki/crypto/hybrid.py` |
+| Address commitment, proof of possession | §20.8 | `src/yuki/crypto/address.py` |
+| Labelled HKDF-SHA-512 wallet derivation | §20.7 | `src/yuki/crypto/wallet.py` |
+| Argon2id + AES-256-GCM backups | §20.7 | `src/yuki/crypto/backup.py` |
+| Accounts, nonces, transfers, rotation | §20.6–20.10 | `src/yuki/accounts.py` |
+| Pool shares, frozen manifests, floor8 rewards | §14.1–14.4, §16.4 | `src/yuki/settlement.py` |
+| Merkle inclusion proofs | §14.4 | `src/yuki/merkle.py` |
+| Idempotent execution, finality, reorg retry | §16.4(5)–(7) | `src/yuki/settlement.py`, `src/yuki/execution.py` |
+| Lease fencing, single beneficiary, replay | Roadmap stage 1 | `src/yuki/leases.py` |
+| Free-quota reservations and timeout safety | §15.3–15.4 | `src/yuki/quota.py` |
+| CLI demo and self-checks | — | `src/yuki/cli.py` |
+
+## 2. Run it
+
+Windows, from the repository root:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m yuki verify
+.\.venv\Scripts\python.exe -m yuki schedule
+.\.venv\Scripts\python.exe -m yuki demo --backup
+.\.venv\Scripts\python.exe -m pytest
+```
+
+Current result: **118 tests, all passing** (about 5 seconds).
+
+## 3. Reproduced whitepaper numbers
+
+`tests/test_issuance.py` transcribes Table 7 exactly; `tests/test_settlement.py`
+transcribes Table 9 exactly.
+
+| Protocol month | Daily cap | Monthly cap | Cumulative cap |
+| --- | --- | --- | --- |
+| 1 | 1,000.00 | 30,000.00 | 30,000.00 |
+| 3 | 960.40 | 28,812.00 | 88,212.00 |
+| 6 | 903.92 | 27,117.62 | 171,236.43 |
+| 12 | 800.73 | 24,021.94 | 322,924.91 |
+| 24 | 628.35 | 18,850.42 | 576,329.50 |
+| 36 | 493.07 | 14,792.24 | 775,180.31 |
+| 60 | 303.63 | 9,108.77 | 1,053,670.29 |
+| 120 | 90.34 | 2,710.34 | 1,367,193.19 |
+| 150 | 50.00 | 1,500.00 | 1,427,577.52 |
+| 181 | 50.00 | 1,500.00 | 1,474,077.52 |
+
+Settlement scenarios (all eligible, 1% fee, L0):
+
+| Scenario | Month | My / network weight | Gross | Treasury | My reward |
+| --- | --- | --- | --- | --- | --- |
+| D1 | 1 | 100 / 1,000 | 1,000 | 10 | 99 |
+| D2 | 1 | 100 / 5,000 | 1,000 | 10 | 19.8 |
+| D3 | 1 | 0 / 0 | 0 | 0 | 0 |
+| D5 | 2 | 100 / 1,000 | 980 | 9.8 | 97.02 |
+| D6 | 150 | 100 / 1,000 | 50 | 0.5 | 4.95 |
+
+The treasury formula is the one in §16.5 — `F_p = floor8(ΣR_i / 99)` — not "1% of
+gross". Those coincide only when every account is eligible; when someone is
+ineligible the difference is exactly the unissued allowance, and the tests pin
+both behaviours.
+
+## 4. Requirements trace
+
+| Requirement | Where enforced | Test |
+| --- | --- | --- |
+| Amounts floored at 8 decimals, remainders unissued | `units.floor8`, `settlement.freeze` | `test_issuance.py::test_floor8_floors_and_never_rounds_up` |
+| No floats anywhere in money | `units._to_decimal`, `canonical._reject_floats` | `test_issuance.py::test_rejects_excess_precision_and_floats` |
+| Ineligible accounts stay in the denominator | `SettlementEngine.freeze` | `test_ineligible_accounts_stay_in_the_denominator` |
+| Issuance never exceeds the pool budget | `freeze` invariant + `unissued` | `test_issuance_never_exceeds_the_pool_budget` |
+| Freeze only after the appeal window and dispute resolution | `freeze` preconditions | `test_freeze_window_and_disputes` |
+| One final beneficiary per work unit | `add_event`, `leases.complete` | `test_one_beneficiary_per_work_unit`, `test_one_beneficiary_per_unit` |
+| Corrections supersede without double counting | `SettlementEngine.correct` | `test_corrections_supersede_without_double_counting` |
+| Pools are independent; an empty pool issues nothing | per-`(day, pool)` manifests | `test_other_pool_is_not_skipped_when_training_is_empty` |
+| Merkle inclusion with domain separation | `merkle`, `SettlementManifest.proof_for` | `test_every_proof_verifies`, `test_tampered_leaf_and_wrong_index_fail` |
+| Idempotent execution per `(day, pool, account, version)` | `ExecutionLedger` | `test_execution_is_idempotent`, `test_submit_mine_and_confirm` |
+| Reorg reverts and retries the *frozen* instruction | `SettlementRunner.handle_reorg` | `test_reorg_before_finality_reverts_and_retries_once` |
+| Hybrid AND verification, no downgrade | `crypto.hybrid.verify` | `test_both_signatures_are_required`, `test_missing_mldsa_signature_is_not_a_fallback` |
+| Cross-purpose signature reuse rejected | ML-DSA context binding | `test_message_and_context_are_bound` |
+| Fixed 107-byte transfer profile, canonical decoding | `accounts.TransferEnvelope` | `test_envelope_is_exactly_107_bytes` |
+| Nonce replay, cross-chain replay, expiry | `AccountRegistry.transfer` | `test_replayed_nonce_is_rejected`, `test_cross_network_replay_is_rejected`, `test_expired_transaction_is_rejected` |
+| Rotation keeps the address, retires the old key | `AccountRegistry.rotate` | `test_rotation_keeps_the_identifier_and_retires_the_old_key` |
+| Rotation needs proof of possession of new keys | `rotate` | `test_rotation_requires_new_key_possession` |
+| Supply = minted − burned, reconciled | `AccountRegistry.check_supply` | `test_supply_reconciliation` |
+| Encrypted, authenticated, tamper-rejecting backup | `crypto.backup` | `test_backup_rejects_tampering`, `test_backup_rejects_weakened_kdf_parameters` |
+| Deterministic labelled key derivation | `crypto.wallet` | `test_wallet_derivation_is_deterministic_and_label_separated` |
+| Fencing tokens, expiry, deterministic replay | `leases` | `test_reassigned_unit_fences_the_old_worker`, `test_replay_reconstructs_identical_state` |
+| Atomic quota reservation, no overcommit under concurrency | `quota` | `test_concurrent_reservations_never_oversubscribe` |
+| Timeout cannot release capacity still in use | `quota.release` | `test_timeout_cannot_release_while_execution_may_still_run` |
+
+## 5. Deliberate limitations
+
+These are not oversights; they are the boundary of what a single-process
+prototype can honestly demonstrate.
+
+1. **No consensus and no chain.** `AccountRegistry` and `SimulatedChain` live in
+   memory; "finality" is a block count. State proofs, fork choice, validator
+   sets and real reorg semantics are unimplemented.
+2. **Pending mints are credited immediately.** In a real system a pending
+   settlement is *not* a received balance (§16.4(7)). Here the prototype mints
+   first and confirms later, then reverses on reorg. That is a simulation
+   shortcut and a settlement-authority risk in production.
+3. **Contribution weights are asserted, not measured.** There is no training
+   loop, no verification recomputation and no evidence retrieval. This is the
+   single largest gap between the prototype and the whitepaper: §6 and §14.1
+   describe verifying useful computation, and nothing here does that.
+4. **No data availability.** Manifests commit to evidence *digests*; nothing
+   guarantees the evidence can be retrieved for an appeal.
+5. **ML-DSA comes from a pure-Python library** (`dilithium-py`), which is not
+   constant-time, not audited, and has no published known-answer-vector run in
+   this repository. §24.1 requires cross-implementation KATs and
+   missing/invalid-signature rejection under review; only the latter is tested.
+6. **No hybrid transport.** X25519MLKEM768 key establishment, node session
+   authentication and channel binding (§20.9) are absent.
+7. **Time is simulated.** The seven-day appeal window is a day counter passed by
+   callers, not wall-clock time; no scheduler or job queue exists.
+8. **Authority is not separated.** Issuance, treasury and registry live in one
+   process with one operator. §16.10 and §23 require independent authority for
+   production; the prototype cannot demonstrate that.
+9. **Backup profile.** The default Argon2id profile is the whitepaper's
+   (m=65,536 KiB, t=3, p=4) but tests use a deliberately weak profile for speed.
+   Memory zeroing, crash-during-rotation recovery and mnemonic formats are not
+   implemented.
+10. **No license.** Nothing here may be redistributed or reused without a
+    license decision and third-party rights review (README, Licensing).
+
+## 6. Reasonable next steps
+
+1. Replace asserted weights with a real local training step and a reproducible
+   "same base model, two nodes" experiment (Roadmap stage 2).
+2. Add NIST/FIPS 204 known-answer vectors and cross-implementation checks for
+   ML-DSA-44, including malformed-signature corpora.
+3. Write an ADR for the consensus/execution layer and for the pending-vs-
+   received balance model before any testnet claim.
+4. Add an evidence store with retrieval tests, so appeals can be exercised
+   against real manifests.
+5. Independent review of `settlement.py` arithmetic and `crypto/` before any
+   public testnet with value, even valueless test tokens.

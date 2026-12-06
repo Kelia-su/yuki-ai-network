@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yuki-prototype"
+version = "0.1.0"
+description = "Local reference prototype for the Yuki AI Network whitepaper v0.7 — simulation only, valueless"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "UNLICENSED — no license selected, see README" }
+dependencies = [
+    "cryptography>=42",
+    "dilithium-py>=1.0",
+    "argon2-cffi>=23",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+yuki = "yuki.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"

@@ -13,6 +13,22 @@ A proposed community-driven distributed AI training network.
 
 The English whitepaper now includes Security Revision 1: Ed25519 + ML-DSA-44 authorization, native wallet key management, indexed public keys, batch settlement, hybrid node communication and migration planning. These are proposed designs requiring implementation, experiments and independent review. Existing section numbering and issuance parameters are retained.
 
+## Local prototype
+
+A tested, single-process **simulation prototype** now lives in [`src/yuki/`](src/yuki) — see [IMPLEMENTATION.md](IMPLEMENTATION.md) for scope, the whitepaper-to-code mapping and the list of things it deliberately does not do.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m yuki verify     # reproduces the published schedule numbers
+.\.venv\Scripts\python.exe -m yuki demo       # registration, signed transfer, frozen settlement, finality
+.\.venv\Scripts\python.exe -m pytest          # 118 tests
+```
+
+It implements the issuance schedule, pool settlement arithmetic (1% fee, floor8, ineligible shares left unissued), frozen manifests with Merkle inclusion proofs, idempotent execution with reorg retry, native accounts with nonce/replay protection and hybrid key rotation, labelled wallet derivation, encrypted backups, lease fencing, event replay and quota reservations.
+
+It is **not** a network, a consensus client, a training system or a production implementation. There is no peer-to-peer transport, no on-chain settlement, no verified training, no inference service and no real asset. Contribution weights are asserted inputs, not measured computation. Test YUKI has no value.
+
 ## Core vision
 
 Community GPUs contribute to training open, reproducible AI models. Accepted contributions can receive YUKI under a proposed issuance schedule. Users without GPUs may eventually use free, capacity-limited services.
