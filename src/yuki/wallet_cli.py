@@ -195,6 +195,126 @@ def cmd_rotate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _history_path(state: Path) -> Path:
+    return state.with_suffix(state.suffix + ".history.jsonl")
+
+
+def _append_history(state: Path, record: dict) -> None:
+    path = _history_path(state)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def _txid(envelope: TransferEnvelope, signature) -> str:
+    import hashlib
+
+    return hashlib.sha256(
+        canonical.tagged(
+            b"YUKI/v0.7/wallet-tx", envelope.to_bytes() + signature.to_bytes()
+        )
+    ).hexdigest()
+
+
+def cmd_sign(args: argparse.Namespace) -> int:
+    """Offline step: produce a signed transaction file, touch nothing else."""
+    wallet = open_keystore(Path(args.keystore), _password(args))
+    registry = _load_state(Path(args.state))
+    sender = wallet.address(1)
+    if not registry.exists(sender):
+        print(f"address {format_address(sender)} is not registered", file=sys.stderr)
+        return 1
+    account = registry.account(sender)
+    envelope = TransferEnvelope(
+        sender=sender,
+        recipient=parse_address(args.to),
+        amount=Decimal(args.amount),
+        fee=Decimal(args.fee),
+        nonce=account.next_nonce,
+        expiry_height=registry.height + args.ttl_blocks,
+        key_version=account.key_version,
+        chain_id=registry.chain_id,
+    )
+    signature = wallet.key_pair(account.key_version).sign(
+        envelope.signing_message(), ctx=envelope.signing_ctx()
+    )
+    payload = {
+        "format": "yuki-signed-tx-v1",
+        "chain_id": registry.chain_id,
+        "sender": sender.hex(),
+        "recipient": args.to,
+        "amount": units.format_amount(envelope.amount),
+        "fee": units.format_amount(envelope.fee),
+        "nonce": envelope.nonce,
+        "key_version": envelope.key_version,
+        "expiry_height": envelope.expiry_height,
+        "envelope": envelope.to_bytes().hex(),
+        "signature": signature.to_bytes().hex(),
+        "txid": _txid(envelope, signature),
+    }
+    Path(args.out).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"signed       {units.format_amount(envelope.amount)} YUKI -> {args.to}")
+    print(f"nonce        {envelope.nonce} (state untouched)")
+    print(f"txid         {payload['txid'][:32]}...")
+    print(f"written      {args.out}")
+    return 0
+
+
+def cmd_submit(args: argparse.Namespace) -> int:
+    """Online step: apply a previously signed transaction file."""
+    from .crypto.hybrid import HybridSignature
+
+    registry = _load_state(Path(args.state))
+    data = json.loads(Path(args.tx).read_text(encoding="utf-8"))
+    if data.get("format") != "yuki-signed-tx-v1":
+        print(f"unsupported transaction format: {data.get('format')!r}", file=sys.stderr)
+        return 1
+    envelope = TransferEnvelope.from_bytes(bytes.fromhex(data["envelope"]))
+    signature = HybridSignature.from_bytes(bytes.fromhex(data["signature"]))
+    receipt = registry.transfer(envelope, signature)
+    _save_state(registry, Path(args.state))
+    _append_history(
+        Path(args.state),
+        {
+            "type": "transfer",
+            "sender": envelope.sender.hex(),
+            "recipient": envelope.recipient.hex(),
+            "amount": units.format_amount(receipt.amount),
+            "fee": units.format_amount(receipt.fee),
+            "nonce": receipt.nonce,
+            "txid": data.get("txid", ""),
+            "source": "offline",
+        },
+    )
+    print(f"submitted    {units.format_amount(receipt.amount)} YUKI (+{units.format_amount(receipt.fee)} fee)")
+    print(f"nonce        {receipt.nonce}")
+    print(f"txid         {data.get('txid', '')[:32]}...")
+    return 0
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    path = _history_path(Path(args.state))
+    if not path.exists():
+        print(f"no transaction history at {path}")
+        return 0
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if args.limit:
+        rows = rows[-args.limit :]
+    print(f"{'nonce':>6}  {'amount':>14}  {'fee':>10}  counterparty / type")
+    for row in rows:
+        if row.get("type") == "rotate":
+            print(f"{row.get('nonce', 0):>6}  {'-':>14}  {'-':>10}  rotate v{row.get('from_version')}->v{row.get('to_version')}")
+            continue
+        other = row.get("recipient") if row.get("sender") else "?"
+        direction = "out" if row.get("source") else "in"
+        print(
+            f"{row.get('nonce', 0):>6}  {row.get('amount', '0'):>14}  {row.get('fee', '0'):>10}  "
+            f"{direction} {other} ({row.get('type')}, {row.get('source', 'online')})"
+        )
+    print(f"\n{len(rows)} record(s) from {path}")
+    return 0
+
+
 def cmd_fund(args: argparse.Namespace) -> int:
     """Test-only faucet: the local state file has no chain to earn YUKI from."""
     registry = _load_state(Path(args.state))
@@ -244,6 +364,25 @@ def register(subparsers) -> None:
     rotate.add_argument("--activation-delay", type=int, default=0, help="blocks until the new key activates")
     rotate.add_argument("--ttl-blocks", type=int, default=100000)
     rotate.set_defaults(func=cmd_rotate)
+
+    sign = wallet_sub.add_parser("sign", help="create a signed transaction offline")
+    common(sign)
+    sign.add_argument("--to", required=True)
+    sign.add_argument("--amount", required=True)
+    sign.add_argument("--fee", default="0")
+    sign.add_argument("--ttl-blocks", type=int, default=100000)
+    sign.add_argument("--out", required=True)
+    sign.set_defaults(func=cmd_sign)
+
+    submit = wallet_sub.add_parser("submit", help="apply a signed transaction file")
+    submit.add_argument("--state", default="wallet-state.json")
+    submit.add_argument("--tx", required=True)
+    submit.set_defaults(func=cmd_submit)
+
+    history = wallet_sub.add_parser("history", help="print the local transaction log")
+    history.add_argument("--state", default="wallet-state.json")
+    history.add_argument("--limit", type=int, default=0)
+    history.set_defaults(func=cmd_history)
 
     fund = wallet_sub.add_parser("fund", help="test faucet for the local state file")
     fund.add_argument("--state", default="wallet-state.json")
