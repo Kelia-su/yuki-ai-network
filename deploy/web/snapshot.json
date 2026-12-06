@@ -1,0 +1,114 @@
+{
+  "mode": "snapshot",
+  "generated_at": "2026-12-06T05:24:42+00:00",
+  "network": "yuki-testnet",
+  "schedule": [
+    {
+      "month": 1,
+      "daily": "1000.00",
+      "monthly": "30000.00",
+      "cumulative": "30000.00"
+    },
+    {
+      "month": 3,
+      "daily": "960.40",
+      "monthly": "28812.00",
+      "cumulative": "88212.00"
+    },
+    {
+      "month": 6,
+      "daily": "903.92",
+      "monthly": "27117.62",
+      "cumulative": "171236.43"
+    },
+    {
+      "month": 12,
+      "daily": "800.73",
+      "monthly": "24021.94",
+      "cumulative": "322924.91"
+    },
+    {
+      "month": 24,
+      "daily": "628.35",
+      "monthly": "18850.42",
+      "cumulative": "576329.50"
+    },
+    {
+      "month": 36,
+      "daily": "493.07",
+      "monthly": "14792.24",
+      "cumulative": "775180.31"
+    },
+    {
+      "month": 60,
+      "daily": "303.63",
+      "monthly": "9108.77",
+      "cumulative": "1053670.29"
+    },
+    {
+      "month": 120,
+      "daily": "90.34",
+      "monthly": "2710.34",
+      "cumulative": "1367193.19"
+    },
+    {
+      "month": 150,
+      "daily": "50.00",
+      "monthly": "1500.00",
+      "cumulative": "1427577.52"
+    },
+    {
+      "month": 181,
+      "daily": "50.00",
+      "monthly": "1500.00",
+      "cumulative": "1474077.52"
+    }
+  ],
+  "totals": {
+    "contribution": "1474077.52",
+    "genesis": "306300.00",
+    "supply": "1780377.52",
+    "days": "5430",
+    "months": "181"
+  },
+  "settlement": {
+    "day": 0,
+    "pool": "training",
+    "version": 1,
+    "cap": "1000.00000000",
+    "gross": "1000.00000000",
+    "denominator": "1000.00000000",
+    "user_total": "990.00000000",
+    "treasury": "10.00000000",
+    "unissued": "0.00000000",
+    "root": "bf211b24812a1391e02b8350306d36fc2aa1c2dbe7ddb90c669c8751bf777942",
+    "digest": "e6149f47e9365bdc0107f847fbc0f615649bbdc502bb8af86565070fba9f1a69",
+    "digest_ok": true,
+    "entries": [
+      {
+        "account": "0101010101010101…",
+        "weight": "500",
+        "share": "50.00%",
+        "allocation": "495.00000000",
+        "eligible": true,
+        "proof_ok": true
+      },
+      {
+        "account": "0202020202020202…",
+        "weight": "300",
+        "share": "30.00%",
+        "allocation": "297.00000000",
+        "eligible": true,
+        "proof_ok": true
+      },
+      {
+        "account": "0303030303030303…",
+        "weight": "200",
+        "share": "20.00%",
+        "allocation": "198.00000000",
+        "eligible": true,
+        "proof_ok": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,42 @@
+[Unit]
+Description=Yuki AI Network issuance dashboard (simulation, read-only)
+Documentation=https://github.com/Kelia-su/yuki-ai-network
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=yuki
+Group=yuki
+WorkingDirectory=/opt/yuki-web
+Environment=YUKI_WEB_HOST=127.0.0.1
+Environment=YUKI_WEB_PORT=8010
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/yuki-web/run.sh
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+
+# This service is a read-only page renderer. It needs no write access, no
+# devices, no new privileges and very little memory (the host has 1.2 GiB
+# shared with unrelated services).
+MemoryMax=256M
+TasksMax=32
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -29,6 +29,16 @@ It implements the issuance schedule, pool settlement arithmetic (1% fee, floor8,
 
 It is **not** a network, a consensus client, a training system or a production implementation. There is no peer-to-peer transport, no on-chain settlement, no verified training, no inference service and no real asset. Contribution weights are asserted inputs, not measured computation. Test YUKI has no value.
 
+### Running instance
+
+A read-only dashboard rendered by this prototype is deployed at
+<https://yuki.topofcloud.top/> — the issuance schedule and the day-0 settlement
+manifest, computed in-process, with Merkle proofs verified at request time.
+Deployment details and rollback steps: [`deploy/web/README.md`](deploy/web/README.md).
+
+The page is a simulation viewer, not a testnet: it accepts no input, has no
+accounts, no chat and no chain.
+
 ## Core vision
 
 Community GPUs contribute to training open, reproducible AI models. Accepted contributions can receive YUKI under a proposed issuance schedule. Users without GPUs may eventually use free, capacity-limited services.
