@@ -54,21 +54,31 @@ class CreditLedger:
 
     # -- crediting ---------------------------------------------------------
 
-    def credit(self, account: bytes, amount: Decimal, *, block: int, reason: str = "") -> Credit:
+    def advance(self, height: int) -> None:
+        """Move to a block height, confirming whatever is old enough.
+
+        Empty blocks still advance the chain, so this is separate from
+        ``credit``: one block may carry several credits, and a block with no
+        work still closes the confirmation window for earlier blocks.
+        """
+        if height != self._height + 1:
+            raise CreditError(f"blocks advance one at a time: expected {self._height + 1}, got {height}")
+        self._height = height
+        self._confirm_ready()
+
+    def credit(self, account: bytes, amount: Decimal, *, block: int | None = None, reason: str = "") -> Credit:
         account = bytes(account)
         if len(account) != 32:
             raise CreditError("account must be 32 bytes")
         value = units.floor8(units.parse(amount, field="credit"))
         if value <= units.ZERO:
             raise CreditError("credit must be positive")
-        if block != self._height + 1:
-            raise CreditError(
-                f"credits must be applied in order: expected block {self._height + 1}, got {block}"
-            )
-        self._height = block
-        item = Credit(account=account, amount=value, block=block, reason=reason)
+        if block is not None and block != self._height:
+            raise CreditError(f"credits belong to the current block {self._height}, got {block}")
+        if self._height < 0:
+            raise CreditError("advance to a block before crediting")
+        item = Credit(account=account, amount=value, block=self._height, reason=reason)
         self._credits.append(item)
-        self._confirm_ready()
         return item
 
     def _confirm_ready(self) -> None:

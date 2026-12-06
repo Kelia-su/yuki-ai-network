@@ -211,6 +211,11 @@ class Auditor:
         self.atol = atol
         self._records: dict[tuple[bytes, str], AuditRecord] = {}
         self._submissions: dict[tuple[bytes, str], Submission] = {}
+        # The spec digest is pinned at submission time: an auditor cannot swap in
+        # an easier task afterwards, and the parameters are copied so the caller
+        # cannot mutate them between the audit and the payout.
+        self._spec_digest: dict[tuple[bytes, str], str] = {}
+        self._snapshot: dict[tuple[bytes, str], dict[str, np.ndarray]] = {}
 
     # -- submission --------------------------------------------------------
 
@@ -223,7 +228,10 @@ class Auditor:
         key = (submission.account, submission.task_id)
         if key in self._submissions:
             raise AuditError("this account already submitted for the task")
+        submission.delta = {name: np.array(value, copy=True) for name, value in submission.delta.items()}
         self._submissions[key] = submission
+        self._spec_digest[key] = spec.digest
+        self._snapshot[key] = {name: np.array(value, copy=True) for name, value in submission.delta.items()}
         record = AuditRecord(
             task_id=spec.task_id,
             account=submission.account,
@@ -248,6 +256,11 @@ class Auditor:
             raise AuditError("no submission to audit for this account and task")
         submission = self._submissions[key]
         record = self._records[key]
+        if spec.digest != self._spec_digest[key]:
+            raise AuditError(
+                "task spec changed since submission: the auditor must replay the "
+                "spec that was committed to, not a different one"
+            )
         try:
             recomputed = recompute(spec)
         except Exception as exc:  # noqa: BLE001 - auditor failure is not guilt
@@ -256,7 +269,7 @@ class Auditor:
             record.history.append(PENDING_REVIEW)
             return record
 
-        ok, stats, reason = compare(submission.delta, recomputed, rtol=self.rtol, atol=self.atol)
+        ok, stats, reason = compare(self._snapshot[key], recomputed, rtol=self.rtol, atol=self.atol)
         record.stats = stats
         record.recomputed_digest = delta_digest(recomputed)
         record.reason = reason
@@ -280,8 +293,23 @@ class Auditor:
         """Only audited-pass shares may be paid; everything else waits."""
         eligible = []
         for (account, task_id), record in self._records.items():
-            if record.status == AUDITED_PASS:
-                eligible.append(self._submissions[(account, task_id)])
+            if record.status != AUDITED_PASS:
+                continue
+            key = (account, task_id)
+            submission = self._submissions[key]
+            # Re-verify at payout time: a submission mutated after the audit must
+            # not stay eligible.
+            if delta_digest(submission.delta) != submission.claimed_digest:
+                record.status = PENDING_REVIEW
+                record.reason = "parameters changed after the audit"
+                record.history.append(PENDING_REVIEW)
+                continue
+            if delta_digest(self._snapshot[key]) != submission.claimed_digest:
+                record.status = PENDING_REVIEW
+                record.reason = "audited snapshot no longer matches the claim"
+                record.history.append(PENDING_REVIEW)
+                continue
+            eligible.append(submission)
         return eligible
 
     def records(self) -> list[AuditRecord]:

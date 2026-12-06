@@ -116,3 +116,31 @@ def test_auditor_failure_goes_to_review_not_guilt():
 def test_sampling_probability():
     assert sampling_probability(0.1, 20) == pytest.approx(0.878, abs=1e-3)
     assert sampling_probability(1.0, 1) == 1.0
+
+
+def test_spec_cannot_be_swapped_between_submission_and_audit():
+    """Submit an easy 10-step task, audit it as a 1-step task: must be refused."""
+    submitted_spec = TaskSpec(task_id="t", base_digest="a" * 64, shard_digest="b" * 64,
+                              data_order="o", code_version="c", steps=10, batch=2,
+                              optimizer="sgd", seed=1)
+    easier_spec = TaskSpec(task_id="t", base_digest="a" * 64, shard_digest="b" * 64,
+                           data_order="o", code_version="c", steps=1, batch=2,
+                           optimizer="sgd", seed=1)
+    auditor = Auditor()
+    auditor.submit(Submission("t", ACCOUNT, delta(), delta_digest(delta())), submitted_spec)
+    with pytest.raises(AuditError):
+        auditor.audit(ACCOUNT, easier_spec, lambda _spec: delta())
+
+
+def test_mutating_parameters_after_audit_revokes_eligibility():
+    s = spec()
+    auditor = Auditor()
+    submission = Submission(s.task_id, ACCOUNT, delta(), delta_digest(delta()))
+    auditor.submit(submission, s)
+    auditor.audit(ACCOUNT, s, lambda _spec: delta())
+    assert len(auditor.settle_eligible()) == 1
+
+    # A caller holding the same array mutates it after the audit passed.
+    submission.delta["w"][0, 0] = 99.0
+    assert auditor.settle_eligible() == []
+    assert auditor.records()[0].status == "pending_review"

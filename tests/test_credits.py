@@ -1,4 +1,4 @@
-"""Credits must wait for four blocks, and only audited-pass shares may credit."""
+﻿"""Credits must wait for four blocks, and only audited-pass shares may credit."""
 
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ OTHER = bytes([5]) * 32
 
 def one_credit(amount: str = "10") -> CreditLedger:
     ledger = CreditLedger()
-    ledger.credit(ACCOUNT, Decimal(amount), block=0)
+    ledger.advance(0)
+    ledger.credit(ACCOUNT, Decimal(amount))
     return ledger
 
 
@@ -29,9 +30,11 @@ def test_credit_is_pending_at_first():
 def test_credit_confirms_after_four_blocks():
     ledger = one_credit()
     for block in range(1, CONFIRMATIONS):
-        ledger.credit(OTHER, Decimal("1"), block=block)
+        ledger.advance(block)
+        ledger.credit(OTHER, Decimal("1"))
         assert ledger.confirmed(ACCOUNT) == Decimal("0"), f"confirmed too early at block {block}"
-    ledger.credit(OTHER, Decimal("1"), block=CONFIRMATIONS)
+    ledger.advance(CONFIRMATIONS)
+    ledger.credit(OTHER, Decimal("1"))
     assert ledger.confirmed(ACCOUNT) == Decimal("10")
     assert ledger.available(ACCOUNT) == Decimal("10")
 
@@ -41,7 +44,8 @@ def test_spending_requires_confirmation():
     with pytest.raises(CreditError):
         ledger.spend(ACCOUNT, Decimal("1"))
     for block in range(1, CONFIRMATIONS + 1):
-        ledger.credit(OTHER, Decimal("1"), block=block)
+        ledger.advance(block)
+        ledger.credit(OTHER, Decimal("1"))
     ledger.spend(ACCOUNT, Decimal("4"))
     assert ledger.available(ACCOUNT) == Decimal("6")
 
@@ -49,13 +53,14 @@ def test_spending_requires_confirmation():
 def test_credits_must_be_in_block_order():
     ledger = CreditLedger()
     with pytest.raises(CreditError):
-        ledger.credit(ACCOUNT, Decimal("1"), block=5)
+        ledger.advance(5)
 
 
 def test_reorg_reverts_pending_and_confirmed():
     ledger = one_credit()
     for block in range(1, CONFIRMATIONS + 1):
-        ledger.credit(OTHER, Decimal("1"), block=block)
+        ledger.advance(block)
+        ledger.credit(OTHER, Decimal("1"))
     assert ledger.available(ACCOUNT) == Decimal("10")
 
     reverted = ledger.revert_from(0)
@@ -66,8 +71,9 @@ def test_reorg_reverts_pending_and_confirmed():
 
 def test_negative_or_zero_credit_is_rejected():
     ledger = CreditLedger()
+    ledger.advance(0)
     with pytest.raises(CreditError):
-        ledger.credit(ACCOUNT, Decimal("0"), block=0)
+        ledger.credit(ACCOUNT, Decimal("0"))
 
 
 def test_explanation_reports_each_quantity():
@@ -105,9 +111,28 @@ def test_pool_credits_only_audited_pass():
     auditor.audit(cheater, task, lambda _t: delta(0.1))
 
     ledger = CreditLedger()
+    ledger.advance(0)
     for submission in auditor.settle_eligible():
-        ledger.credit(submission.account, Decimal("5"), block=0)
+        ledger.credit(submission.account, Decimal("5"))
 
     assert ledger.pending(honest) == Decimal("5")
     assert ledger.pending(cheater) == Decimal("0")
     assert [record.status for record in auditor.records()] == [AUDITED_PASS, AUDIT_FAILED]
+
+
+def test_several_credits_in_one_block():
+    ledger = CreditLedger()
+    ledger.advance(0)
+    ledger.credit(ACCOUNT, Decimal("3"))
+    ledger.credit(OTHER, Decimal("4"))
+    ledger.credit(ACCOUNT, Decimal("1"))
+    assert ledger.pending(ACCOUNT) == Decimal("4")
+    assert ledger.pending(OTHER) == Decimal("4")
+    assert ledger.height() == 0
+
+
+def test_empty_block_still_confirms():
+    ledger = one_credit()
+    for block in range(1, CONFIRMATIONS + 1):
+        ledger.advance(block)  # no credits at all
+    assert ledger.available(ACCOUNT) == Decimal("10")
