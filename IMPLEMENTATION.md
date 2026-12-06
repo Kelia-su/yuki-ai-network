@@ -245,3 +245,37 @@ small models (section 7) and wrong for large ones. The workable rule is:
 and only rounded differently; a genuine split-K effect would produce a larger
 absolute gap. Confirming split-K needs extreme aspect ratios (e.g.
 512 x 16384 x 512), which is not yet tested.
+
+## 9. Split-K confirmed at extreme aspect ratios
+
+`scripts/splitk_probe.py` multiplies fixed random matrices with K much larger
+than M*N, which is where cuBLAS may split the K reduction across thread blocks.
+
+| shape (M,K)x(K,N) | elements | max abs | mean abs | max rel | bitwise |
+| --- | --- | --- | --- | --- | --- |
+| dot_like (512,16384)x(16384,512) | 262,144 | 6.104e-04 | 8.507e-05 | 4.967e-02 | no |
+| tall_skinny (8192,8192)x(8192,64) | 524,288 | 1.831e-03 | 1.053e-04 | 1.461e-01 | no |
+| batched_vec (4096,4096)x(4096,1) | 4,096 | 0.0 | 0.0 | 0.0 | yes |
+
+float32 epsilon near 1.0 is 1.19e-07, so the first two cases differ by roughly
+5,000x and 15,000x machine epsilon: this is a **different reduction order**, not
+rounding. The matrix-vector case stays bitwise identical because there is no
+partial-sum tree worth splitting.
+
+**Consequence.** There is no single global epsilon. The same two GPUs agree
+bitwise on small/square shapes (sections 7-8) and disagree by 1e-3 in absolute
+terms on tall-K shapes. Any verification tolerance has to be measured **per
+workload class** and published alongside the task specification.
+
+A defensible starting point for tall-K matmul workloads is ``rtol=1e-4`` with
+``atol=1e-3`` (outputs here have magnitude ~128, so 1.8e-3 absolute is ~1.4e-5
+relative). For small square models, bitwise equality still holds and is
+preferable.
+
+**What this means for the network, not just the maths.** If two honest nodes on
+different architectures run the same tall-K task, their parameters *will*
+differ in the last few bits of the reduction. Treating that as fraud would
+reject honest work; treating it as rounding would accept small real
+discrepancies. The only sound answer is a published, measured, per-workload
+tolerance - which is exactly what the whitepaper asks for in Section 6 and
+Appendix B03.
