@@ -254,7 +254,6 @@ class Auditor:
         key = (account, spec.task_id)
         if key not in self._submissions:
             raise AuditError("no submission to audit for this account and task")
-        submission = self._submissions[key]
         record = self._records[key]
         if spec.digest != self._spec_digest[key]:
             raise AuditError(

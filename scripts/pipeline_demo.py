@@ -165,7 +165,6 @@ def main() -> int:
     print(f"\nsettlement eligible: {len(eligible)}/{len(AUDITOR.records())}")
 
     credits = CreditLedger()
-    block = 0
     credits.advance(0)
     for submission in eligible:
         credits.credit(submission.account, Decimal("5"), reason="block 0 settlement")
@@ -179,7 +178,7 @@ def main() -> int:
                      for name, account in accounts.items()}
         print(f"block {step} available: {available}")
 
-    print(f"\nfinal: " + ", ".join(
+    print("\nfinal: " + ", ".join(
         f"{name}: pending {units.format_amount(credits.pending(account), places=2)} "
         f"available {units.format_amount(credits.available(account), places=2)}"
         for name, account in accounts.items()))
