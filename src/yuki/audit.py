@@ -1,4 +1,4 @@
-"""Task-locked shares, deterministic replay and audit records.
+﻿"""Task-locked shares, deterministic replay and audit records.
 
 The gap this closes: a miner could submit a self-consistent result that does not
 belong to the task it claimed.  Signatures and hashes cannot detect that, because

@@ -169,7 +169,7 @@ def main() -> int:
     credits.advance(0)
     for submission in eligible:
         credits.credit(submission.account, Decimal("5"), reason="block 0 settlement")
-    print(f"block 0 credits: " + ", ".join(
+    print("block 0 credits: " + ", ".join(
         f"{name}={units.format_amount(credits.pending(account), places=2)}"
         for name, account in accounts.items()))
 
