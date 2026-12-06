@@ -64,7 +64,7 @@ class CreditLedger:
         if height != self._height + 1:
             raise CreditError(f"blocks advance one at a time: expected {self._height + 1}, got {height}")
         self._height = height
-        self._confirm_ready()
+        self._refresh_confirmations()
 
     def credit(self, account: bytes, amount: Decimal, *, block: int | None = None, reason: str = "") -> Credit:
         account = bytes(account)
@@ -81,11 +81,21 @@ class CreditLedger:
         self._credits.append(item)
         return item
 
-    def _confirm_ready(self) -> None:
+    def _refresh_confirmations(self) -> None:
+        """Recompute confirmation from the current height for every credit.
+
+        A reorganisation shortens the chain, so a credit that was confirmed can
+        fall back below the threshold.  Recomputing (instead of only setting)
+        makes the direction irrelevant: height is the single source of truth.
+        """
         for item in self._credits:
-            if not item.is_confirmed and not item.reverted:
-                if self._height - item.block >= self.confirmations:
-                    item.confirmed_at = item.block + self.confirmations
+            if item.reverted:
+                item.confirmed_at = None
+                continue
+            if self._height - item.block >= self.confirmations:
+                item.confirmed_at = item.block + self.confirmations
+            else:
+                item.confirmed_at = None
 
     # -- balances ----------------------------------------------------------
 
@@ -128,6 +138,7 @@ class CreditLedger:
                 item.confirmed_at = None
                 reverted.append(item)
         self._height = min(self._height, block - 1)
+        self._refresh_confirmations()
         return reverted
 
     def height(self) -> int:

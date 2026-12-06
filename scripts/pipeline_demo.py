@@ -36,6 +36,13 @@ from yuki.audit import (  # noqa: E402
     delta_digest,
 )
 from yuki.credits import CONFIRMATIONS, CreditLedger  # noqa: E402
+from yuki.issuance import PoolShares  # noqa: E402
+from yuki.settlement import (  # noqa: E402
+    ContributionEvent,
+    DayBudget,
+    POOL_TRAINING,
+    SettlementEngine,
+)
 from yuki.crypto import HybridKeyPair, HybridSignature  # noqa: E402
 from yuki.shares import Share, ShareError, ShareLedger, SignedShare  # noqa: E402
 from yuki.training import TrainConfig, Trainer, build_corpus  # noqa: E402
@@ -164,10 +171,31 @@ def main() -> int:
     eligible = AUDITOR.settle_eligible()
     print(f"\nsettlement eligible: {len(eligible)}/{len(AUDITOR.records())}")
 
+    # Real settlement: the block budget is the day cap split over 100 blocks,
+    # and each audited account is paid in proportion to its verified tokens.
+    tokens = LEDGER.totals()
+    budget = DayBudget(0)
+    per_block = budget.take(units.floor8(budget.cap / 100))
+    engine = SettlementEngine()
+    for index, submission in enumerate(eligible):
+        engine.add_event(ContributionEvent(
+            event_id=f"e{index}", work_unit_id=f"w{index}", account=submission.account,
+            pool=POOL_TRAINING, weight=units.as_decimal(tokens.get(submission.account, 0)),
+            evidence_digest=bytes([9]) * 32, settlement_day=0, accepted_height=1))
+    engine.resolve_disputes(0)
+    manifest = engine.freeze(day=0, pool=POOL_TRAINING, shares=PoolShares.l0(),
+                             current_day=8, height=100, eligible=list(accounts.values()),
+                             cap_override=per_block)
+
     credits = CreditLedger()
     credits.advance(0)
-    for submission in eligible:
-        credits.credit(submission.account, Decimal("5"), reason="block 0 settlement")
+    for entry in manifest.entries:
+        if entry.allocation > 0:
+            credits.credit(entry.account, entry.allocation, reason="block 0 settlement")
+    print(f"block 0 budget {units.format_amount(per_block, places=4)} | "
+          f"denominator {units.format_amount(manifest.denominator, places=0)} | "
+          f"user {units.format_amount(manifest.user_total, places=4)} | "
+          f"treasury {units.format_amount(manifest.treasury, places=4)}")
     print("block 0 credits: " + ", ".join(
         f"{name}={units.format_amount(credits.pending(account), places=2)}"
         for name, account in accounts.items()))

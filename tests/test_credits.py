@@ -136,3 +136,23 @@ def test_empty_block_still_confirms():
     for block in range(1, CONFIRMATIONS + 1):
         ledger.advance(block)  # no credits at all
     assert ledger.available(ACCOUNT) == Decimal("10")
+
+
+def test_reorg_removes_confirmation_of_surviving_credits():
+    """Reported bug: after revert_from(2), a block-0 credit stayed available."""
+    ledger = CreditLedger()
+    ledger.advance(0)
+    ledger.credit(ACCOUNT, Decimal("10"))
+    for block in range(1, CONFIRMATIONS + 1):
+        ledger.advance(block)
+    assert ledger.available(ACCOUNT) == Decimal("10")
+
+    ledger.revert_from(2)                  # chain shortens to height 1
+    assert ledger.height() == 1
+    assert ledger.confirmed(ACCOUNT) == Decimal("0")
+    assert ledger.available(ACCOUNT) == Decimal("0")
+    assert ledger.pending(ACCOUNT) == Decimal("10")  # still owed, just unconfirmed
+
+    for block in range(2, CONFIRMATIONS + 1):          # chain grows back
+        ledger.advance(block)
+    assert ledger.available(ACCOUNT) == Decimal("10")
