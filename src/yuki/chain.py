@@ -1,4 +1,4 @@
-"""Block headers that commit to the previous block and to a settlement batch.
+﻿"""Block headers that commit to the previous block and to a settlement batch.
 
 A block here is a *settlement window* with a hash commitment, not a consensus
 block: nobody votes on it, but the chain of hashes makes the settlement history
@@ -15,6 +15,7 @@ Each header binds:
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from dataclasses import dataclass
 
@@ -43,6 +44,8 @@ class BlockHeader:
     unissued: str
     manifest_digest: str
     leaf_root: str
+    producer: str = ""
+    signature: str = ""
 
     def __post_init__(self) -> None:
         if self.index < 0:
@@ -67,6 +70,7 @@ class BlockHeader:
             "unissued": self.unissued,
             "manifest_digest": self.manifest_digest,
             "leaf_root": self.leaf_root,
+            "producer": self.producer,
         }
 
     @property
@@ -99,7 +103,11 @@ class BlockHeader:
         return header
 
 
-def build_block(previous: BlockHeader | None, manifest, *, slot: int) -> BlockHeader:
+def _signing_bytes(header: BlockHeader) -> bytes:
+    return canonical.tagged(b"YUKI/v0.7/block-sign", header.hash.encode())
+
+
+def build_block(previous: BlockHeader | None, manifest, *, slot: int, signer=None) -> BlockHeader:
     """Create the header for ``manifest``, linked to ``previous``."""
     index = 0 if previous is None else previous.index + 1
     previous_hash = GENESIS_PREVIOUS if previous is None else previous.hash
@@ -116,6 +124,35 @@ def build_block(previous: BlockHeader | None, manifest, *, slot: int) -> BlockHe
         unissued=f"{manifest.unissued:.8f}",
         manifest_digest=manifest.digest.hex(),
         leaf_root=manifest.leaf_root.hex(),
+        producer=(signer.public_key.to_bytes().hex() if signer is not None else ""),
+    )
+
+
+def sign_block(header: BlockHeader, signer) -> BlockHeader:
+    """Attach the producer's hybrid signature over the header hash."""
+    from .crypto.hybrid import HybridKeyPair
+
+    if not isinstance(signer, HybridKeyPair):
+        raise ChainError("signer must be a HybridKeyPair")
+    if header.producer != signer.public_key.to_bytes().hex():
+        raise ChainError("header producer does not match the signing key")
+    signature = signer.sign(_signing_bytes(header), ctx=b"YUKI/v0.7/block-sign")
+    return dataclasses.replace(header, signature=signature.to_bytes().hex())
+
+
+def verify_block(header: BlockHeader, public_key) -> None:
+    """Check the producer's signature over the header hash."""
+    from .crypto.hybrid import HybridPublicKey, HybridSignature
+
+    if not header.signature:
+        raise ChainError(f"block {header.index} is unsigned")
+    if header.producer != public_key.to_bytes().hex():
+        raise ChainError(f"block {header.index} was produced by a different key")
+    signature = HybridSignature.from_bytes(bytes.fromhex(header.signature))
+    from .crypto.hybrid import verify as hybrid_verify
+
+    hybrid_verify(
+        public_key, _signing_bytes(header), signature, ctx=b"YUKI/v0.7/block-sign"
     )
 
 
@@ -141,3 +178,6 @@ def verify_chain(headers: list[BlockHeader]) -> None:
 def slot_for(timestamp: float) -> int:
     """Wall-clock slot, 14.4 minutes per block."""
     return int(timestamp // SECONDS_PER_BLOCK)
+
+
+HeaderWithSignature = dataclasses.replace

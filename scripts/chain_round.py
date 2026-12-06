@@ -1,4 +1,4 @@
-﻿"""Settle several blocks, link them into a hash chain, and prove tamper detection."""
+"""Settle several blocks, link them into a hash chain, and prove tamper detection."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from yuki import canonical, issuance, units  # noqa: E402
 from yuki.accounts import AccountRegistry, registration_message  # noqa: E402
-from yuki.chain import BLOCKS_PER_DAY, SECONDS_PER_BLOCK, build_block, verify_chain  # noqa: E402
+from yuki.chain import (BLOCKS_PER_DAY, SECONDS_PER_BLOCK, build_block, sign_block, verify_block, verify_chain)  # noqa: E402
 from yuki.crypto import Wallet  # noqa: E402
 from yuki.issuance import PoolShares  # noqa: E402
 from yuki.settlement import (  # noqa: E402
@@ -55,6 +55,10 @@ def main() -> int:
     ledger = ExecutionLedger(registry, treasury_account=treasury)
     ledger.set_genesis(units.ZERO)
 
+    from yuki.crypto import HybridKeyPair
+
+    producer = HybridKeyPair.generate()
+
     headers = []
     previous = None
     for block in range(5):
@@ -77,13 +81,15 @@ def main() -> int:
         ledger.execute(manifest)
         for instruction in ledger.instructions():
             instruction.status = "confirmed"
-        header = build_block(previous, manifest, slot=block)
+        header = sign_block(build_block(previous, manifest, slot=block, signer=producer), producer)
         headers.append(header)
         print(f"block {header.index}: hash {header.hash[:16]}… prev {header.previous_hash[:12]}… "
               f"user {header.user_total} treasury {header.treasury}")
         previous = header
 
     verify_chain(headers)
+    for header in headers:
+        verify_block(header, producer.public_key)
     print("\nchain verified: 5 blocks linked, hashes recomputed")
 
     tampered = list(headers)
