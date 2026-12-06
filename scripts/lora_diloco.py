@@ -62,11 +62,17 @@ class Adapted(torch.nn.Module):
         return self.fc2(torch.tanh(self.fc1(x)))
 
     def adapter_state(self) -> dict:
-        return {name: parameter.detach().cpu() for name, parameter in self.named_parameters() if ".a" in name or ".b" in name}
+        return {
+            name: parameter.detach().cpu()
+            for name, parameter in self.named_parameters()
+            if parameter.requires_grad and (name.endswith(".a") or name.endswith(".b"))
+        }
 
     def load_adapter(self, state: dict) -> None:
-        own = dict(self.named_parameters())
+        own = {name: p for name, p in self.named_parameters() if p.requires_grad}
         for name, tensor in state.items():
+            if name not in own:
+                raise KeyError(f"not an adapter parameter: {name}")
             own[name].data.copy_(tensor.to(own[name].device))
 
 
@@ -123,8 +129,11 @@ def run(rounds: int, steps: int, root: Path) -> int:
     base_state = {name: tensor.cpu() for name, tensor in base.state_dict().items()}
     torch.save(base_state, run_dir / "base.pt")
 
-    adapter = {name: torch.zeros_like(t) for name, t in Adapted(base_state).adapter_state().items()}
+    # Standard LoRA initialisation: A random, B zero. Starting both at zero makes
+    # every gradient identically zero, so the adapter would never move.
+    adapter = {name: tensor.clone() for name, tensor in Adapted(base_state).adapter_state().items()}
     momentum: dict = {}
+    merged_losses: list[float] = []
     adapter_bytes = sum(t.numel() * t.element_size() for t in adapter.values())
     full_bytes = sum(t.numel() * t.element_size() for t in base_state.values())
     print(f"round dir {run_dir}")
@@ -154,7 +163,9 @@ def run(rounds: int, steps: int, root: Path) -> int:
         local_result = train_local(base_state, adapter, seed=1000 + round_index, steps=steps)
         remote_out = stdout.read().decode("utf-8", "replace") + stderr.read().decode("utf-8", "replace")
         remote_seconds = round(time.time() - remote_started, 3)
-        remote_result = json.loads(remote_out.strip().splitlines()[-1]) if remote_out.strip() else None
+        if not remote_out.strip():
+            raise RuntimeError(f"remote worker produced no output: {remote_out[-300:]!r}")
+        remote_result = json.loads(remote_out.strip().splitlines()[-1])
 
         remote_adapter = torch.load(run_dir / f"adapter_out_remote_{round_index}.pt", map_location="cpu", weights_only=False)
         # DiLoCo outer step: pseudo-gradient = sync point - trained point, averaged.
@@ -168,17 +179,24 @@ def run(rounds: int, steps: int, root: Path) -> int:
             for name in pseudo
         }
         merged = {name: adapter[name] - OUTER_LR * momentum[name] for name in adapter}
+        norm = sum(float(v.norm()) for v in merged.values())
+        if not norm > 0:
+            raise RuntimeError("adapter did not change: LoRA parameters are dead (check init and requires_grad)")
         loss = evaluate(base_state, merged)
+        torch.save(merged, run_dir / f"adapter_merged_{round_index}.pt")
+        merged_losses.append(loss)
         print(f"round {round_index}: "
               f"local {local_result['seconds']:.2f}s loss {local_result['loss_first']:.4f}->{local_result['loss_last']:.4f} | "
               f"remote {remote_seconds:.2f}s loss {remote_result['loss_first']:.4f}->{remote_result['loss_last']:.4f} | "
-              f"merged eval {loss:.5f}")
+              f"merged eval {loss:.9f} adapter_norm {sum(float(v.norm()) for v in merged.values()):.3e}")
         adapter = merged
 
     total_bytes = adapter_bytes * 2 * 2 * rounds  # down + up, two nodes
     print(f"\ncommunication for {rounds} rounds: {total_bytes / 1024:.0f} KiB "
           f"(equivalent full-model sync would be {full_bytes * 2 * 2 * rounds / 1024 / 1024:.1f} MiB)")
-    json.dump({"rounds": rounds, "steps": steps, "adapter_bytes": adapter_bytes,
+    monotonic = all(b <= a for a, b in zip(merged_losses, merged_losses[1:]))
+    print(f"merged eval monotonic decreasing: {monotonic} | losses {[round(x, 9) for x in merged_losses]}")
+    json.dump({"rounds": rounds, "steps": steps, "merged_losses": merged_losses, "monotonic": monotonic, "adapter_bytes": adapter_bytes,
                "full_bytes": full_bytes, "total_bytes": total_bytes},
               (run_dir / "summary.json").open("w"), indent=2)
     client.close()

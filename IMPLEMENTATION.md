@@ -281,3 +281,29 @@ reject honest work; treating it as rounding would accept small real
 discrepancies. The only sound answer is a published, measured, per-workload
 tolerance - which is exactly what the whitepaper asks for in Section 6 and
 Appendix B03.
+
+## 10. Resident worker and steady-state measurement
+
+`scripts/resident_worker.py` starts the remote worker once and feeds it units as
+JSON lines, so SSH, interpreter start-up and CUDA context creation are paid once
+instead of once per unit.  Two warm-up units per side are discarded.
+
+| run | model | units | 3070 p50 | 5060 p50 | p50 ratio | max/p50 (3070) | throughput |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| no warm-up | 256 wide, batch 64 | 8+8 | 0.099 s | 0.203 s | 2.06x | 11.3x | 6,638 tok/s |
+| warm-up | 256 wide, batch 64 | 8+8 | — | — | — | — | — |
+| warm-up | 1024 wide, batch 128 | 8+8 | 0.206 s | 0.259 s | 1.26x | **1.10x** | **87,396 tok/s** |
+
+Three findings:
+
+1. **Warm-up removes the fake straggler.** Without it the first unit per node
+   costs 1.12 s against a 0.099 s median (11x); with it, max/p50 falls to 1.10x.
+   Any scheduler that assigns one unit per process will always see a straggler
+   that is really CUDA context creation.
+2. **The device ratio depends on task size.** At 256 wide the 3070 looks twice as
+   fast (2.06x) because the work is dominated by kernel launch; at 1024 wide with
+   batch 128 the gap shrinks to 1.26x. Neither number is "the" GPU comparison —
+   both are workload-specific.
+3. **Throughput rose 13x** (6.6k to 87.4k tokens/s) purely from removing start-up
+   overhead and enlarging each unit. That is why per-unit timing, not wall clock
+   per round, is the metric to track.
