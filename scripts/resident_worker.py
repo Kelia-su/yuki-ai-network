@@ -62,7 +62,7 @@ def stats(values: list[float]) -> dict:
 
 
 def run(units: int, steps: int, width: int, batch: int, root: Path) -> int:
-    import paramiko
+    import remote
 
     dr.WIDTH, dr.BATCH = width, batch
     run_dir = root / "runs" / time.strftime("resident-%Y%m%d-%H%M%S")
@@ -73,10 +73,7 @@ def run(units: int, steps: int, width: int, batch: int, root: Path) -> int:
 
     remote_root = str(root).replace("X:\\", "E:\\7320130\\")
     rel = run_dir.relative_to(root).as_posix().replace("/", "\\")
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect("192.0.2.10", username="REDACTED-USER", password=os.environ["YUKI_PASSWORD"], timeout=15,
-                   allow_agent=False, look_for_keys=False)
+    client = remote.connect("101")
     started = time.time()
     command = (
         f'cmd /c "D:\\yuki\\venv\\Scripts\\python.exe {remote_root}\\scripts\\resident_worker.py worker '

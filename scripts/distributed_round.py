@@ -109,12 +109,9 @@ def run(units: int, steps: int, root: Path) -> int:
     remote_units = list(range(units // 2, units))
 
     # Launch the remote half first so both GPUs work concurrently.
-    import paramiko
+    import remote
 
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect("192.0.2.10", username="REDACTED-USER", password=os.environ["YUKI_PASSWORD"], timeout=15,
-                   allow_agent=False, look_for_keys=False)
+    client = remote.connect("101")
     remote_root = str(root).replace("X:\\", "E:\\7320130\\")
     rel = run_dir.relative_to(root).as_posix().replace("/", "\\\\")
     remote_cmd = (

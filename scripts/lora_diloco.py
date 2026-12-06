@@ -140,12 +140,9 @@ def run(rounds: int, steps: int, root: Path) -> int:
     print(f"base {full_bytes / 1024:.0f} KiB | adapter {adapter_bytes / 1024:.1f} KiB | "
           f"ratio 1:{full_bytes / adapter_bytes:.0f}\n")
 
-    import paramiko
+    import remote
 
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect("192.0.2.10", username="REDACTED-USER", password=os.environ["YUKI_PASSWORD"], timeout=15,
-                   allow_agent=False, look_for_keys=False)
+    client = remote.connect("101")
     remote_root = str(root).replace("X:\\", "E:\\7320130\\")
     rel = run_dir.relative_to(root).as_posix().replace("/", "\\")
 

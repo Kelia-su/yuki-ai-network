@@ -62,7 +62,7 @@ def worker(base: str, out: str) -> int:
 
 
 def run(units: int, steps: int, root: Path) -> int:
-    import paramiko
+    import remote
 
     run_dir = root / "runs" / time.strftime("pull-%Y%m%d-%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -74,10 +74,7 @@ def run(units: int, steps: int, root: Path) -> int:
     remote_root = str(root).replace("X:\\", "E:\\7320130\\")
     rel = run_dir.relative_to(root).as_posix().replace("/", "\\")
 
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect("192.0.2.10", username="REDACTED-USER", password=os.environ["YUKI_PASSWORD"], timeout=15,
-                   allow_agent=False, look_for_keys=False)
+    client = remote.connect("101")
     command = (
         f'cmd /c "D:\\yuki\\venv\\Scripts\\python.exe {remote_root}\\scripts\\pull_round.py worker '
         f'--base {remote_root}\\{rel}\\base.pt --out {remote_root}\\{rel}"'
