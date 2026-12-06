@@ -11,13 +11,13 @@ A proposed community-driven distributed AI training network.
 - [Review findings and unverified assumptions](docs/review-notes-v0.7-en.md)
 - [Review notes — English DOCX](docs/Yuki_AI_Network_v0.7_Review_Notes_EN.docx)
 
-The English edition translates the Chinese v0.7 design. Section numbering, numerical assumptions and design boundaries are retained. The separate Technical Design v0.3 was reviewed for inconsistencies but was not modified or published in this documentation release.
+The English whitepaper now includes Security Revision 1: Ed25519 + ML-DSA-44 authorization, native wallet key management, indexed public keys, batch settlement, hybrid node communication and migration planning. These are proposed designs requiring implementation, experiments and independent review. Existing section numbering and issuance parameters are retained.
 
 ## Core vision
 
 Community GPUs contribute to training open, reproducible AI models. Accepted contributions can receive YUKI under a proposed issuance schedule. Users without GPUs may eventually use free, capacity-limited services.
 
-Version 0.7 removes points and the dual-asset mechanism. Contribution statistics are non-assets, YUKI is the sole proposed reward asset, and free quotas are periodic rate limits. Test YUKI has no value, no mainnet conversion and no promised airdrop.
+YUKI is the proposed network reward asset. Test YUKI has no value, no production conversion and no promised airdrop.
 
 The initial architecture is an accountable, centralized experiment. It does not claim trustless verification, implemented decentralized governance or proven Internet-scale training.
 
@@ -34,7 +34,7 @@ See [CONTRIBUTING](CONTRIBUTING.md) and the [proposed roadmap](ROADMAP.md). Gene
 
 ## Important boundaries
 
-No investment offer, guaranteed return, listing, buyback, fixed redemption value or perpetual service capacity is promised. Performance figures, funding, entity/partner status and implementation assumptions are explicitly unverified unless supporting evidence is published. A token burn does not generate operating cash, and transport encryption does not hide plaintext from an ordinary inference node operator.
+No investment offer, guaranteed return, listing, buyback, fixed redemption value or perpetual service capacity is promised. Performance figures, funding, operating-entity status and implementation assumptions are explicitly unverified unless supporting evidence is published. A token burn does not generate operating cash, and transport encryption does not hide plaintext from an ordinary inference node operator.
 
 ## Licensing
 
