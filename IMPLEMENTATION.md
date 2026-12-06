@@ -178,3 +178,36 @@ prototype can honestly demonstrate.
    against real manifests.
 5. Independent review of `settlement.py` arithmetic and `crypto/` before any
    public testnet with value, even valueless test tokens.
+
+## 7. Cross-device reproducibility (measured 2026-12-06)
+
+`scripts/epsilon_probe.py` trains an identical fixed-seed model for 200 steps on
+two different GPU architectures and compares every parameter element-wise.
+
+| Run | GPU | SM | torch | final loss |
+| --- | --- | --- | --- | --- |
+| A | RTX 3070 Laptop | 8.6 | 2.10.0+cu128 | 0.9417480409 |
+| B | RTX 5060 | 12.0 | 2.10.0+cu128 | 0.9417480409 |
+
+Result: **maximum relative error 0.0 across all 808 parameters**; both runs
+share one wheel file, fp32 is disabled in favour of float64, TF32 is off and
+deterministic algorithms are enabled.
+
+What this does and does not show:
+
+* It shows cross-architecture verification is viable for a small model: on
+  Ampere and Blackwell, the same operator sequence produces bit-identical
+  parameters, so a mismatch can be treated as fraud rather than noise.
+* It does **not** generalise to large models. Split-K reductions, tensor cores
+  and cross-SM reductions appear at larger shapes and are expected to introduce
+  a non-zero epsilon; that must be measured before any tolerance is published.
+* Both GPUs belong to the same operator, so this is device diversity, not
+  independent-operator diversity.
+
+Reproduce with:
+
+```powershell
+python scripts/epsilon_probe.py run --out local.json
+python scripts/epsilon_probe.py run --out remote.json   # on the second machine
+python scripts/epsilon_probe.py compare local.json remote.json
+```
