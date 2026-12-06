@@ -1,4 +1,4 @@
-"""Full payout pipeline: HTTP share -> audit -> settlement -> 4-block credit.
+﻿"""Full payout pipeline: HTTP share -> audit -> settlement -> 4-block credit.
 
 This is the integration the demo was missing.  Nothing is credited unless it
 passed a real replay, and nothing becomes spendable until four more blocks exist.
@@ -26,6 +26,7 @@ ROOT = Path(r"X:\Yuki\yuki-ai-network")
 sys.path.insert(0, str(ROOT / "src"))
 
 from yuki import units  # noqa: E402
+from yuki.artefacts import ArtefactStore  # noqa: E402
 from yuki.audit import (  # noqa: E402
     AUDITED_PASS,
     AUDIT_FAILED,
@@ -49,6 +50,9 @@ SPEC = TaskSpec(
     batch=BATCH, optimizer="sgd(0.5)", seed=20261206, precision="float64",
 )
 
+import tempfile
+
+STORE = ArtefactStore(Path(tempfile.mkdtemp(prefix='yuki-artefacts-')))
 LEDGER = ShareLedger()
 AUDITOR = Auditor()
 ARTEFACTS: dict[str, dict] = {}
@@ -82,12 +86,12 @@ class Handler(BaseHTTPRequestHandler):
         )
         signed = SignedShare(share, HybridSignature.from_bytes(bytes.fromhex(data["signature"])))
         try:
-            LEDGER.submit(signed, key.public_key, artefact=bytes.fromhex(data["artefact"]))
+            LEDGER.submit(signed, key.public_key)
         except ShareError as exc:
             self._json({"error": str(exc)}, 400)
             return
-        ARTEFACTS[data["account"]] = data["delta"]
-        self._json({"accepted": True})
+        ARTEFACTS[data["account"]] = data["artefact_id"]
+        self._json({"accepted": True, "artefact_id": data["artefact_id"]})
 
     def log_message(self, *args) -> None:
         pass
@@ -118,7 +122,7 @@ def main() -> int:
         accounts[name] = account
         KEYS[account.hex()] = key
         delta = run_delta(steps)
-        artefact = json.dumps({k: v.tolist() for k, v in delta.items()}).encode()
+        cid, artefact = STORE.upload(delta)
         share = Share(account=account, work_unit_id=f"u-{name}", tokens=steps * BITES,
                       evidence_digest=hashlib.sha256(artefact).digest(), device=name)
         signed = share.sign(key)
@@ -126,14 +130,15 @@ def main() -> int:
             "account": account.hex(), "work_unit_id": share.work_unit_id,
             "tokens": share.tokens, "evidence_digest": share.evidence_digest.hex(),
             "device": name, "signature": signed.signature.to_bytes().hex(),
-            "artefact": artefact.hex(), "delta": {k: v.tolist() for k, v in delta.items()},
+            "artefact_id": cid,
         }).encode()
         request = urllib.request.Request(f"{url}/share", data=payload,
                                          headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=60) as response:
             print(f"{name:<7} share accepted={json.loads(response.read())['accepted']} steps={steps}")
 
-        AUDITOR.submit(Submission(SPEC.task_id, account, delta, delta_digest(delta)), SPEC)
+        fetched = STORE.fetch(cid, expected_digest=share.evidence_digest)
+        AUDITOR.submit(Submission(SPEC.task_id, account, fetched, delta_digest(fetched)), SPEC)
 
     # A share signed by the wrong miner must fail at the transport.
     forged = Share(account=accounts["honest"], work_unit_id="u-evil", tokens=10**6,
