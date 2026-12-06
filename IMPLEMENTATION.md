@@ -229,10 +229,12 @@ Final loss is identical to ten decimals (1.0826735497); strict bitwise
 comparison fails on every tensor.
 
 **Interpretation.** The maximum *relative* error looks alarming (2e-3) but the
-maximum *absolute* difference is pinned at 1.9e-09, which is the float32
-machine epsilon near 1.0. Parameters close to zero divide a one-bit difference
-into a large relative error. Average relative error, 3.6e-09, is the honest
-scale.
+maximum *absolute* difference is pinned at 1.9e-09. That is **not** float32
+epsilon near 1.0 (which is about 1.19e-07, i.e. 2^-23); it is one unit in the
+last place for parameters of magnitude around 0.02, where the ULP is ~1.5e-09.
+In other words the two GPUs agree to a single bit for each parameter, and the
+large relative errors come from parameters whose value is close to zero.
+Average relative error, 3.6e-09, is the honest scale.
 
 **Consequence for verification.** A "mismatch means fraud" rule is safe for
 small models (section 7) and wrong for large ones. The workable rule is:
