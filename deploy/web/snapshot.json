@@ -110,5 +110,49 @@
         "proof_ok": true
       }
     ]
+  },
+  "training": {
+    "run_id": "site-demo",
+    "config": {
+      "vocab": 32,
+      "context": 4,
+      "embed": 12,
+      "hidden": 24,
+      "lr": "0.5",
+      "batch": 16,
+      "seed": 20261206,
+      "corpus_size": 20000,
+      "eval_batches": 8,
+      "noise": "0.15"
+    },
+    "workers": [
+      {
+        "work_unit_id": "site-demo:w0:s0",
+        "worker": 0,
+        "shard": 0,
+        "steps": 60,
+        "tokens": 960,
+        "val_loss": 2.10387,
+        "first_loss": 3.458658,
+        "last_loss": 2.067621,
+        "weights_digest": "d0ed2aa0cd1053b96139b176442658a5e02ff9bc71c018bf73f2c88e7d35598b",
+        "config_digest": "e213131674b1a3b36af0517b8a44030853a3b1dce3968c4a5e9eee6ab6228c57"
+      },
+      {
+        "work_unit_id": "site-demo:w1:s1",
+        "worker": 1,
+        "shard": 1,
+        "steps": 60,
+        "tokens": 960,
+        "val_loss": 2.031583,
+        "first_loss": 3.482896,
+        "last_loss": 1.864113,
+        "weights_digest": "795f59c944970cbf0e09a753912eff85c27e9dc4902746dcd80dd338ab66c5b1",
+        "config_digest": "e213131674b1a3b36af0517b8a44030853a3b1dce3968c4a5e9eee6ab6228c57"
+      }
+    ],
+    "verified": true,
+    "averaged_val_loss": 2.163864,
+    "total_tokens": 1920
   }
 }

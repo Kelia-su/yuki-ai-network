@@ -122,9 +122,22 @@ def build_live_state() -> dict:
     }
 
 
+def attach_training(state: dict) -> None:
+    """Training is precomputed: the host has no numpy and no pip."""
+    try:
+        if SNAPSHOT.exists():
+            snapshot = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+            if "training" in snapshot:
+                state["training"] = snapshot["training"]
+    except Exception:  # noqa: BLE001 - optional panel
+        pass
+
+
 def load_state() -> dict:
     try:
-        return build_live_state()
+        state = build_live_state()
+        attach_training(state)
+        return state
     except Exception as exc:  # noqa: BLE001 - dashboard must stay up
         if SNAPSHOT.exists():
             data = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
@@ -190,6 +203,42 @@ def esc(value: object) -> str:
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace('"', "&quot;")
+    )
+
+
+TRAINING_TEMPLATE = """
+<h2>训练监控（本地实测）</h2>
+<p class="sub">真实梯度下降：词表 32 / 上下文 4 / 隐层 24 的 softmax 语言模型，两个 worker 各训练 {steps} 步、共 {tokens} 个有效 token，
+权重经 FedAvg 平均。此面板由本地跑出的结果写入快照，服务器只做只读展示。</p>
+<table>
+  <thead><tr><th class=num>Worker</th><th class=num>步数</th><th class=num>有效 token</th><th class=num>训练 loss</th><th class=num>验证 loss</th></tr></thead>
+  <tbody>{rows}</tbody>
+</table>
+<p class="sub">平均后验证 loss：<strong>{averaged:.3f}</strong> · 权重校验：{verified} · 配置摘要：<span class="mono">{config_digest}</span></p>
+<p class="sub">验证会从提交的权重重算验证集 loss，能发现截断、损坏与虚报；它<strong>不能</strong>证明训练数据是分配的那一份。</p>
+"""
+
+
+def training_html(training: dict) -> str:
+    rows = "".join(
+        "<tr><td class=num>{}</td><td class=num>{}</td><td class=num>{}</td>"
+        "<td class=num>{:.3f} &rarr; {:.3f}</td><td class=num>{:.3f}</td></tr>".format(
+            worker["worker"],
+            worker["steps"],
+            worker["tokens"],
+            worker["first_loss"],
+            worker["last_loss"],
+            worker["val_loss"],
+        )
+        for worker in training["workers"]
+    )
+    return TRAINING_TEMPLATE.format(
+        steps=training["workers"][0]["steps"],
+        tokens=training["total_tokens"],
+        rows=rows,
+        averaged=training["averaged_val_loss"],
+        verified="<span class=ok>通过</span>" if training["verified"] else "<span class=bad>失败</span>",
+        config_digest=training["workers"][0]["config_digest"][:32] + "...",
     )
 
 
@@ -279,11 +328,13 @@ def render(state: dict) -> str:
   摘要可重算：{"<span class=ok>是</span>" if settlement["digest_ok"] else "<span class=bad>否</span>"}
   · 证明只证明「包含于该根」，不证明训练真实发生或分配公平。</p>
 
+  {training_html(state["training"]) if state.get("training") else ""}
+
   <h2>站点页面状态（§22）</h2>
   <ul class="pages">
     <li><span>发行看板 · 上限、分母、用户/国库、未发行</span><span class="tag on">已开放（模拟）</span></li>
     <li><span>贡献看板 · 工作单元、验收、冻结奖励</span><span class="tag on">已开放（模拟）</span></li>
-    <li><span>训练监控 · 基础模型版本、完整单元、评测</span><span class="tag off">未实现</span></li>
+    <li><span>训练监控 · 基础模型版本、完整单元、评测</span><span class="tag on">已开放（本地实测）</span></li>
     <li><span>模型仓库 · 模型卡、许可证、权重</span><span class="tag off">未实现</span></li>
     <li><span>容量进度 · C_d 与四道闸门</span><span class="tag off">未实现</span></li>
     <li><span>Yuki Chat · 推理服务</span><span class="tag off">L0 关闭</span></li>
