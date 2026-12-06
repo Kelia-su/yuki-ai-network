@@ -1,4 +1,4 @@
-﻿"""Reward fairness: class quotas, concave shares and entity caps.
+"""Reward fairness: class quotas, concave shares and entity caps.
 
 The whitepaper fixes the daily emission and splits it by contribution share.
 That alone is linear in hashrate: a card 7.5x faster earns 7.5x more.  This
@@ -101,18 +101,24 @@ def allocate(day_cap: Decimal, contributions: Iterable[Contribution], policy: Fa
     payouts: dict[bytes, Decimal] = {}
     by_class = {cls: units.ZERO for cls in DEVICE_CLASSES}
 
-    for device_class in DEVICE_CLASSES:
-        members = [item for item in items if item.device_class == device_class]
+    if policy.class_split:
+        groups = [(cls, [item for item in items if item.device_class == cls]) for cls in DEVICE_CLASSES]
+    else:
+        # Single pool: every device competes on the same weights.  This is the
+        # baseline the quota schemes are compared against.
+        groups = [(CONSUMER, items)]
+
+    for device_class, members in groups:
         if not members:
             continue
-        pool = units.floor8(cap * policy.class_quota[device_class])
+        pool = cap if not policy.class_split else units.floor8(cap * policy.class_quota[device_class])
         total = sum(weights[item.account] for item in members)
         if total == 0:
             continue
         for item in members:
             amount = units.floor8(pool * weights[item.account] / total)
             payouts[item.account] = payouts.get(item.account, units.ZERO) + amount
-            by_class[device_class] += amount
+            by_class[item.device_class] += amount
 
     limit = units.floor8(cap * policy.entity_cap)
     for account, amount in list(payouts.items()):
