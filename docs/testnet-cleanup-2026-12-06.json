@@ -1,0 +1,63 @@
+{
+  "generated_at": "2026-12-06T06:38:56Z",
+  "purpose": "Remove testnet-only artifacts before any public release; no mainnet data existed.",
+  "network": "yuki-testnet",
+  "chain_id": "0x59554b01",
+  "records": [
+    {
+      "scope": "local",
+      "path": "X:\\Yuki\\.tmp\\wallettest\\alice-restored.ks",
+      "bytes": 376,
+      "sha256": "74a7c014c1282551fae73f4647399fb6df2c6beb81d26feac99e0e0097bb5d76",
+      "action": "deleted"
+    },
+    {
+      "scope": "local",
+      "path": "X:\\Yuki\\.tmp\\wallettest\\alice.ks",
+      "bytes": 376,
+      "sha256": "ee88d52e08618b06f7c484e7a3a98b2c157c3c1cc126822f52c65b2370b1b6ff",
+      "action": "deleted"
+    },
+    {
+      "scope": "local",
+      "path": "X:\\Yuki\\.tmp\\wallettest\\bob.ks",
+      "bytes": 374,
+      "sha256": "e2f85155335b69719e44633b19de5582639131bac52ef916e29c852922bab23e",
+      "action": "deleted"
+    },
+    {
+      "scope": "local",
+      "path": "X:\\Yuki\\.tmp\\wallettest\\state.json",
+      "bytes": 14631,
+      "sha256": "b1e1b17eda9e336fd0dd1c16349bd53908907a1ce83db453e26967a4f99d8334",
+      "action": "deleted"
+    },
+    {
+      "scope": "local",
+      "path": "X:\\Yuki\\.tmp\\wallettest\\state.json.history.jsonl",
+      "bytes": 335,
+      "sha256": "32a69745be11a583f58a9d596874693c154cae7f90d6e91ec78c720c6e8b082b",
+      "action": "deleted"
+    },
+    {
+      "scope": "local",
+      "path": "X:\\Yuki\\.tmp\\wallettest\\tx1.json",
+      "bytes": 5644,
+      "sha256": "3fbd53712ff4a6ed9405d9e4ecd99f6e25d66b2bf17c278f00843478c06e8421",
+      "action": "deleted"
+    },
+    {
+      "scope": "server",
+      "path": "/opt/yuki-web/snapshot.json",
+      "bytes": 3915,
+      "sha256": "93ce29b1c729cdf9c3a71f472ef6d01dbd169673c1cf4e3df57a436be2d423be",
+      "action": "deleted"
+    }
+  ],
+  "not_touched": [
+    "/opt/yuki-web/app.py and src/ (code, not data)",
+    "/root/backups/ (deployment backups)",
+    "x:\\yuki\\.secrets\\ (operational credentials, still required)"
+  ],
+  "note": "Dashboards now render live settlement only; the precomputed training panel is gone."
+}
