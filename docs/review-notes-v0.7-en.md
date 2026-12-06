@@ -44,7 +44,7 @@ A17. Zero starting rewards and no operator share could imply no team preallocati
 
 A18. Screening and transport/disk encryption cannot protect runtime plaintext; hashing IPs does not establish anonymity. The revision states that operators may read inputs, outputs and caches. Content is not retained by default, sensitive data is excluded, training needs separate authorization, and deletion/incident response are required.
 
-A19. California operations, licensed partners and liquidity arrangements lacked evidence. A 2019 SEC source did not reflect the 2026 context. These claims are now unverified, with current official review sources. Utility labels, free access and burning do not establish exemptions.
+A19. Earlier California operations, licensed partners and liquidity claims lacked evidence. Current architecture expressly excludes custody, issuance and settlement partners. Operating-entity and jurisdiction checks remain unresolved. Official sources are review inputs, not proof of a license, exemption or asset classification.
 
 A20. Governance called ecosystem funds non-financial, while a solo system required two-person approval. Advisory governance and actual responsibility are now distinct. Production funds and minting require independent review; otherwise remain in test mode.
 
@@ -98,9 +98,9 @@ Their purposes differ. Real-request metering, self-traffic prevention and capaci
 
 ### B06. Issuance Execution
 
-Hypothesis: the selected network supports restricted transfers, finality, eight-decimal precision, reorganization/duplicate-execution handling and real supply reduction.
+Hypothesis: the native execution protocol can enforce authorized caps, restricted transfers where required, finality, eight-decimal precision, reorganization/duplicate-execution handling, hybrid authorization and real supply reduction.
 
-The network/contracts are not selected. Require prototypes, code review, separated permissions, transaction and supply reconciliation. Centralized acceptance is not chain consensus.
+Consensus, validators and production execution are not specified or implemented. Require prototypes, independent review, separated permissions and transaction/supply reconciliation. There is no partner execution fallback; centralized training acceptance is not chain consensus.
 
 ### B07. Settlement Delay
 
@@ -122,7 +122,7 @@ TEE, end-to-end confidentiality and prevention of runtime reading are unverified
 
 ### B10. Legal Entity and Eligibility
 
-Hypothesis: the entity, jurisdictions, partners and production YUKI arrangements can obtain appropriate legal support.
+Hypothesis: the operating entity, jurisdictions and production YUKI activities can satisfy applicable legal requirements under self-custody without partner issuance or settlement.
 
 Require registrations, contracts, license applicability, activity/participant scope, data-protection and tax advice. None was provided; default to research/testing only.
 
@@ -149,3 +149,27 @@ Require fault injection, capacity reservations and acceptable user terms. Do not
 Hypothesis: the technical design's SQL, recovery targets, resource budgets and security controls exist in the actual system.
 
 No code, schema.sql or execution reports were provided. Test concurrency, migration, backup recovery and security on the target database, hardware and storage.
+
+### B15. Hybrid Authorization and Native Protocol
+
+Proposed, unimplemented: Ed25519 + ML-DSA-44 with AND verification. Freeze signing contexts, canonical encoding, registry and consensus rules; publish vectors, interoperability, downgrade/replay rejection, malformed-input costs and independent review. Optional stronger suites remain deferred.
+
+### B16. Wallet Recovery and Rotation
+
+Unverified: the native wallet, derivation/mnemonic format, encrypted backups and migration. Test platform entropy, Argon2id calibration, AEAD nonce uniqueness, cross-version recovery, crash-safe rotation and independent recovery options. No operator recovery service or custody exists.
+
+### B17. Batch Settlement and Availability
+
+Unverified: leaf encoding, authority policy, batch-credit versus claim mode, availability, proof retrieval, spent-claim state and root/reorganization handling. Demonstrate original-day caps and exactly-once economic effects. A Merkle root alone is not training verification.
+
+### B18. Hybrid Node Sessions
+
+Unverified: selected TLS library support, hybrid negotiation and post-quantum identity binding. Review the challenge/channel-binding profile, authentication composition, revocation, replay/downgrade tests and denial-of-service limits. A standardized key-exchange profile does not certify the application.
+
+### B19. Resource and Storage Envelope
+
+Unverified: latency, throughput, database growth and the 2-core/1.25 GB control-plane target. Transfer-size and signature-volume figures are arithmetic examples. Measure registration, proofs, consensus, archives, replication and fault workloads before setting support limits.
+
+### B20. Independent Authority and Migration
+
+Unresolved: validator admission/finality, issuance approvals, treasury permissions, upgrade activation/cutoffs and safe opt-in recovery. No custody or settlement partner will supply these roles. Independent review and authority separation remain production gates; a solo prototype stays in testing until they are achievable.

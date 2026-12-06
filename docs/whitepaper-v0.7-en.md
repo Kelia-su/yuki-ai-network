@@ -4,9 +4,9 @@ PROJECT WHITEPAPER — Concept, Issuance and Technical Feasibility
 
 A Community-Driven Distributed AI Network
 
-Whitepaper v0.7 — December 2026 — English Edition
+Whitepaper v0.7 — December 2026 — English Edition — Security Revision 1
 
-This edition uses YUKI as its sole asset. Contribution statistics are not assets; free quotas are rate limits. The initial phase validates training without public chat. See Sections 5, 6, 14 and 16 for training, verification and settlement, and Section 10 for inference gates. The appendices contain the review findings, technical-design comparison and unverified assumptions.
+This edition uses YUKI as its sole asset. Contribution statistics are not assets; free quotas are rate limits. Security Revision 1 adds a proposed native self-custody wallet, post-quantum hybrid authorization and lightweight settlement. There is no custody, issuance or settlement partner. These additions are engineering designs, not implemented features. Sections 4–6, 14, 16 and 20–25 define their boundaries; Appendix B records outstanding validation.
 
 | Document Status |
 | --- |
@@ -20,7 +20,7 @@ The initial system is a centralized experimental network with an accountable ope
 
 The initial phase covers training and evaluation, with no public chat. Chat opens only when model stability, sustained inference capacity, privacy and security acceptance, and an actual operating budget all pass their gates. Capacity is measured under end-to-end service workloads, rather than registered GPU counts or single-card peaks. New requests stop when capacity is insufficient.
 
-The proposed operating location, legal entity, partners and applicable jurisdictions remain unverified. This document does not establish California operations, licensing or custody partnerships. Small-model collaboration and testnet validation come first. Production issuance, transfers and YUKI service redemption require separate legal, funding and engineering launch gates; test progress does not trigger them automatically.
+The operating location, legal entity and applicable jurisdictions remain unverified. The architecture has no custody, issuance or settlement partner: users are intended to control their own asset keys. Small-model collaboration and isolated testnet validation come first. Self-custody does not establish regulatory exemption. Production issuance, transfers and YUKI service redemption require separate legal, funding and engineering launch gates; test progress does not trigger them automatically.
 
 ## 1. Vision
 
@@ -70,7 +70,7 @@ This edition specifies five principles:
 | Community workers | Training/evaluation; separately approved future inference |
 | Controlled verification and aggregation | Recompute, aggregate and evaluate on owned/controlled hardware; separate budget, no production rewards |
 | Contribution events | Non-asset statistics, acceptance, appeals, append-only corrections and frozen snapshots |
-| YUKI execution | Simulation first; production network, contracts, custody and transfer controls await acceptance |
+| YUKI execution | Native self-custody and protocol execution proposed; simulation first, consensus and independent authorization await acceptance |
 | Model/data repository | Permissions, weights, checkpoints, evidence and versions |
 | Website and gateway | Training/capacity/issuance status; free rate-limit quotas, chat only after gates pass |
 
@@ -78,7 +78,11 @@ Table 1. Modules and Initial Responsibilities
 
 The initial VPS runs the control plane: scheduling, accounts, verification orchestration, contribution records and the website. It runs neither training models nor public inference models. Models and artifacts use separate object storage. Model-based recomputation, evaluation and parameter aggregation run on separately budgeted operator verification hardware or controlled executors. GPU work must not be hidden inside a small VPS budget.
 
-The production YUKI execution layer has not been selected. The project produces frozen settlement manifests; minting, transfer restrictions, custody or self-custody require prototypes, security review and legal confirmation. Partners are candidate dependencies, not established arrangements. The initial phase does not build a public blockchain or describe training acceptance as on-chain consensus. An on-chain record does not prove off-chain training occurred.
+The proposed direction is a native YUKI account and execution protocol with user-controlled wallets, without an EVM-wallet dependency or partner custody. Consensus, validator admission, finality and execution rules are not yet specified or implemented. The operator prepares frozen settlement manifests but must not hold user asset keys. Issuance authority and treasury permissions are distinct protocol roles requiring the reviews in Section 23. Initial research remains centralized testing; training acceptance is not chain consensus, and recording a result on-chain does not prove training occurred.
+
+### 4.1 Computation, Authorization and Settlement Boundaries
+
+Keep GPU training, aggregation, evaluation and artifact distribution off-chain. The proposed chain stores account/key state, asset transfers, authorized issuance, final settlement commitments and necessary audit digests. Wallet authorization, chain consensus, task scheduling, computation verification and data availability are separate security responsibilities. Post-quantum transaction signatures protect authorization only; they do not establish useful-work correctness, consensus safety or a fully post-quantum network.
 
 ## 5. Distributed Training
 
@@ -87,6 +91,8 @@ After capability testing, nodes claim leased work units. Each task manifest fixe
 The initial experiment uses synchronous local training on one small model with identical parameter shapes. Nodes start from the same base revision and specified optimizer state and run the same number of local steps. A round plans N independent work units and requires K=max(2, ceil(0.6N)) accepted submissions. No multi-node round starts with N<2. The selected set freezes when all results arrive or the deadline is reached. Aggregation requires at least K accepted results; otherwise abort or reassign the round. One node cannot stand in for multi-party collaboration.
 
 Aggregation is weighted by preassigned, accepted effective training tokens n_i, excluding padding: θ_new=Σ(n_i θ_i)/Σn_i. Multiple local steps make this a parameter-averaging experiment, not synchronous gradient descent or DiLoCo. Optimizer states are reset under task rules rather than blindly averaged. A candidate enters staging and is released only after frozen-set evaluation and safety checks; failure preserves the previous revision with reasons recorded. Late or stale-base updates never roll into the next round. Accepted, timely independent work may settle under Sections 14 and 16; infrastructure aggregation failure alone does not invalidate valid labor. DiLoCo remains a future experiment [1].
+
+A task result binds the work-unit ID, lease generation, model/data/code digests and artifact digest to its authenticated submission. Short-lived worker credentials may submit work but cannot transfer assets. Validated contributions enter the existing appeal and freeze workflow before any batch commitment. Timeout reassignment, checkpoint recovery and duplicate handling retain the rules above; adding signatures does not turn claimed steps into verified computation.
 
 ## 6. Verification of Useful Computation
 
@@ -101,6 +107,8 @@ Sampling provides limited confidence, not trustless proof of useful computation.
 - Acceptance limits: an individual node's loss need not decrease, and local updates need not exactly match a reference direction. Calibrate numerical tolerances against honest cross-device baselines; anomalies trigger review. Model-release quality and acceptance of labor are separate decisions. Increase task value only after attack-injection, false-rejection and missed-detection experiments pass.
 
 Before freezing, append correction events to update statistics and shares. Problems found after freezing retain the original manifest and require a discrepancy and incident report. YUKI already confirmed or transferred on-chain cannot be assumed retractable. Recovery, freezing or compensation requires legal authority and actual execution capability. Editing database balances must not conceal on-chain discrepancies.
+
+Random challenges should bind a submission to its assigned work, round and fresh challenge rather than merely request another signed loss curve. Freeze challenge timing and sampling rules before experiments, and test copying, replay, selective submission, poisoning and collusion. Gradient shape, finite-value and distribution checks are screening tools. Numerical tolerances and detection rates require honest-device baselines and adversarial experiments; general-purpose zero-knowledge training proofs and fully trustless verification remain research topics.
 
 ## 7. Bootstrapping and Fair Participation
 
@@ -174,7 +182,7 @@ There are currently no fiat charges, paid plans or public API rentals. Future fr
 | Service | Description | Opening Conditions and Boundaries |
 | --- | --- | --- |
 | Free chat | Limited current-period, non-transferable quota | L1 invitations, L2 registration; await reset when exhausted, independent of contributions |
-| YUKI redemption (planned) | Receive a finite service authorization after burn confirmation | Separate legal, contract, capacity and compensation acceptance |
+| YUKI redemption (planned) | Receive a finite service authorization after burn confirmation | Separate legal, native-protocol, capacity and compensation acceptance |
 | Open models and materials | Permitted access to weights, code and evaluations | Self-hosting does not imply project hosting |
 | Research collaboration | Approved batch training/evaluation | Data permissions, delivery criteria and verification funding first; no return promise |
 
@@ -262,6 +270,16 @@ Shares use the frozen denominator for the same day and pool. Rewards vary with t
 Contribution events are append-only; corrections reference the original events. A frozen snapshot includes evidence digests, recipients, pool, denominator, cap, fee version and rounding rules. Each work_unit_id has one final beneficiary. Each execution instruction for a (day, pool, account, manifest version) has a unique idempotency key and is reconciled with on-chain transactions.
 
 Check eligibility before task claiming. Shares for expired eligibility, restricted jurisdictions or accounts still ineligible at freeze are not redistributed. Retain the denominator and mark that account's share unissued, without indefinite token debt. Temporary execution failures retry the same frozen instruction without cross-day additional issuance. Reorganizations, uncertain minting or reconciliation discrepancies pause affected execution while historical statistics remain available.
+
+### 14.4 Off-Chain Records and Batch Commitments
+
+Proposed: retain accepted contribution events and evidence off-chain and commit only frozen settlement batches on-chain. A canonical leaf binds the domain and ChainID, assigned day, pool, account, work/evidence digest, manifest version, allocation and unique claim identifier. Specify leaf/internal-node domain separation, byte encoding, tree ordering and proof rules before implementation. Commit the root together with the gross budget, fee totals, manifest digest and authorization-policy version. Independent signatures by the required authorities must be verified individually; no ML-DSA signature aggregation is assumed.
+
+A Merkle proof establishes inclusion relative to an accepted root, not truthful training, fair allocation or available evidence. Publish authorized recipients’ records, proofs and an accessible audit manifest before final execution, with retention and replication sufficient for disputes. Root authorization cannot bypass issuance caps or Section 14’s frozen denominator. Do not publish private training data, identity documents or secrets in leaves. Privacy of public rewards and linkable account records needs separate assessment.
+
+Choose and test either protocol batch crediting or user claims before launch. Batch crediting must make each allocation idempotent and enforce the total. Claims additionally require proof validation, account authorization where required, spent-claim state and atomic duplicate prevention. Root replacement, reorganization, expiry and uncertain execution must never create a second issuance entitlement. The daily appeal/freeze period remains unchanged; transport batches do not create hourly reward caps.
+
+Illustrative upper-bound comparison only: 100 workers submitting every 10 seconds create 864,000 records/day; one signed hourly summary per worker creates 2,400. At 2,484 signature bytes each, those hypothetical on-chain signature payloads are 2.146176 GB versus 5.9616 MB/day, a 99.72% reduction (decimal units). This compares two assumed recording policies, not measured network traffic or protocol signature aggregation. Actual costs include authority signatures, proofs, claims, root transactions, availability, retries and off-chain authenticated traffic. Production issuance remains daily under Section 16.
 
 ## 15. Free Quotas and Service Budgets
 
@@ -434,7 +452,7 @@ With full issuance and no burns, the supply upper bound is genesis allocation pl
 
 Table 12. Tail-Issuance Supply Upper Bounds (365-Day Years, No Burns)
 
-Total supply change=actual minting−confirmed burns. Circulating supply also depends on locks, custody and transferability and is not synonymous with total supply. Net supply growth uses opening total supply as its denominator. Unissued allowances are not burns; locks and lost private keys do not automatically reduce total supply.
+Total supply change=actual minting−confirmed burns. Circulating supply also depends on locks and transferability and is not synonymous with total supply. Net supply growth uses opening total supply as its denominator. Unissued allowances are not burns; locks and lost private keys do not automatically reduce total supply.
 
 Tail issuance does not guarantee coverage of maintenance, node electricity or depreciation. Cash shortfalls for free inference, verification and compliance require funded resources under Section 26. A no-fee design cannot silently assume future service revenue will cover them.
 
@@ -454,11 +472,15 @@ Four treasury rules apply:
 
 At full issuance, the treasury cap is 10 YUKI/day in month one and 0.5/day in the tail. Without a price and lawful realization route, these are not certain cash income. Initially budget against funded team resources or grants without promised returns. Do not count treasury and ecosystem allocations twice as spendable funds.
 
+### 16.10 Issuance Authority Without Custody
+
+No partner is delegated minting, settlement or asset custody. The proposed protocol must check frozen-manifest authorization, original-day and pool caps, fee/rounding rules, unique execution identifiers and finality before recognizing issuance. A valid operator signature alone cannot authorize arbitrary supply. Define independent approval roles, validator enforcement and treasury spending policies before production; two algorithms controlled by one signer do not provide two-person approval. If these roles cannot be safely staffed and reviewed, remain in valueless testing. Protocol authorities must have no general ability to sign transfers from user wallets.
+
 ## 17. YUKI Uses and Transfers
 
 ### 17.1 Future Service Redemption
 
-YUKI is intended for network rewards and potentially limited services through a separately accepted module. L0 has neither chat nor redemption. Free L1–L3 access does not automatically activate redemption. Legal assessment, supported network, contract safety, metering, capacity reservations and failure compensation must first be established. No fixed price, quantity or perpetual redemption window is promised.
+YUKI is intended for network rewards and potentially limited services through a separately accepted module. L0 has neither chat nor redemption. Free L1–L3 access does not automatically activate redemption. Legal assessment, native execution, protocol-module safety, metering, capacity reservations and failure compensation must first be established. No fixed price, quantity or perpetual redemption window is promised.
 
 Publish model-specific quotes, input/output caps, quantities, validity and maximum permitted slippage. This edition does not depend on nonexistent exchange TWAPs or a two-venue median. Close new redemptions when liquidity, quoting or budgets are insufficient. A service authorization is a non-transferable fulfillment record, not a second tradable asset.
 
@@ -474,11 +496,11 @@ If a burn is confirmed but the authorization write fails, restore that same auth
 
 ### 17.4 Liquidity and Buybacks
 
-No evidence establishes trading venues, market-making or buyback partnerships. The liquidity allocation is a proposed genesis use pending review, not a promise of listing, depth or price support. No buyback is currently planned. Any future proposal requires separate legal review, funding and disclosure, without appreciation claims.
+There are no custody, issuance, settlement, market-making or buyback partners in this architecture. The liquidity allocation remains a disclosed genesis proposal pending a separate decision, not a venue commitment or price-support mechanism. No buyback is currently planned. Any future liquidity proposal requires separate legal review, funding and disclosure; it cannot silently introduce custody or an execution intermediary.
 
 ### 17.5 Transfer Restrictions
 
-If laws or issuance terms require allowlists, locks, jurisdictional or transfer restrictions, the chosen execution layer must demonstrate enforcement, including bridges and custody paths. Restricted issuance cannot launch without that capability. Proposed restrictions are not implemented restrictions.
+If laws or issuance terms require allowlists, locks, jurisdictional or transfer restrictions, the native execution protocol must demonstrate enforcement across every supported transfer path. Restricted issuance cannot launch without that capability. Proposed restrictions are not implemented restrictions. Asset self-custody does not permit bypassing applicable restrictions, and no bridge or custody integration is included in the current architecture.
 
 ### 17.6 Explicit Exclusions
 
@@ -496,7 +518,7 @@ The operating entity, actual location, participants and node locations remain un
 
 ### 18.1 Issuance and Transfers
 
-Where US or California entities or residents are involved, qualified advisers must assess securities, commodities, money transmission, custody, sanctions, DFAL and other applicable rules against actual arrangements. The SEC issued relevant interpretive guidance in 2026 [4]; California DFPI describes licensing or other statutory conditions for covered DFAL activities [6]. Neither source determines YUKI's classification. EU or other jurisdictions require separate MiCA, data-protection and local review [5]. A prospective partner's license does not automatically cover the project.
+Where US or California entities or residents are involved, qualified advisers must assess securities, commodities, money transmission, custody, sanctions, DFAL and other applicable rules against actual arrangements. The SEC issued relevant interpretive guidance in 2026 [4]; California DFPI describes licensing or other statutory conditions for covered DFAL activities [6]. Neither source determines YUKI's classification. EU or other jurisdictions require separate MiCA, data-protection and local review [5]. There is no partner license or custody arrangement on which the project relies.
 
 ### 18.2 Identity and Anti-Money Laundering
 
@@ -504,7 +526,7 @@ Entity- and activity-specific legal advice determines identity checks, sanctions
 
 ### 18.3 Disclosure
 
-Before production, disclose the entity, control, partner status, execution network, asset rights, allocations, locks, treasury and risks. Issuance and burns must be verifiable daily; funds and related-party transactions are disclosed at least quarterly. Material security, funding or legal events require timely disclosure rather than waiting for quarter-end. Every claim of completion needs evidence.
+Before production, disclose the entity, control, self-custody responsibilities, execution protocol, asset rights, allocations, locks, treasury and risks. Issuance and burns must be verifiable daily; funds and related-party transactions are disclosed at least quarterly. Material security, funding or legal events require timely disclosure rather than waiting for quarter-end. Every claim of completion needs evidence.
 
 ### 18.4 Testnet and Mainnet Separation
 
@@ -519,6 +541,8 @@ This document is not an offer, solicitation or investment advice. YUKI's price, 
 Record effective training tokens, training/inference output per unit of electricity, task success, transferred data, duplicate-verification overhead and unit service cost. Publish sample scope, power-measurement method and missing data. Use single-node controls with the same model, data and evaluation criteria to assess distributed overhead and scaling value.
 
 Costs must include wall power, research/verification/aggregation devices, storage, bandwidth, retries and labor. Cost per YUKI is an accounting allocation over actual issuance, marked not applicable when issuance is zero. It establishes neither market value nor an automatic change to the issuance schedule. Pause new tasks or services when funding is inadequate and disclose the effects.
+
+PQC benchmarks must report library/build versions, CPU model, signing and verification p50/p95/p99 latency, throughput under bounded concurrency, memory, malformed-message costs, handshake sizes and database growth. Run these alongside scheduling and recovery loads. A 2-core, 1.25 GB control-plane VPS is a test target, not a supported-capacity claim; keep GPU review and models outside it. Use bounded queues, verification workers, per-peer quotas and early size/version checks. Cache keys must bind the full signed message, key version and policy; invalid inputs cannot grow caches without limit.
 
 ## 20. Service Security and Abuse Prevention
 
@@ -548,11 +572,49 @@ YUKI creates three abuse incentives requiring explicit controls:
 
 - Front-running and insider activity: issuance and allocation changes are material information. Restrict insider actions before publication and apply a cooling-off period afterward.
 
+### 20.6 Proposed Hybrid Transaction Authorization
+
+The default proposed suite is Ed25519 + ML-DSA-44, with distinct, domain-separated algorithm keys signing the same canonical unsigned transaction envelope. Accept only Verify_Ed25519 AND Verify_ML-DSA-44, with both keys matching registered account state. Bind the network, protocol/suite and key versions, transaction type, recipient, amount, fee, nonce and expiry. Specify exact signing bytes and ML-DSA context; do not invent an unreviewed prehash variant. Reject missing signatures, noncanonical encodings, unknown versions, replays and suite downgrades. A shared seed or signer compromise can still compromise both keys.
+
+Ed25519 has a 32-byte public key and 64-byte signature [8]. ML-DSA-44 has a 1,312-byte public key, 2,420-byte signature and 2,560-byte expanded secret key; its NIST security category is 2 [7]. Thus the default combined public keys are 1,344 bytes and signatures 2,484 bytes. Optional ML-DSA-65/87 suites would total 1,984/2,624 public-key bytes and 3,373/4,691 signature bytes; they are deferred, not enabled account tiers. NIST categories must not be represented as an unconditional number of quantum security bits. Ed25519 itself is not post-quantum secure; hybrid authorization depends on sound composition, implementation and remaining secure algorithms.
+
+### 20.7 Native Wallets and Key Management
+
+Proposed wallets generate a 256-bit master seed locally using the operating system CSPRNG; no seed or asset private key is uploaded to the operator. Use a versioned HKDF-SHA-512 derivation profile [9], with separate labels for each algorithm, network, account, key version and purpose. ML-DSA seed expansion must follow the selected standard-compatible implementation and published recovery vectors. Domain-separated derived keys are not independent entropy sources: master-seed compromise defeats all descendants. Worker/validator identities, asset signing and recovery roles need separate credentials; workers receive no asset master seed.
+
+Encrypt wallet backups using Argon2id-derived keys and AES-256-GCM authenticated encryption [10][13]. An initial memory-constrained test profile is Argon2id m=65,536 KiB, t=3, p=4, a 16-byte random salt and 32-byte output [10]. Calibrate device performance, publish a minimum profile and cap untrusted parameters before allocation; a weak password remains vulnerable. Use 12-byte GCM nonces unique per encryption key, a full 16-byte tag and authenticated format/KDF metadata. Reject tampered files before releasing plaintext; define crash-safe writes, locking and memory clearing.
+
+Prioritize an offline-capable desktop/CLI prototype; Windows, Linux and later web support require separate acceptance. Define the backup/mnemonic format, derivation labels, version and account discovery before promising recovery or compatibility. Test restore with fixed vectors and interrupted backups; a backup must cover later key rotations. Web signing needs reviewed local code, isolated secrets and controlled updates; browser XSS or a malicious client can defeat cryptography. Self-custody means losing all keys and valid backups can permanently lose access. The operator cannot recover arbitrary wallets or reset asset ownership through an account-password reset.
+
+### 20.8 Public-Key Registry and Transaction Size
+
+Proposed registration stores the account identifier, both public keys, suite, KeyVersion, next transaction nonce and activation/revocation state. Bind the initial 256-bit address commitment to a domain-separated canonical encoding of network, suite and both keys, and require proof of possession of both keys. Later transactions resolve the account and key version from authenticated chain state rather than carrying the public keys repeatedly. Historical validation requires the applicable key history or verified state proofs; a mutable server lookup is insufficient. Hash-hidden addresses reduce pre-registration exposure only and are not a substitute for post-quantum signatures.
+
+For one proposed fixed-width transfer profile: ProtocolVersion 2 B, ChainID 4 B, type 1 B, sender 32 B, recipient 32 B, amount 8 B, fee 8 B, nonce 8 B, expiry height 8 B and KeyVersion 4 B total 107 unsigned bytes. The protocol version and registered account state determine SignatureSuite; no extra suite field is counted in this example. Adding both signatures gives 2,591 B; carrying both full public keys would give 3,935 B, so removing repeated keys saves approximately 34.16%. These are serialization estimates, excluding registration, framing, proofs and extensions. Adding any field changes the budget. Nonces, expiry and key versions require atomic checks against consensus state, including after reorganization.
+
+### 20.9 Node Communication and Session Authentication
+
+Evaluate TLS hybrid key establishment using X25519MLKEM768, combining X25519 with ML-KEM-768 under the published TLS profile [11][12], with an approved AEAD such as AES-256-GCM. Pin compatible library versions and test negotiation, all required validity checks, downgrade rejection and interoperability. Hybrid key exchange does not itself provide post-quantum peer authentication. Establish node identity separately through a reviewed hybrid signature profile binding both registered identity keys, a fresh challenge, peer roles, protocol versions and the TLS channel. Its composition and channel-binding implementation require review; ordinary classical certificates alone do not justify a full post-quantum authentication claim.
+
+After authenticated session establishment, use AEAD-protected records and short-lived scoped task credentials; do not attach long-term ML-DSA signatures to every packet. Transactions, identity/permission changes, critical task commitments and settlement authorizations retain durable signatures for independent verification. Session sequence/replay controls, credential revocation and bounded handshake rates remain necessary. ML-KEM is key establishment, not a signature or wallet-recovery mechanism; transport encryption does not stop a participating GPU operator reading runtime plaintext.
+
+### 20.10 Key Rotation, Migration and Emergency Response
+
+A normal rotation requires the current complete hybrid policy, proof of both new keys and a transaction binding the new suite, KeyVersion and activation height. Keep the account identifier stable through an authenticated rotation chain; the initial address commitment must not be incorrectly rechecked against replacement keys. Define revocation heights, in-flight transaction handling, replay protection and key-history retention. Persist the new backup before activation and verify recovery afterward.
+
+Algorithm upgrades require a reviewed proposal, activation height, old-suite cutoff, migration window and published compatibility tests. Recovery through pre-registered independent keys or delayed policies is a future option requiring explicit account opt-in and threat analysis. No recovery or emergency path may accept an already-broken algorithm as its sole authority, waive the active hybrid policy or give the operator a universal asset-transfer key. Where no safe recovery exists, pause affected execution and disclose the limitation rather than promise recovery. Quantum readiness does not repair past weak randomness, stolen seeds or compromised endpoints.
+
 ## 21. Model and Data Governance
 
 Register data sources, licenses, versions and permitted uses. Obtain appropriate authorization for troubleshooting, service improvement and training separately, with an independent training-consent option. Review performance, safety, privacy and permissions before release; publish model cards and limits. Preserve required third-party notices and follow derivative/distribution terms. Choose client, training-framework and weights licenses separately.
 
 Initial training uses only clearly authorized public or synthetic data; never distribute personal or confidential data to untrusted nodes. Conversation bodies are not persisted by default. Troubleshooting samples require separate consent and a maximum 30-day retention; training requires separate explicit authorization. Deletion covers caches, swap, crash dumps and backups. Retain eligibility and audit metadata only for necessary periods and legal duties. Before launch, publish retention schedules, cross-border paths and access/deletion channels. Ordinary nodes cannot technically guarantee non-retention; user consent does not eliminate leakage risk.
+
+### 21.1 Storage and Historical Verification
+
+Proposed lightweight nodes use canonical binary encoding, account/key indexes, bounded caches and verified state snapshots; archival nodes retain the history needed to audit issuance and key changes. Snapshot trust, finality, state proofs and synchronization rules depend on the still-unspecified consensus protocol. Pruning is not permission to delete key history, spent-claim state or evidence needed for live disputes. Models, checkpoints and task evidence remain in separately budgeted, content-verified storage with retention and retrieval tests.
+
+At 2,591 raw bytes per transfer, 1,000 transfers/day add approximately 2.591 MB/day or 0.945715 GB per 365 days; 100,000/day add 259.1 MB/day or 94.5715 GB/year (decimal units). These are arithmetic illustrations, excluding block headers, consensus signatures, account/key state, registration/rotation, indexes, settlement proofs, replication and backups. Cryptographic signatures are not assumed compressible; capacity acceptance must use measured total database and bandwidth growth.
 
 ## 22. Website Design
 
@@ -588,18 +650,26 @@ Future changes to issuance, pool shares and asset permissions require legal revi
 | Public testnet | Valueless test YUKI; non-sensitive public/synthetic data | Pools, 1% fee, rounding, appeal freezes, eligibility expiry, repeated execution, post-burn recovery, reorganizations/failures and resets |
 | Production issuance assessment | Entity/legal, execution layer, security and 90-day funds | Reproducible settlement, separated authority, no test migration; otherwise remain testing |
 | L1 chat | Four gates; C_d≥5,000 for 14 complete days | Evidence of load/privacy/agreements/budgets/missing-sample handling/immediate circuit breaking; redemption not automatic |
-| YUKI redemption pilot | Separate legal, contract and fulfillment budget | Reserve capacity first; authorize idempotently after finality; executable compensation, no assumed burn rollback |
+| YUKI redemption pilot | Separate legal, native-protocol and fulfillment budget | Reserve capacity first; authorize idempotently after finality; executable compensation, no assumed burn rollback |
 | External research | Authorized data, qualifying tasks and funded budget | Inspectable delivery, failures and licenses; no default commercial API |
 
 Table 14. Stages and Acceptance Criteria
 
-Candidate technologies include PyTorch/PEFT, FastAPI, SQLite for prototypes or PostgreSQL, external object storage and compatible inference engines. Freeze versions and compatibility in experiment manifests. Database migration is not promised to require only a connection-string change; retest concurrency, time handling, types, constraints and backup recovery on the target database. YUKI remains simulated testing without measured results for the chosen chain and contracts.
+Candidate technologies include PyTorch/PEFT, FastAPI, SQLite for prototypes or PostgreSQL, external object storage and compatible inference engines. Freeze versions and compatibility in experiment manifests. Database migration is not promised to require only a connection-string change; retest concurrency, time handling, types, constraints and backup recovery on the target database. YUKI remains simulated testing. The native wallet, hybrid protocol, consensus and batch settlement lack project implementation evidence and require the additional acceptance below.
+
+### 24.1 Additional Security Acceptance
+
+Require known-answer and cross-implementation Ed25519/ML-DSA tests; reject either missing/invalid signature, every signed-field mutation, cross-network replay and downgrade. Verify seed/backup recovery, wallet tamper rejection, registered-key binding, rotation cutoffs, stale-key rejection and crash recovery. Exercise duplicate claims, root replacement, unavailable evidence, delayed issuance, reorganizations and supply reconciliation. Test hybrid channel authentication, challenge replay and credential revocation. Report attack detection and honest-device errors separately. Publish workload-specific latency, memory, throughput and storage results, plus independent review before production; successful arithmetic is not implementation acceptance.
 
 ## 25. Solo Development Roadmap
 
 Use owned hardware for CPU/GPU prototypes, leases, review, aggregation and event replay; then invite at least two independent external nodes to closed testing, followed by a valueless testnet. Production issuance, chat and YUKI redemption each require separate acceptance, not calendar-triggered launches. Experiments may shrink, but one node cannot replace two independent nodes or weaken independent-collaboration criteria.
 
 Before publishing on GitHub, remove secrets, personal information and sensitive history. List reproducible results, unfinished modules and contributor tasks. Continue local research without external nodes and label the experimental status. Do not claim a completed distributed-training or public-inference network.
+
+### 25.1 Security Implementation Sequence
+
+Phase 1 — Cryptographic prototype: freeze signing/derivation formats, implement dual signing and encrypted local backups, and publish recovery and rejection tests. Phase 2 — Isolated native accounts: prototype registration, indexed keys, transfers, nonces and rotation under explicit test execution rules; do not describe this as production consensus. Phase 3 — Training integration: retain the two-independent-node gate, scoped worker identities, controlled verification and checkpoints. Phase 4 — Batch settlement: exercise frozen manifests, Merkle proofs, budgets, idempotency, availability and supply reconciliation using valueless YUKI. Phase 5 — Network hardening: review consensus and independent authority, deploy tested hybrid communication and migration, run load/failure drills and obtain external security review. Phases are proposed and may overlap experimentally; no production launch or completed milestone is asserted. Inference and redemption keep their separate gates.
 
 ## 26. Initial Budget and Funding Uses
 
@@ -630,7 +700,7 @@ Account for four spending categories and disclose them quarterly:
 
 (2) Independent-node experiments: use funded fiat grants for any subsidies; disclose budgets, recipients and affiliations in advance. Do not issue extra YUKI outside the contribution schedule or restore points through equivalent service credits.
 
-(3) Security and privacy: milestone funding for client, ledger and contract reviews, attack experiments, incident response and deletion mechanisms.
+(3) Security and privacy: milestone funding for client, ledger and native-protocol reviews, attack experiments, incident response and deletion mechanisms.
 
 (4) Legal and governance: entity formation, permissions, data rights, identity services and recurring disclosure. Actual quotations remain to be obtained.
 
@@ -645,6 +715,8 @@ Economic experiments test consistent execution of shares, fees, rounding, freeze
 A more basic question is what a network an order of magnitude slower than commercial AI could usefully do. Real-time chat may be unsuitable; batch evaluation, synthetic-data generation, dataset processing and small-model fine-tuning may be more viable. These prioritize reproducibility, auditability and contribution records over first-token latency. Work with early users and external nodes to identify useful slow-but-verifiable workloads before fixing a service catalog.
 
 The 5,000/50,000/200,000 output-token/s tiers are inherited planning thresholds, not verified service capacity. Earlier RTX 5060, 0.47B, batch-16, 2,463-token/s and 3.82-training-step/s claims lacked complete scripts, hardware/software configurations and raw logs. This edition treats them as neither verified measurements nor a basis for GPU counts. Publish end-to-end benchmarks, tail latencies and reservations before deciding whether thresholds fit.
+
+PQC research must test protocol composition, key derivation and recovery, native-consensus assumptions, hostile verification workloads, session authentication, migration and total storage. No benchmark currently establishes that the smallest VPS can run all control-plane roles. Explore higher signature suites, independent recovery policies and cryptographic training proofs only after the default profile is validated; none is an enabled production feature.
 
 ## 28. Risks and Suspension
 
@@ -662,6 +734,8 @@ The 5,000/50,000/200,000 output-token/s tiers are inherited planning thresholds,
 Table 16. Risks and Suspension Conditions
 
 After recovery, disclose impacts, corrected decisions, data handling and reconciliation. Training, inference and issuance may pause independently. Stopping new work does not erase lawful frozen execution obligations, nor justify indefinite debt for prohibited issuance. Security incidents first stop affected paths. Rule changes apply only to future periods.
+
+For suspected key or algorithm compromise, suspend the affected signing/settlement path, retain evidence and publish the applicable cutoff and recovery constraints. A valid signature cannot cure a malicious or unavailable settlement manifest. If trusted state, authority separation, evidence retrieval or duplicate prevention fails, halt affected issuance. Keep asset ownership, operator service credentials and emergency administration separate; outages cannot justify custody takeover.
 
 ## 29. Long-Term Vision
 
@@ -681,11 +755,27 @@ The community supplies verifiable computation; the network trains and shares usa
 
 [[6] California DFPI. Digital Financial Assets Law Frequently Asked Questions. Accessed December 6, 2026. Applicability reference, not proof of a project license.](https://dfpi.ca.gov/regulated-industries/digital-financial-assets/digital-financial-assets-law-frequently-asked-questions/)
 
+[7] NIST. FIPS 204, Module-Lattice-Based Digital Signature Standard, 2024, Table 2 and Sections 3–5; consult published errata before implementation. https://csrc.nist.gov/pubs/fips/204/final
+
+[8] RFC 8032. Edwards-Curve Digital Signature Algorithm (EdDSA), 2017, Section 5.1. https://www.rfc-editor.org/rfc/rfc8032
+
+[9] RFC 5869. HMAC-based Extract-and-Expand Key Derivation Function, 2010. https://www.rfc-editor.org/rfc/rfc5869
+
+[10] RFC 9106. Argon2 Memory-Hard Function, 2021, Section 4. https://www.rfc-editor.org/rfc/rfc9106
+
+[11] NIST. FIPS 203, Module-Lattice-Based Key-Encapsulation Mechanism Standard, 2024; consult published errata. https://csrc.nist.gov/pubs/fips/203/final
+
+[12] RFC 10024. Post-Quantum Traditional (PQ/T) Hybrid Key Agreement Mechanisms for TLS 1.3, Section 4. https://www.rfc-editor.org/rfc/rfc10024.html
+
+[13] NIST SP 800-38D. Galois/Counter Mode (GCM) and GMAC, 2007. https://csrc.nist.gov/pubs/sp/800/38/d/final
+
 ## Version Notes
 
 Version 0.7 retains community GPU collaboration, open self-developed models, YUKI rewards and capacity-gated chat, while removing points and dual assets. It corrects verification, settlement, aggregation, capacity, privacy, funding and compliance boundaries. Tables 17–21 replace earlier historical change tables so retired rules are not presented as current design.
 
 December 6, 2026 denomination update: costs, operating-budget examples and Table 11 price assumptions are expressed in USDT. Device-equivalent examples, YUKI issuance and reward rules are unchanged.
+
+December 6, 2026 Security Revision 1: no partner custody, issuance or settlement dependency; user-controlled native keys; Ed25519 + ML-DSA-44; indexed public keys; off-chain training and frozen batch commitments; proposed hybrid sessions, storage and migration. Sections 4–6, 14, 16–21 and 24–28 are extended, and Appendix B15–B20 records open gates. The 29-section structure, YUKI-only design, issuance arithmetic, USDT cost denomination and earlier v0.7 review history are retained. No new feature is represented as implemented.
 
 | Original Location | Finding | v0.7 Revision |
 | --- | --- | --- |
@@ -705,7 +795,7 @@ The following lists economic and operating changes against original locations. A
 | 16, Tables 6–12, Figure 1 | 30.4-day illustration mixed horizons/supply; fees omitted | 30-day protocol months; recalculate schedule, allocation, supply and net 99% rewards |
 | 17; technical-design 9.2 | Burning described as reversible | Capacity reservation, finality, idempotent recovery and separate compensation |
 | 10, 18, 21 | Screening/encryption implied runtime secrecy | State plaintext access, sensitive-data limits and separate training authorization |
-| 18 | Location, licensing partners and compliance stated as facts | Unverified status, current official sources and launch gates |
+| 18 | Location/licensing and partner architecture unresolved in earlier text | No custody/issuance/settlement partners; entity/legal gates retained; native self-custody proposed |
 | 11, 26–29 | Non-commercial scope conflicted with paid tiers and revenue | Remove paid tiers/revenue fallback; separate cash and tokens |
 | Throughout/version tables | Stale terminology, mappings, versions and tables | Retain 29 sections; update Tables 1–21, Figure 1 and version notes |
 
@@ -731,7 +821,7 @@ The original broad vision remains. Where older sections conflict, v0.7 defines t
 | Term | Current Definition |
 | --- | --- |
 | Effective-work statistics | Correctable work events/measurements, not balances or service claims |
-| Free quota | Non-transferable current-period rate-limit allowance for specified service |
+| Free quota | Non-asset service rate limit; no balance, rollover or claim on assets |
 | YUKI | Sole proposed reward asset; test identifiers confer no production rights |
 | Protocol issuance month | 30 consecutive UTC settlement days from activation |
 | Accepted / frozen / confirmed | Labor accepted / dispute-resolved manifest fixed / execution finality reached |
@@ -797,7 +887,7 @@ A17. Zero starting rewards and no operator share could imply no team preallocati
 
 A18. Screening and transport/disk encryption cannot protect runtime plaintext; hashing IPs does not establish anonymity. The revision states that operators may read inputs, outputs and caches. Content is not retained by default, sensitive data is excluded, training needs separate authorization, and deletion/incident response are required.
 
-A19. California operations, licensed partners and liquidity arrangements lacked evidence. A 2019 SEC source did not reflect the 2026 context. These claims are now unverified, with current official review sources. Utility labels, free access and burning do not establish exemptions.
+A19. Earlier California operations, licensed partners and liquidity claims lacked evidence. Current architecture expressly excludes custody, issuance and settlement partners. Operating-entity and jurisdiction checks remain unresolved. Official sources are review inputs, not proof of a license, exemption or asset classification.
 
 A20. Governance called ecosystem funds non-financial, while a solo system required two-person approval. Advisory governance and actual responsibility are now distinct. Production funds and minting require independent review; otherwise remain in test mode.
 
@@ -851,9 +941,9 @@ Their purposes differ. Real-request metering, self-traffic prevention and capaci
 
 ### B06. Issuance Execution
 
-Hypothesis: the selected network supports restricted transfers, finality, eight-decimal precision, reorganization/duplicate-execution handling and real supply reduction.
+Hypothesis: the native execution protocol can enforce authorized caps, restricted transfers where required, finality, eight-decimal precision, reorganization/duplicate-execution handling, hybrid authorization and real supply reduction.
 
-The network/contracts are not selected. Require prototypes, code review, separated permissions, transaction and supply reconciliation. Centralized acceptance is not chain consensus.
+Consensus, validators and production execution are not specified or implemented. Require prototypes, independent review, separated permissions and transaction/supply reconciliation. There is no partner execution fallback; centralized training acceptance is not chain consensus.
 
 ### B07. Settlement Delay
 
@@ -875,7 +965,7 @@ TEE, end-to-end confidentiality and prevention of runtime reading are unverified
 
 ### B10. Legal Entity and Eligibility
 
-Hypothesis: the entity, jurisdictions, partners and production YUKI arrangements can obtain appropriate legal support.
+Hypothesis: the operating entity, jurisdictions and production YUKI activities can satisfy applicable legal requirements under self-custody without partner issuance or settlement.
 
 Require registrations, contracts, license applicability, activity/participant scope, data-protection and tax advice. None was provided; default to research/testing only.
 
@@ -903,3 +993,26 @@ Hypothesis: the technical design's SQL, recovery targets, resource budgets and s
 
 No code, schema.sql or execution reports were provided. Test concurrency, migration, backup recovery and security on the target database, hardware and storage.
 
+### B15. Hybrid Authorization and Native Protocol
+
+Proposed, unimplemented: Ed25519 + ML-DSA-44 with AND verification. Freeze signing contexts, canonical encoding, registry and consensus rules; publish vectors, interoperability, downgrade/replay rejection, malformed-input costs and independent review. Optional stronger suites remain deferred.
+
+### B16. Wallet Recovery and Rotation
+
+Unverified: the native wallet, derivation/mnemonic format, encrypted backups and migration. Test platform entropy, Argon2id calibration, AEAD nonce uniqueness, cross-version recovery, crash-safe rotation and independent recovery options. No operator recovery service or custody exists.
+
+### B17. Batch Settlement and Availability
+
+Unverified: leaf encoding, authority policy, batch-credit versus claim mode, availability, proof retrieval, spent-claim state and root/reorganization handling. Demonstrate original-day caps and exactly-once economic effects. A Merkle root alone is not training verification.
+
+### B18. Hybrid Node Sessions
+
+Unverified: selected TLS library support, hybrid negotiation and post-quantum identity binding. Review the challenge/channel-binding profile, authentication composition, revocation, replay/downgrade tests and denial-of-service limits. A standardized key-exchange profile does not certify the application.
+
+### B19. Resource and Storage Envelope
+
+Unverified: latency, throughput, database growth and the 2-core/1.25 GB control-plane target. Transfer-size and signature-volume figures are arithmetic examples. Measure registration, proofs, consensus, archives, replication and fault workloads before setting support limits.
+
+### B20. Independent Authority and Migration
+
+Unresolved: validator admission/finality, issuance approvals, treasury permissions, upgrade activation/cutoffs and safe opt-in recovery. No custody or settlement partner will supply these roles. Independent review and authority separation remain production gates; a solo prototype stays in testing until they are achievable.
