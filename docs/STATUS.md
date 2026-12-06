@@ -4,7 +4,7 @@ Three categories, kept separate on purpose.  A feature that exists but has not
 been exercised end to end does not belong in the first category, and a research
 question does not belong in the second.
 
-Repository state: commit `fa0f0b7`, 227 tests passing (`pytest -q`, about 7 s),
+Repository state: commit `a66afdd`, 228 tests passing (`pytest -q`, about 7 s),
 19 test files, 31 modules under `src/yuki/`.
 
 ---
@@ -57,9 +57,15 @@ all three now have a regression test.
 | Submission held by reference | Mutating the array after a pass left it settleable | private snapshot at submit, snapshot compared at audit, both digests re-checked in `settle_eligible()` (`94f57d9`) | `test_mutating_parameters_after_audit_revokes_eligibility` |
 | HTTP flow bypassed the audit gate | `share_pool_demo.py` settled verified shares directly, then marked them confirmed by hand | `pipeline_demo.py` goes through `Auditor` and `CreditLedger` (`7eb1843`) | 60-step share passes at 0.0, 40-step fails at 3.7e-1, credit available only at block 4 |
 | One credit per block | Second `credit()` in block 0 raised "expected block 1" | `advance()` separated from `credit()`; empty blocks still confirm (`94f57d9`) | `test_several_credits_in_one_block`, `test_empty_block_still_confirms` |
+| Reorg left confirmations behind | Block-0 credit stayed available after rewinding to height 2: `revert_from()` removed the credits of deleted blocks but never re-tested the surviving ones against the four-block rule | confirmations are recomputed from the current height for every credit, so growing and shrinking the chain agree (`a66afdd`) | `test_reorg_removes_confirmation_of_surviving_credits`: available 10 → rewind → 0 (still pending) → regrow → 10 |
+| Demo credited a fixed amount | The pipeline credited `5` YUKI per audited account, so it proved ordering but not the money | events built from verified token totals, block budget from `DayBudget`, real manifest frozen, credits taken from each allocation (`a66afdd`) | block budget 10.0000, denominator 720, honest 9.90 / treasury 0.10, lazy 0.00 |
 
-Three lint warnings remain (`audit.py`, `pipeline_demo.py`); they are cosmetic
-and listed here rather than fixed silently.
+One lint warning remains (`pipeline_demo.py`, unused `Decimal` import); it is
+cosmetic and listed here rather than fixed silently.
+
+Both items above were reported after an independent run of 224 tests and the
+payout demo; the source of each report is reproduced as a regression test, not
+described.
 
 ---
 
