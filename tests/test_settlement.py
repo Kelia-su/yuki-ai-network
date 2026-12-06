@@ -1,4 +1,4 @@
-﻿"""Settlement math against whitepaper Table 9, plus freeze and idempotency rules."""
+"""Settlement math against whitepaper Table 9, plus freeze and idempotency rules."""
 
 from __future__ import annotations
 

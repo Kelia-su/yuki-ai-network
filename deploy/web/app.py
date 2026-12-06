@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Yuki AI Network — issuance and settlement dashboard.
 
 Serves the whitepaper's Section 22 "issuance dashboard" and "contribution

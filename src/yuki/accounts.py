@@ -1,4 +1,4 @@
-﻿"""Native accounts, signed transfers and key rotation (Section 20.6-20.10).
+"""Native accounts, signed transfers and key rotation (Section 20.6-20.10).
 
 This is the prototype's "isolated native accounts" phase: registration with
 proof of possession, a single nonce space, signed transfers, and rotation that

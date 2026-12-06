@@ -1,4 +1,4 @@
-# Prototype implementation notes
+﻿# Prototype implementation notes
 
 **Status: local simulation prototype (v0.1).** This is real, tested code — but it
 is not a network, not a chain, not distributed training, and not a production
@@ -32,6 +32,8 @@ open-source-licensed and must not be treated as such.
 | Idempotent execution, finality, reorg retry | §16.4(5)–(7) | `src/yuki/settlement.py`, `src/yuki/execution.py` |
 | Lease fencing, single beneficiary, replay | Roadmap stage 1 | `src/yuki/leases.py` |
 | Free-quota reservations and timeout safety | §15.3–15.4 | `src/yuki/quota.py` |
+| Measured training (numpy), FedAvg, checkpoint resume | §5, Roadmap stage 2 | `src/yuki/training.py` |
+| Training result -> verified contribution event | §6, §14.1 | `src/yuki/work.py` |
 | CLI demo and self-checks | — | `src/yuki/cli.py` |
 
 ## 2. Run it
@@ -47,7 +49,15 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-Current result: **118 tests, all passing** (about 5 seconds).
+Current result: **134 tests, all passing** (about 5 seconds).
+
+Measured training run:
+
+```powershell
+.\.venv\Scripts\python.exe -m yuki train --steps 60 --workers 2
+```
+
+It trains two workers on disjoint corpus shards, verifies each checkpoint by recomputing its validation loss, averages the parameters, then settles the measured token counts through the same settlement engine as section 3.
 
 ## 3. Reproduced whitepaper numbers
 
@@ -108,6 +118,10 @@ both behaviours.
 | Deterministic labelled key derivation | `crypto.wallet` | `test_wallet_derivation_is_deterministic_and_label_separated` |
 | Fencing tokens, expiry, deterministic replay | `leases` | `test_reassigned_unit_fences_the_old_worker`, `test_replay_reconstructs_identical_state` |
 | Atomic quota reservation, no overcommit under concurrency | `quota` | `test_concurrent_reservations_never_oversubscribe` |
+| Effective tokens are measured, not declared | `training.train_worker` | `test_token_accounting_matches_steps_times_batch` |
+| Checkpoint resume replays bit-identically | per-step RNG `(seed, worker, step)` | `test_checkpoint_resume_is_bitwise_identical` |
+| Verification recomputes validation loss | `training.verify_result` | `test_verification_rejects_tampered_weights` |
+| Token inflation and duplicate work rejected | `work.TrainingWorkLedger` | `test_work_ledger_rejects_inflated_tokens` |
 | Timeout cannot release capacity still in use | `quota.release` | `test_timeout_cannot_release_while_execution_may_still_run` |
 
 ## 5. Deliberate limitations
@@ -122,10 +136,15 @@ prototype can honestly demonstrate.
    settlement is *not* a received balance (§16.4(7)). Here the prototype mints
    first and confirms later, then reverses on reorg. That is a simulation
    shortcut and a settlement-authority risk in production.
-3. **Contribution weights are asserted, not measured.** There is no training
-   loop, no verification recomputation and no evidence retrieval. This is the
-   single largest gap between the prototype and the whitepaper: §6 and §14.1
-   describe verifying useful computation, and nothing here does that.
+3. **The training path is real but tiny.** `training.py` performs genuine
+   gradient descent on a 32-token synthetic language model and reports measured
+   tokens, so settlement no longer consumes a declared number. It is still not
+   the whitepaper's training: there is no transformer, no GPU, no real corpus,
+   no gradient compression and no cross-device communication cost. Verification
+   recomputes the validation loss from the submitted weights — it catches
+   corruption and misreporting, **not** dishonest training on the wrong data.
+   Independent verification (§6) remains research. Remote workers are also not
+   yet scoped identities: everything runs in one process under one key.
 4. **No data availability.** Manifests commit to evidence *digests*; nothing
    guarantees the evidence can be retrieved for an appeal.
 5. **ML-DSA comes from a pure-Python library** (`dilithium-py`), which is not
@@ -148,8 +167,9 @@ prototype can honestly demonstrate.
 
 ## 6. Reasonable next steps
 
-1. Replace asserted weights with a real local training step and a reproducible
-   "same base model, two nodes" experiment (Roadmap stage 2).
+1. Run the two independent external nodes from Roadmap stage 2: same base model,
+   real corpus, measured communication and recovery, with workers as separate
+   scoped identities rather than calls in one process.
 2. Add NIST/FIPS 204 known-answer vectors and cross-implementation checks for
    ML-DSA-44, including malformed-signature corpora.
 3. Write an ADR for the consensus/execution layer and for the pending-vs-

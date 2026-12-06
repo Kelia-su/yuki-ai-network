@@ -1,4 +1,4 @@
-﻿"""Command line entry point for the local prototype.
+"""Command line entry point for the local prototype.
 
 Everything here operates on an in-memory simulation with throwaway keys.  There
 is no network, no persistence and no real asset.  The ``demo`` command exists so
@@ -201,6 +201,79 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if failures == 0 else 1
 
 
+def cmd_train(args: argparse.Namespace) -> int:
+    """Run real (small) training, then settle the measured tokens."""
+    try:
+        from .training import (
+            TrainConfig,
+            average_params,
+            build_corpus,
+            evaluate,
+            train_worker,
+            verify_result,
+        )
+        from .work import TrainingWorkLedger
+    except ImportError as exc:
+        print(
+            f"training needs numpy: {exc}\ninstall it with 'pip install numpy'",
+            file=sys.stderr,
+        )
+        return 2
+
+    _rule("Local training run - weights measured, not declared")
+    cfg = TrainConfig(lr=args.lr, batch=args.batch)
+    print(f"model: vocab {cfg.vocab}, context {cfg.context}, embed {cfg.embed}, hidden {cfg.hidden}")
+    print(f"config digest: {cfg.digest().hex()[:32]}...\n")
+
+    results = []
+    for worker in range(args.workers):
+        result = train_worker(
+            cfg, run_id=args.run_id, worker=worker, shard=worker, steps=args.steps
+        )
+        results.append(result)
+        verified = verify_result(result)
+        print(
+            f"  worker {worker}: {result.steps:>3} steps | {result.tokens:>6} tokens | "
+            f"loss {result.losses[0]:.3f} -> {result.losses[-1]:.3f} | "
+            f"val {result.val_loss:.3f} | verified={verified}"
+        )
+        print(f"            weights {result.weights_digest.hex()[:24]}...")
+
+    averaged = average_params(results)
+    eval_tokens = build_corpus(cfg, seed_offset=1000, size=4096)
+    print(f"\n  federated average validation loss: {evaluate(averaged, cfg, eval_tokens):.3f}")
+
+    ledger = TrainingWorkLedger()
+    accounts = [bytes([index + 1]) * 32 for index in range(args.workers)]
+    works = [ledger.submit(result, accounts[index]) for index, result in enumerate(results)]
+    print(f"  accepted work units: {len(works)}, total tokens: {ledger.total_tokens()}")
+
+    engine = SettlementEngine()
+    for work in works:
+        engine.add_event(work.to_event(settlement_day=0, accepted_height=1))
+    engine.resolve_disputes(0)
+    manifest = engine.freeze(
+        day=0,
+        pool=POOL_TRAINING,
+        shares=PoolShares.l0(),
+        current_day=8,
+        height=100,
+        eligible=accounts,
+    )
+    print("\nSettlement day 0 (weights are measured tokens)")
+    for entry in manifest.entries:
+        print(
+            f"  {entry.account.hex()[:16]}.. weight {units.format_amount(entry.weight, places=0):>6} "
+            f"-> {units.format_amount(entry.allocation)}"
+        )
+    print(
+        f"  user total {units.format_amount(manifest.user_total)} | "
+        f"treasury {units.format_amount(manifest.treasury)} | "
+        f"unissued {units.format_amount(manifest.unissued)}"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="yuki", description="Yuki AI Network local prototype (simulation only)")
     parser.add_argument("--version", action="version", version=f"yuki-prototype {__version__}")
@@ -216,6 +289,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     verify = sub.add_parser("verify", help="run offline consistency self-checks")
     verify.set_defaults(func=cmd_verify)
+
+    train = sub.add_parser("train", help="run measured local training and settle the tokens")
+    train.add_argument("--steps", type=int, default=60, help="optimizer steps per worker")
+    train.add_argument("--workers", type=int, default=2, help="number of shards/workers")
+    train.add_argument("--batch", type=int, default=16, help="tokens per step")
+    train.add_argument("--lr", type=float, default=0.5, help="learning rate")
+    train.add_argument("--run-id", default="run-cli-1", help="run identifier used in work unit ids")
+    train.set_defaults(func=cmd_train)
     return parser
 
 

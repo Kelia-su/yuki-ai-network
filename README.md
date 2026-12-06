@@ -22,10 +22,11 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
 .\.venv\Scripts\python.exe -m yuki verify     # reproduces the published schedule numbers
 .\.venv\Scripts\python.exe -m yuki demo       # registration, signed transfer, frozen settlement, finality
-.\.venv\Scripts\python.exe -m pytest          # 118 tests
+.\.venv\Scripts\python.exe -m yuki train      # measured training -> settlement weights
+.\.venv\Scripts\python.exe -m pytest          # 134 tests
 ```
 
-It implements the issuance schedule, pool settlement arithmetic (1% fee, floor8, ineligible shares left unissued), frozen manifests with Merkle inclusion proofs, idempotent execution with reorg retry, native accounts with nonce/replay protection and hybrid key rotation, labelled wallet derivation, encrypted backups, lease fencing, event replay and quota reservations.
+It implements the issuance schedule, pool settlement arithmetic (1% fee, floor8, ineligible shares left unissued), frozen manifests with Merkle inclusion proofs, idempotent execution with reorg retry, native accounts with nonce/replay protection and hybrid key rotation, labelled wallet derivation, encrypted backups, lease fencing, event replay and quota reservations, plus a small measured training loop (numpy softmax LM, FedAvg, checkpoint resume) whose effective tokens feed settlement instead of declared numbers.
 
 It is **not** a network, a consensus client, a training system or a production implementation. There is no peer-to-peer transport, no on-chain settlement, no verified training, no inference service and no real asset. Contribution weights are asserted inputs, not measured computation. Test YUKI has no value.
 

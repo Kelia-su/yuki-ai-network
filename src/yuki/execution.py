@@ -1,4 +1,4 @@
-﻿"""Simulated execution layer: finality, delays and reorganization recovery.
+"""Simulated execution layer: finality, delays and reorganization recovery.
 
 Section 16.4(5): execute, mark pending, confirm only after preannounced
 finality, and retry idempotently on timeout.  Section 14.3: a reorganization or
