@@ -80,7 +80,7 @@ class BlockHeader:
         ).hexdigest()
 
     def to_dict(self) -> dict:
-        return {**self.payload(), "hash": self.hash}
+        return {**self.payload(), "signature": self.signature, "hash": self.hash}
 
     @classmethod
     def from_dict(cls, data: dict) -> "BlockHeader":
@@ -97,6 +97,8 @@ class BlockHeader:
             unissued=str(data["unissued"]),
             manifest_digest=str(data["manifest_digest"]),
             leaf_root=str(data["leaf_root"]),
+            producer=str(data.get("producer", "")),
+            signature=str(data.get("signature", "")),
         )
         if data.get("hash") != header.hash:
             raise ChainError(f"block {header.index} hash does not match its contents")

@@ -33,8 +33,15 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from yuki import canonical, issuance, units  # noqa: E402
 from yuki.accounts import AccountRegistry, registration_message  # noqa: E402
-from yuki.chain import BLOCKS_PER_DAY, BlockHeader, build_block, verify_chain  # noqa: E402
-from yuki.crypto import Wallet  # noqa: E402
+from yuki.chain import (
+    BLOCKS_PER_DAY,
+    BlockHeader,
+    build_block,
+    sign_block,
+    verify_block,
+    verify_chain,
+)  # noqa: E402
+from yuki.crypto import HybridKeyPair, Wallet  # noqa: E402
 from yuki.issuance import PoolShares  # noqa: E402
 from yuki.settlement import (  # noqa: E402
     ContributionEvent,
@@ -71,9 +78,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def pull(url: str, height: int) -> BlockHeader:
+def pull(url: str, height: int, producer_key) -> BlockHeader:
     with urllib.request.urlopen(f"{url}/block/{height}", timeout=10) as response:
-        return BlockHeader.from_dict(json.loads(response.read()))
+        header = BlockHeader.from_dict(json.loads(response.read()))
+    verify_block(header, producer_key)
+    return header
 
 
 def main() -> int:
@@ -112,6 +121,9 @@ def main() -> int:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = "http://127.0.0.1:8099"
 
+    producer = HybridKeyPair.generate()
+    print(f"producer {producer.public_key.fingerprint().hex()[:16]}…"
+)
     previous = None
     for block in range(blocks):
         engine = SettlementEngine()
@@ -133,16 +145,16 @@ def main() -> int:
         ledger.execute(manifest)
         for instruction in ledger.instructions():
             instruction.status = "confirmed"
-        header = build_block(previous, manifest, slot=block)
+        header = sign_block(build_block(previous, manifest, slot=block, signer=producer), producer)
         BLOCKS.append(header)
         print(f"produced block {header.index}: {header.hash[:16]}… user {header.user_total}")
         previous = header
 
     # Miner side: pull everything over HTTP and verify.
     head = json.loads(urllib.request.urlopen(f"{url}/head", timeout=10).read())["height"]
-    pulled = [pull(url, height) for height in range(head + 1)]
+    pulled = [pull(url, height, producer.public_key) for height in range(head + 1)]
     verify_chain(pulled)
-    print(f"\nminer pulled {len(pulled)} blocks over HTTP, chain verified")
+    print(f"\nminer pulled {len(pulled)} blocks over HTTP, chain + signatures verified")
     total_user = sum(Decimal(block.user_total) for block in pulled)
     total_treasury = sum(Decimal(block.treasury) for block in pulled)
     print(f"pulled totals: user {units.format_amount(total_user)} | "
