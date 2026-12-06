@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from argon2.low_level import Type, hash_secret_raw
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -117,6 +116,17 @@ def derive_key(password: str | bytes, salt: bytes, params: Argon2Params) -> byte
     if not isinstance(params, Argon2Params):
         raise BackupError("params must be Argon2Params")
     canonical.fixed(salt, SALT_BYTES, field="salt")
+    # Imported lazily: argon2-cffi is a compiled dependency that only backup
+    # operations need.  Keeping it out of module import means wallets, accounts
+    # and the dashboard work on hosts where argon2 cannot be installed, and the
+    # error appears exactly where the missing capability is used.
+    try:
+        from argon2.low_level import Type, hash_secret_raw
+    except ImportError as exc:  # pragma: no cover - depends on host packages
+        raise BackupError(
+            "argon2-cffi is required for encrypted wallet backups; "
+            "install it with 'pip install argon2-cffi'"
+        ) from exc
     return hash_secret_raw(
         secret=_password_bytes(password),
         salt=salt,
