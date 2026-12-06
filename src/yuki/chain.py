@@ -19,7 +19,7 @@ import dataclasses
 import hashlib
 from dataclasses import dataclass
 
-from . import canonical
+from . import canonical, units
 
 GENESIS_PREVIOUS = "0" * 64
 BLOCKS_PER_DAY = 100
@@ -119,11 +119,11 @@ def build_block(previous: BlockHeader | None, manifest, *, slot: int, signer=Non
         slot=slot,
         day=manifest.day,
         block=manifest.day,
-        cap=f"{manifest.cap:.8f}",
-        denominator=f"{manifest.denominator:.8f}",
-        user_total=f"{manifest.user_total:.8f}",
-        treasury=f"{manifest.treasury:.8f}",
-        unissued=f"{manifest.unissued:.8f}",
+        cap=units.format_amount(manifest.cap),
+        denominator=units.format_amount(manifest.denominator),
+        user_total=units.format_amount(manifest.user_total),
+        treasury=units.format_amount(manifest.treasury),
+        unissued=units.format_amount(manifest.unissued),
         manifest_digest=manifest.digest.hex(),
         leaf_root=manifest.leaf_root.hex(),
         producer=(signer.public_key.to_bytes().hex() if signer is not None else ""),
@@ -144,7 +144,7 @@ def sign_block(header: BlockHeader, signer) -> BlockHeader:
 
 def verify_block(header: BlockHeader, public_key) -> None:
     """Check the producer's signature over the header hash."""
-    from .crypto.hybrid import HybridPublicKey, HybridSignature
+    from .crypto.hybrid import HybridSignature
 
     if not header.signature:
         raise ChainError(f"block {header.index} is unsigned")

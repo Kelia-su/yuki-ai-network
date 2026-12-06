@@ -411,9 +411,20 @@ class SettlementEngine:
         if not self.disputes_resolved(day):
             raise FreezeNotAllowed(f"day {day} still has unresolved disputes")
 
-        # A settlement window may be a day or a smaller block; the caller decides
-        # the gross budget, and it must never exceed the day cap.
-        cap = units.floor8(cap_override) if cap_override is not None else issuance.cap_for_day(day)
+        # A settlement window may be a day or a smaller block.  The window cap
+        # may never exceed the day cap, and several windows of the same day must
+        # not add up to more than it either: the caller passes a DayBudget, which
+        # refuses the allocation when the remaining allowance is exhausted.
+        day_cap = issuance.cap_for_day(day)
+        if cap_override is None:
+            cap = day_cap
+        else:
+            cap = units.floor8(cap_override)
+            if cap > day_cap:
+                raise SettlementError(
+                    f"window cap {units.format_amount(cap)} exceeds the day cap "
+                    f"{units.format_amount(day_cap)}"
+                )
         gross = shares.gross_budget(cap, pool)
         events = self.events_for(day, pool)
         eligible_set = {bytes(address) for address in eligible}
@@ -785,3 +796,30 @@ class ExecutionLedger:
             "total_supply": units.format_amount(self.supply.total_supply),
             "registry_minted": units.format_amount(self.registry.minted),
         }
+
+
+class DayBudget:
+    """Tracks how much of one settlement day's cap has been spent by windows."""
+
+    def __init__(self, day: int, cap: Decimal | None = None) -> None:
+        self.day = day
+        self.cap = units.floor8(issuance.cap_for_day(day)) if cap is None else units.floor8(cap)
+        self.spent = units.ZERO
+        self.windows: list[Decimal] = []
+
+    @property
+    def remaining(self) -> Decimal:
+        return self.cap - self.spent
+
+    def take(self, requested: Decimal) -> Decimal:
+        amount = units.floor8(requested)
+        if amount <= units.ZERO:
+            raise SettlementError("window budget must be positive")
+        if amount > self.remaining:
+            raise SettlementError(
+                f"day {self.day} has {units.format_amount(self.remaining)} left, "
+                f"window asked for {units.format_amount(amount)}"
+            )
+        self.spent += amount
+        self.windows.append(amount)
+        return amount

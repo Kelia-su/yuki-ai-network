@@ -1,4 +1,4 @@
-"""Reward fairness: class quotas, concave shares and entity caps.
+﻿"""Reward fairness: class quotas, concave shares and entity caps.
 
 The whitepaper fixes the daily emission and splits it by contribution share.
 That alone is linear in hashrate: a card 7.5x faster earns 7.5x more.  This
@@ -130,7 +130,6 @@ def allocate(day_cap: Decimal, contributions: Iterable[Contribution], policy: Fa
     values = sorted(payouts.values())
     count = len(values)
     if count and sum(values) > 0:
-        cumulative = units.ZERO
         acc = units.ZERO
         for index, value in enumerate(values, start=1):
             acc += value * index
