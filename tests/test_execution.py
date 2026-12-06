@@ -91,10 +91,10 @@ def test_submit_mine_and_confirm(stack):
     assert registry.account(treasury).balance == GENESIS + Decimal("10")
 
     report = ledger.reconcile()
-    assert report["confirmed_user"] == "990.00000000"
-    assert report["confirmed_treasury"] == "10.00000000"
-    assert report["confirmed_issuance"] == "1000.00000000"
-    assert report["pending"] == "0.00000000"
+    assert report["confirmed_user"] == "990.000000000000"
+    assert report["confirmed_treasury"] == "10.000000000000"
+    assert report["confirmed_issuance"] == "1000.000000000000"
+    assert report["pending"] == "0.000000000000"
     assert registry.minted == GENESIS + Decimal("1000")
     registry.check_supply()
 
@@ -123,7 +123,7 @@ def test_reorg_before_finality_reverts_and_retries_once(stack):
     assert registry.account(addresses[1]).balance == Decimal("495")
     assert registry.account(treasury).balance == GENESIS + Decimal("10")
     registry.check_supply()
-    assert ledger.reconcile()["confirmed_issuance"] == "1000.00000000"
+    assert ledger.reconcile()["confirmed_issuance"] == "1000.000000000000"
 
 
 def test_confirm_is_idempotent(stack):

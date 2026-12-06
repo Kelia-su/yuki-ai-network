@@ -1,4 +1,4 @@
-"""Contribution statistics, freezing, settlement and idempotent execution.
+﻿"""Contribution statistics, freezing, settlement and idempotent execution.
 
 Implements Section 14 and Section 16.4-16.5 of the whitepaper as an in-process
 simulation:
@@ -391,6 +391,7 @@ class SettlementEngine:
         height: int,
         eligible: Iterable[bytes],
         manifest_version: int = 1,
+        cap_override: Decimal | None = None,
     ) -> SettlementManifest:
         """Freeze one (day, pool) batch.  Raises rather than silently adjusting."""
         if pool not in VALID_POOLS:
@@ -410,7 +411,9 @@ class SettlementEngine:
         if not self.disputes_resolved(day):
             raise FreezeNotAllowed(f"day {day} still has unresolved disputes")
 
-        cap = issuance.cap_for_day(day)
+        # A settlement window may be a day or a smaller block; the caller decides
+        # the gross budget, and it must never exceed the day cap.
+        cap = units.floor8(cap_override) if cap_override is not None else issuance.cap_for_day(day)
         gross = shares.gross_budget(cap, pool)
         events = self.events_for(day, pool)
         eligible_set = {bytes(address) for address in eligible}
@@ -611,12 +614,20 @@ class ExecutionLedger:
         if manifest.chain_id != self.chain_id:
             raise ExecutionError("manifest chain id mismatch")
         produced: list[ExecutionInstruction] = []
+        # One instruction per (day, pool, account, version): several work units of the
+        # same account must be paid together, otherwise the idempotency key
+        # silently collapses them and the account is underpaid.
+        totals: dict[str, Decimal] = {}
         for entry in manifest.entries:
             if entry.allocation == units.ZERO:
                 continue
-            key = self.instruction_key(
+            entry_key = self.instruction_key(
                 manifest.day, manifest.pool, entry.account, manifest.manifest_version
             )
+            totals[entry_key] = totals.get(entry_key, units.ZERO) + entry.allocation
+        for key, total in totals.items():
+            account = bytes.fromhex(key.split(":")[2])
+            entry = type("Entry", (), {"account": account, "allocation": total})()
             existing = self._instructions.get(key)
             if existing is not None:
                 if existing.amount != entry.allocation:

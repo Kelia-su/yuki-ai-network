@@ -307,3 +307,33 @@ Three findings:
 3. **Throughput rose 13x** (6.6k to 87.4k tokens/s) purely from removing start-up
    overhead and enlarging each unit. That is why per-unit timing, not wall clock
    per round, is the metric to track.
+
+## 11. Twelve-decimal amounts, blocks and pool mode
+
+**Precision.** The whitepaper fixes eight decimals (Section 16.4(4)). The
+prototype now uses **twelve** (`units.DECIMALS = 12`), because tail issuance is
+50 YUKI/day shared by 100 blocks and then by every miner in a block: at eight
+decimals a share of 1e-9 floors to zero and the miner is paid nothing for real
+work. Twelve decimals moves that cliff 10,000x further out (1e-12 resolution).
+This is a deliberate deviation from the publication and must be restated in the
+whitepaper before any issuance claim; the operator is not silently rewriting
+Section 16.4.
+
+**Blocks.** A day is cut into `BLOCKS_PER_DAY = 100` settlement windows of 864
+seconds. Each block has its own gross budget (`daily_cap / 100`), its own frozen
+manifest and its own rounding; an empty block issues nothing and does not carry
+forward. `src/yuki/chain.py` links the headers: each binds the previous hash,
+the slot, the cap, the denominator, the manifest digest and the Merkle root of
+the allocations, so editing any field breaks every later link.
+
+**Pool mode.** `scripts/pool_http.py` runs the operator side: settle the window,
+produce a signed-by-hash header, serve `/head` and `/block/<height>`. The miner
+side pulls the headers over HTTP and re-verifies the chain locally. Miners are
+not required to trust the operator's balance endpoint - that verification is the
+only check on a centralised pool.
+
+**Not implemented, deliberately:** block producer election beyond the single
+authorised operator, fork choice, absolute finality and P2P gossip. With one
+producer there is no fork to choose; finality is defined as "the block's
+manifest is frozen and its seven-day appeal window has closed"; propagation is
+HTTP polling, which costs a few kilobytes per block.

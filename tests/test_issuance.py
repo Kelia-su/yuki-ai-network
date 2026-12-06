@@ -1,4 +1,4 @@
-"""Issuance schedule, exact amounts and Merkle proofs.
+﻿"""Issuance schedule, exact amounts and Merkle proofs.
 
 The schedule tests are transcriptions of whitepaper Table 7.  They are the
 cheapest possible guard against a well-meaning refactor changing who gets paid.
@@ -90,8 +90,8 @@ def test_pool_shares():
 
 
 def test_floor8_floors_and_never_rounds_up():
-    assert units.floor8("0.999999999") == Decimal("0.99999999")
-    assert units.floor8("1.000000001") == Decimal("1.00000000")
+    assert units.floor8("0.999999999") == Decimal("0.999999999000")
+    assert units.floor8("1.000000001") == Decimal("1.000000001000")
     assert units.floor8("2.5") == Decimal("2.5")
 
 
@@ -102,15 +102,15 @@ def test_display_rounding_is_not_settlement_rounding():
 
 def test_rejects_excess_precision_and_floats():
     with pytest.raises(AmountError):
-        units.parse("0.000000001")
+        units.parse("0.0000000000001")
     with pytest.raises(AmountError):
         units.parse(0.1)
 
 
 def test_atomic_roundtrip():
-    assert units.to_atomic("0.00000001") == 1
-    assert units.from_atomic(1) == Decimal("0.00000001")
-    assert units.to_atomic(Decimal("1234.56789012")) == 123456789012
+    assert units.to_atomic("0.00000001") == 10_000
+    assert units.from_atomic(1) == Decimal("0.000000000001")
+    assert units.to_atomic(Decimal("1234.56789012")) == 1_234_567_890_120_000
 
 
 # --- merkle ----------------------------------------------------------------

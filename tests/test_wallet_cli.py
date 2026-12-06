@@ -42,8 +42,8 @@ def test_wallet_offline_signing_flow(tmp_path):
     assert main(["wallet", "submit", "--state", str(state), "--tx", str(tx)]) == 0
     data = json.loads(state.read_text(encoding="utf-8"))
     balances = {item["address"]: item["balance"] for item in data["accounts"]}
-    assert balances[alice] == "94.90000000"
-    assert balances[bob] == "5.00000000"
+    assert balances[alice] == "94.900000000000"
+    assert balances[bob] == "5.000000000000"
 
     # Replaying the same signed file must be rejected by the nonce check.
     assert main(["wallet", "submit", "--state", str(state), "--tx", str(tx)]) == 1
@@ -55,7 +55,7 @@ def test_wallet_offline_signing_flow(tmp_path):
     assert records[0]["nonce"] == 0
     assert records[0]["txid"] == payload["txid"]
     assert main(["wallet", "history", "--state", str(state), "--verify"]) == 0
-    tampered = history.read_text(encoding="utf-8").replace("\"5.00000000\"", "\"9.00000000\"")
+    tampered = history.read_text(encoding="utf-8").replace("\"5.000000000000\"", "\"9.000000000000\"")
     history.write_text(tampered, encoding="utf-8")
     assert main(["wallet", "history", "--state", str(state), "--verify"]) == 1
 

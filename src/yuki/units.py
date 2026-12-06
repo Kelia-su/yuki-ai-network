@@ -16,9 +16,9 @@ from typing import Union
 
 Number = Union[int, str, Decimal]
 
-DECIMALS = 8
-QUANTUM = Decimal("1e-8")
-ATOMIC_PER_YUKI = 10**8
+DECIMALS = 12
+QUANTUM = Decimal(1).scaleb(-DECIMALS)  # 10^-DECIMALS
+ATOMIC_PER_YUKI = 10 ** DECIMALS
 ZERO = Decimal("0")
 
 #: Working precision for intermediate products and the 0.98**n decay.  Far
@@ -51,11 +51,12 @@ def as_decimal(value: Number) -> Decimal:
     return _to_decimal(value)
 
 
-def floor8(value: Number) -> Decimal:
-    """Round ``value`` down to eight decimal places.
+def floor_amount(value: Number) -> Decimal:
+    """Round ``value`` down to ``DECIMALS`` decimal places.
 
-    This is the whitepaper's ``floor8`` (Section 16.5): reward amounts and the
-    treasury issuance are floored, and the remainder is *unissued*.
+    The whitepaper specifies eight places (Section 16.5); the prototype raises
+    this to twelve because tail issuance is small enough that eight places
+    would round most per-block rewards to zero.
     """
     with localcontext() as ctx:
         ctx.prec = PRECISION
@@ -111,3 +112,7 @@ def format_amount(value: Number, *, places: int = DECIMALS, rounding=ROUND_HALF_
 def format_yuki(value: Number, *, places: int = 2) -> str:
     """Render an amount for humans (2 decimals by default, as in the tables)."""
     return format_amount(value, places=places)
+
+
+#: Backwards-compatible alias: the whitepaper calls this operation ``floor8``.
+floor8 = floor_amount

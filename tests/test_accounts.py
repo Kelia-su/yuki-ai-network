@@ -267,4 +267,4 @@ def test_supply_reconciliation(chain):
     registry.transfer(envelope, signature)
     registry.check_supply()
     assert registry.supply() + registry.fees_collected == registry.minted - registry.burned
-    assert units.format_amount(registry.minted) == "100.00000000"
+    assert units.format_amount(registry.minted) == "100.000000000000"
