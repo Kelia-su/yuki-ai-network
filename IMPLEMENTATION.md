@@ -211,3 +211,37 @@ python scripts/epsilon_probe.py run --out local.json
 python scripts/epsilon_probe.py run --out remote.json   # on the second machine
 python scripts/epsilon_probe.py compare local.json remote.json
 ```
+
+## 8. Large-shape divergence (same day, follow-up)
+
+`scripts/epsilon_large.py` repeats the experiment at 4096-wide matmuls
+(18.9M parameters, 10 steps, float32, TF32 off), where cuBLAS is more likely to
+choose different reduction strategies.
+
+| tensor | elements | max rel | mean rel | max abs |
+| --- | --- | --- | --- | --- |
+| fc1.weight | 16,777,216 | 6.319e-04 | 2.681e-09 | 1.863e-09 |
+| fc2.weight | 2,097,152 | 1.965e-03 | 1.054e-08 | 1.863e-09 |
+| fc1.bias | 4,096 | 1.024e-05 | 4.176e-09 | 9.313e-10 |
+| fc2.bias | 512 | 1.131e-06 | 8.259e-09 | 4.657e-10 |
+
+Final loss is identical to ten decimals (1.0826735497); strict bitwise
+comparison fails on every tensor.
+
+**Interpretation.** The maximum *relative* error looks alarming (2e-3) but the
+maximum *absolute* difference is pinned at 1.9e-09, which is the float32
+machine epsilon near 1.0. Parameters close to zero divide a one-bit difference
+into a large relative error. Average relative error, 3.6e-09, is the honest
+scale.
+
+**Consequence for verification.** A "mismatch means fraud" rule is safe for
+small models (section 7) and wrong for large ones. The workable rule is:
+
+* absolute tolerance around 1e-8, plus
+* mean relative error below 1e-6,
+* never maximum relative error as the criterion.
+
+**Caveat.** A 1.9e-09 floor suggests both GPUs used the *same* reduction order
+and only rounded differently; a genuine split-K effect would produce a larger
+absolute gap. Confirming split-K needs extreme aspect ratios (e.g.
+512 x 16384 x 512), which is not yet tested.
