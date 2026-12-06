@@ -142,6 +142,59 @@ def cmd_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rotate(args: argparse.Namespace) -> int:
+    """Rotate to the next key version; the account identifier stays stable."""
+    from .accounts import RotationEnvelope, rotation_possession_message
+
+    wallet = open_keystore(Path(args.keystore), _password(args))
+    registry = _load_state(Path(args.state))
+    address = wallet.address(1)
+    if not registry.exists(address):
+        print(f"address {format_address(address)} is not registered", file=sys.stderr)
+        return 1
+    account = registry.account(address)
+    old_version = account.key_version
+    new_version = old_version + 1
+    activation_height = registry.height + args.activation_delay
+
+    new_public_key = wallet.public_key(new_version)
+    envelope = RotationEnvelope(
+        sender=address,
+        new_public_key=new_public_key,
+        old_key_version=old_version,
+        new_key_version=new_version,
+        activation_height=activation_height,
+        nonce=account.next_nonce,
+        expiry_height=registry.height + args.ttl_blocks,
+        chain_id=registry.chain_id,
+    )
+    authorization = wallet.key_pair(old_version).sign(
+        envelope.signing_message(), ctx=envelope.signing_ctx()
+    )
+    possession = wallet.key_pair(new_version).sign(
+        rotation_possession_message(
+            address,
+            new_public_key,
+            network=registry.network,
+            new_key_version=new_version,
+            activation_height=activation_height,
+        ),
+        ctx=canonical.MLDSA_CTX_ROTATION,
+    )
+    registry.rotate(envelope, authorization, possession)
+    if registry.account(address).key_version == new_version:
+        registry.advance_to(activation_height)
+    _save_state(registry, Path(args.state))
+
+    updated = registry.account(address)
+    print(f"rotated      key v{old_version} -> v{new_version}")
+    print(f"address      {updated.formatted}   (unchanged)")
+    print(f"activation   block {activation_height} (height {registry.height})")
+    print(f"active now   {'yes' if updated.key_version == new_version else 'no (pending)'}")
+    print(f"history      {[record.key_version for record in updated.key_history]}")
+    return 0
+
+
 def cmd_fund(args: argparse.Namespace) -> int:
     """Test-only faucet: the local state file has no chain to earn YUKI from."""
     registry = _load_state(Path(args.state))
@@ -185,6 +238,12 @@ def register(subparsers) -> None:
     restore.add_argument("--code", required=True)
     restore.add_argument("--name", default="default")
     restore.set_defaults(func=cmd_restore)
+
+    rotate = wallet_sub.add_parser("rotate", help="rotate to the next key version, address unchanged")
+    common(rotate)
+    rotate.add_argument("--activation-delay", type=int, default=0, help="blocks until the new key activates")
+    rotate.add_argument("--ttl-blocks", type=int, default=100000)
+    rotate.set_defaults(func=cmd_rotate)
 
     fund = wallet_sub.add_parser("fund", help="test faucet for the local state file")
     fund.add_argument("--state", default="wallet-state.json")

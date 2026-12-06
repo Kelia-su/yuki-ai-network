@@ -763,6 +763,15 @@ class AccountRegistry:
                     "balance": units.format_amount(account.balance),
                     "revoked": account.revoked,
                     "created_at": account.created_at,
+                    "history": [
+                        {
+                            "key_version": record.key_version,
+                            "public_key": record.public_key.to_bytes().hex(),
+                            "activated_at": record.activated_at,
+                            "retired_at": record.retired_at,
+                        }
+                        for record in account.key_history
+                    ],
                 }
                 for account in self._accounts.values()
             ],
@@ -782,6 +791,24 @@ class AccountRegistry:
         for item in data.get("accounts", []):
             public_key = HybridPublicKey.from_bytes(bytes.fromhex(item["public_key"]))
             address = bytes.fromhex(item["address"])
+            history_items = item.get("history") or [
+                {
+                    "key_version": item["key_version"],
+                    "public_key": item["public_key"],
+                    "activated_at": item.get("created_at", 0),
+                    "retired_at": None,
+                }
+            ]
+            history = [
+                KeyRecord(
+                    key_version=int(record["key_version"]),
+                    public_key=HybridPublicKey.from_bytes(bytes.fromhex(record["public_key"])),
+                    suite=registry.suite,
+                    activated_at=int(record.get("activated_at", 0)),
+                    retired_at=record.get("retired_at"),
+                )
+                for record in history_items
+            ]
             registry._accounts[address] = _Account(
                 address=address,
                 network=registry.network,
@@ -792,14 +819,7 @@ class AccountRegistry:
                 balance=Decimal(item["balance"]),
                 created_at=int(item.get("created_at", 0)),
                 revoked=bool(item.get("revoked", False)),
-                key_history=[
-                    KeyRecord(
-                        key_version=int(item["key_version"]),
-                        public_key=public_key,
-                        suite=registry.suite,
-                        activated_at=int(item.get("created_at", 0)),
-                    )
-                ],
+                key_history=history,
             )
         return registry
 
