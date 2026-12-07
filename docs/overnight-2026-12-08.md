@@ -201,3 +201,15 @@ Two gaps had to be closed on the way, both real:
 
 The driver that produced this is test infrastructure outside the repository; it
 takes `YUKI_DUAL_TLS=1` and a certificate at `dual-2026-12-07/tls-cert.pem`.
+
+## Schema 4 and bonds on the real link
+
+A six-minute dual-machine run over TLS after the bond work: 11 rounds accepted in
+6.52 minutes, no failure, and the coordinator's database migrated to schema 4 with
+the bonds table present and empty (44 blocks, 0 bonds). The transfer path now loads
+the lock map on every transfer, so this run also exercised that code with an empty
+lock set - the common case - without changing block production.
+
+The remaining gap is the challenge route itself. Bonds can be locked, released,
+slashed and inspected, but nothing creates one from an HTTP request yet, which is why
+`YUKI_AUDIT_RATE` must stay at 1.
