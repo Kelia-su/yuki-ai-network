@@ -369,12 +369,14 @@ class NodeStore:
             for table in ("sealed_windows", "treasury_payouts"):
                 if table not in tables:
                     continue
+                # Take the oldest version any table requires: a mixed shape (one
+                # table already keyed by pool, the other not) must start from 1,
+                # otherwise migrating from 2 would rebuild a table that has no
+                # pool column yet.
                 if "pool" not in self._column_names(conn, table):
                     legacy_from = 1
-                    break
-                if not self._unique_mentions_pool(conn, table):
+                elif not self._unique_mentions_pool(conn, table) and legacy_from < 2:
                     legacy_from = 2
-                    break
             if legacy_from:
                 version = self.migrate(conn, legacy_from)
                 conn.execute(
