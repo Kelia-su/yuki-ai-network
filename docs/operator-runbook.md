@@ -145,6 +145,7 @@ The database carries `schema_version` in `meta` and migrates forward on open:
 | 2 | `pool` column on `sealed_windows` and `treasury_payouts` |
 | 3 | `pool` joins the primary and unique keys |
 | 4 | `bonds` table for challenge bonds |
+| 5 | `work_shares` table: which signed share settled each work |
 
 A database newer than the build is refused rather than downgraded. A file whose
 shape is older than its version row claims is migrated from the shape, not the
