@@ -48,8 +48,12 @@ not have.
 
 Concretely, in order:
 
-1. Add `audit_rate` to the coordinator, default 1.0, and record in each work row
-   whether it was replayed or deferred. No behaviour change at rate 1.0.
+1. **Done, recording only.** `audit_rate` exists (`YUKI_AUDIT_RATE`, default 1.0,
+   validated to `(0, 1]`) and `would_sample()` is a pure function of the assignment
+   digest, so two coordinators would agree without coordinating. Each audit record
+   now carries the decision. **It is not enforced**: every submission is still
+   replayed in full, because sampling without a challenge path would silently move
+   the network from "only audited work settles" to "some work settles unverified".
 2. Add a challenge route: bond, replay, verdict, slash. This is the part that
    makes a rate below 1 defensible.
 3. Only then lower the default rate, and only with a measured cost per replay on

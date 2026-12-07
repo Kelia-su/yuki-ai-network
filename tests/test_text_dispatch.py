@@ -26,6 +26,7 @@ from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode
 from yuki.text_dispatch import TextCoordinator, make_server, DispatchConflict, read_message, READ_CONTEXT
 from yuki.text_dispatch import validate_endpoint, mining_message, MINING_CONTEXT
+from yuki.text_dispatch import _log_audit_stats
 
 
 @pytest.fixture(scope="module")
@@ -913,5 +914,41 @@ def test_result_slots_follow_the_environment(tmp_path, fixture, monkeypatch):
     try:
         assert context.coordinator.result_slot_count == 5
         assert context.coordinator.result_slots._value == 5
+    finally:
+        stop(context)
+
+
+def test_sampling_decision_is_deterministic_and_rate_respecting():
+    from yuki.text_dispatch import would_sample
+
+    digest = "ab" * 32
+    assert would_sample(digest, 1.0) is True
+    # The same digest always gives the same answer, and the observed fraction over
+    # many digests approaches the rate.
+    decisions = [would_sample(f"{i:064x}", 0.25) for i in range(400)]
+    assert decisions == [would_sample(f"{i:064x}", 0.25) for i in range(400)]
+    fraction = sum(decisions) / len(decisions)
+    assert 0.15 < fraction < 0.35, fraction
+
+
+def test_sampling_rate_is_validated():
+    from yuki.text_dispatch import would_sample
+
+    for bad in (0.0, -0.1, 1.5):
+        with pytest.raises(Exception):
+            would_sample("ab" * 32, bad)
+
+
+def test_audit_rate_is_recorded_with_every_audit(tmp_path, fixture, monkeypatch):
+    """Recording only: the coordinator still audits everything at a lower rate."""
+    monkeypatch.setenv("YUKI_AUDIT_RATE", "0.5")
+    context = setup(tmp_path, fixture)
+    try:
+        assert context.coordinator.audit_rate == 0.5
+        _log_audit_stats(tmp_path, {"work": {"work_id": "wu-x"},
+                                    "audit": {"passed": True, "stats": {}}, "sampled": False})
+        import json as _json
+        line = _json.loads((tmp_path / "audit-stats.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+        assert line["sampled"] is False
     finally:
         stop(context)

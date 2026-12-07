@@ -296,6 +296,22 @@ def atomic_blob(path, data):
 
 
 
+def would_sample(assignment_digest: str, rate: float) -> bool:
+    """Deterministic sampling decision, stable for a given assignment.
+
+    Nothing depends on this yet: the coordinator still replays every submission and
+    only records what it would have done.  Making it a pure function of the digest
+    means two coordinators agree without coordinating, which is what a real
+    sampling rule needs.
+    """
+    if not 0.0 < rate <= 1.0:
+        raise DispatchError("audit rate must be in (0, 1]")
+    if rate >= 1.0:
+        return True
+    bucket = int(hashlib.sha256(bytes.fromhex(assignment_digest)).hexdigest()[:8], 16)
+    return bucket / 0xFFFFFFFF < rate
+
+
 def _log_audit_stats(runtime: Path, result: dict) -> None:
     """Append the audit's measured error to a sidecar, so the live path can be read.
 
@@ -310,6 +326,7 @@ def _log_audit_stats(runtime: Path, result: dict) -> None:
         return
     line = {
         "work_id": (result.get("work") or {}).get("work_id"),
+        "sampled": result.get("sampled"),
         "passed": bool(audit.get("passed")),
         "reason": audit.get("reason"),
         "stats": audit.get("stats"),
@@ -335,6 +352,12 @@ class TextCoordinator:
         # default 1 keeps the old behaviour for existing callers.
         default_parallel = int(os.environ.get("YUKI_AUDIT_PARALLEL", "1") or 1)
         self.audit_parallel = max(1, min(32, default_parallel))
+        # Recorded, not enforced: the replay still runs for every submission.
+        # Lowering this only becomes meaningful once a challenge path exists, so the
+        # value is validated and reported rather than acted on.
+        self.audit_rate = float(os.environ.get("YUKI_AUDIT_RATE", "1.0") or 1.0)
+        if not 0.0 < self.audit_rate <= 1.0:
+            raise DispatchError("YUKI_AUDIT_RATE must be in (0, 1]")
         self._audit_gate = threading.BoundedSemaphore(self.audit_parallel)
         # Result uploads serialise the expensive replay, so the slot count and the
         # audit gate should be raised together; a hard-coded two kept concurrency
@@ -603,6 +626,8 @@ class TextCoordinator:
                     evidence_bytes=evidence, signed_share=signed, public_key=public,
                     auditor_dir=run / "auditor", settlement_day=row["settlement_day"], window_id=row["window_id"],
                     result_checkpoint_path=checkpoint_path)
+                result = dict(result)
+                result["sampled"] = would_sample(assignment.digest, self.audit_rate)
                 _log_audit_stats(self.runtime, result)
                 archive = self.runtime / "accepted"
                 self._put_object(archive, checkpoint_sha, checkpoint)
