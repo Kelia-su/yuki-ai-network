@@ -731,6 +731,10 @@ def cmd_serve(args) -> int:
         lan_token = _load_lan_token(args.lan_token_file)
     elif args.lan_token_file is not None:
         raise NodeCliError("--lan-token-file is only valid with --allow-lan")
+    if (args.tls_cert is None) != (args.tls_key is None):
+        raise NodeCliError("--tls-cert and --tls-key must be given together")
+    if args.tls_cert is not None and not args.text_dispatch:
+        raise NodeCliError("TLS applies to the dispatch server; add --text-dispatch")
     password = _read_password(args.password_env, confirm=False)
     with _process_lock(cfg.data_dir / LOCK_NAME):
         _verify_backup_metadata(cfg)
@@ -751,6 +755,7 @@ def cmd_serve(args) -> int:
                 server = text_dispatch_module.make_server(
                     coordinator, host=host, port=port, allow_lan=args.allow_lan,
                     lan_token=lan_token,
+                    tls_cert=args.tls_cert, tls_key=args.tls_key,
                 )
             else:
                 server = make_server(node, host=host, port=port)
@@ -1013,6 +1018,10 @@ def build_parser() -> argparse.ArgumentParser:
                             "requires --text-dispatch and --lan-token-file)")
     serve.add_argument("--lan-token-file", type=Path, default=None,
                        help="file holding the shared X-Yuki-Lan-Token value (>= 32 chars)")
+    serve.add_argument("--tls-cert", type=Path, default=None,
+                       help="PEM certificate; enables TLS for the dispatch server")
+    serve.add_argument("--tls-key", type=Path, default=None,
+                       help="PEM private key for --tls-cert")
     serve.add_argument("--host", default=None)
     serve.add_argument("--port", type=int, default=None)
     serve.add_argument(

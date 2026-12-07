@@ -69,7 +69,7 @@ _URI_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 CONFIG_FIELDS = frozenset({
     "url", "wallet", "password_env", "user", "threads", "key_version",
-    "allow_lan", "max_seconds", "max_jobs", "status_interval", "retry_pause",
+    "allow_lan", "cafile", "max_seconds", "max_jobs", "status_interval", "retry_pause",
     "workdir",
 })
 _SECRET_MARKERS = ("password", "passphrase", "secret", "seed", "private", "mnemonic", "credential")
@@ -165,6 +165,7 @@ class MinerConfig:
     threads: int
     key_version: int
     allow_lan: bool
+    cafile: Path | None
     max_seconds: float | None
     max_jobs: int | None
     status_interval: float
@@ -296,6 +297,7 @@ def build_config(values: dict) -> MinerConfig:
     return MinerConfig(
         url=url, wallet=wallet, password_env=values["password_env"], user=user,
         threads=threads, key_version=key_version, allow_lan=allow_lan,
+        cafile=Path(values["cafile"]) if values.get("cafile") else None,
         max_seconds=max_seconds, max_jobs=max_jobs,
         status_interval=float(status_interval), retry_pause=float(retry_pause),
         workdir=workdir,
@@ -304,7 +306,7 @@ def build_config(values: dict) -> MinerConfig:
 
 _DEFAULT_VALUES = {
     "url": None, "wallet": None, "password_env": None, "user": None,
-    "threads": DEFAULT_THREADS, "key_version": 1, "allow_lan": False,
+    "threads": DEFAULT_THREADS, "key_version": 1, "allow_lan": False, "cafile": None,
     "max_seconds": None, "max_jobs": None,
     "status_interval": DEFAULT_STATUS_INTERVAL, "retry_pause": DEFAULT_RETRY_PAUSE,
     "workdir": str(DEFAULT_WORKDIR),
@@ -325,6 +327,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--key-version", type=int, help="wallet signing key version (default 1)")
     parser.add_argument("--allow-lan", action="store_true", default=None,
                         help="allow an explicit RFC1918 IPv4 controller")
+    parser.add_argument("--cafile", type=Path, default=None,
+                        help="CA/self-signed certificate to trust for an https controller")
     parser.add_argument("--max-seconds", type=float, help="stop after this many seconds")
     parser.add_argument("--max-jobs", type=int, help="stop after this many accepted jobs")
     parser.add_argument("--status-interval", type=float,
@@ -1013,11 +1017,12 @@ class MinerSession:
             if timeout <= 0:
                 return
             try:
+                extra = {} if self.config.cafile is None else {"cafile": self.config.cafile}
                 receipt = self.dispatcher.worker_once(
                     self.base, job.assignment_digest, self.wallet,
                     self.config.workdir / job.assignment_digest,
                     timeout=timeout, key_version=self.config.key_version,
-                    allow_lan=self.config.allow_lan)
+                    allow_lan=self.config.allow_lan, **extra)
             except KeyboardInterrupt:
                 raise
             except Exception as exc:

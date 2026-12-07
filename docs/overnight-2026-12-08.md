@@ -167,3 +167,18 @@ Six-minute run against 154 with the serialised ML-DSA build: 11 rounds accepted 
 6.44 minutes, no failure, and the eleven audits measured between 3.80e-13 and
 4.71e-12 - unchanged from before the lock, so serialising signing cost nothing
 measurable at this scale.
+
+## TLS on the dispatch server
+
+The plaintext warning is now avoidable rather than documented. `make_server` takes
+`--tls-cert` and `--tls-key`, wraps the listening socket, and the handshake happens
+before any HTTP byte is parsed, so a plaintext client cannot send a request at all.
+The endpoint validator accepts `https` as well as `http` and still requires a
+literal IPv4 address; the miner trusts a self-signed certificate through
+`--cafile`. Both files are required together and refused on the native RPC server,
+since TLS belongs to the dispatch server. Four tests cover the round trip, the
+plaintext client being refused, the missing-key refusal happening before a socket
+is bound, and the validator.
+
+The LAN token is still checked on top of TLS: the certificate proves the channel,
+the token proves the caller, and neither replaces the other.

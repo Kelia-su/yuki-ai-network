@@ -16,6 +16,7 @@ import json
 import math
 import os
 import shutil
+import ssl
 import sys
 from pathlib import Path
 import tempfile
@@ -211,10 +212,10 @@ def validate_endpoint(url, allow_lan=False):
         port = parsed.port
     except ValueError as exc:
         raise DispatchError("literal IPv4 endpoint required") from exc
-    if (parsed.scheme != "http" or ip.version != 4 or parsed.username or parsed.password or
+    if (parsed.scheme not in ("http", "https") or ip.version != 4 or parsed.username or parsed.password or
         parsed.path not in ("", "/") or parsed.query or parsed.fragment or
         (not ip.is_loopback and not (allow_lan and any(ip in n for n in LAN_NETWORKS)))):
-        raise DispatchError("use loopback HTTP; explicit --allow-lan permits RFC1918 IPv4 only")
+        raise DispatchError("use loopback HTTP(S); explicit --allow-lan permits RFC1918 IPv4 only")
     if port is not None and not 1 <= port <= 65535:
         raise DispatchError("invalid endpoint port")
     return url.rstrip("/")
@@ -798,7 +799,7 @@ class TextDispatchHandler(NativeRequestHandler):
 
 
 def make_server(coordinator, host="127.0.0.1", port=0, *, allow_lan=False, lan_token=None,
-                limits=None, require_result_auth=None):
+                limits=None, require_result_auth=None, tls_cert=None, tls_key=None):
     """Loopback by default.  ``allow_lan`` permits one RFC1918 IPv4 bind (never
     0.0.0.0) and then requires ``lan_token``; startup is refused without it.
 
@@ -807,6 +808,8 @@ def make_server(coordinator, host="127.0.0.1", port=0, *, allow_lan=False, lan_t
     the default still accepts header-less legacy uploads, which are then only
     bounded by size, slots and rate; uploads that do carry headers are always
     authenticated before their body is read."""
+    if (tls_cert is None) != (tls_key is None):
+        raise DispatchError("TLS requires both a certificate and a private key")
     validate_endpoint("http://" + host + ":" + str(port or 1), allow_lan=allow_lan)
     if allow_lan:
         token = check_lan_token(lan_token)
@@ -824,6 +827,13 @@ def make_server(coordinator, host="127.0.0.1", port=0, *, allow_lan=False, lan_t
     server.coordinator = coordinator
     server.limits = limits or RequestLimits()
     server.require_result_auth = allow_lan if require_result_auth is None else bool(require_result_auth)
+    if tls_cert is not None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(str(tls_cert), str(tls_key))
+        # Wrapping the listener means the handshake happens before any HTTP byte
+        # is parsed, and a client that speaks plaintext simply fails to connect.
+        server.socket = context.wrap_socket(server.socket, server_side=True)
     return server
 
 
@@ -847,8 +857,14 @@ def _remove_stale_training_dirs(output):
         shutil.rmtree(child)
 
 
-def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_version=1, allow_lan=False):
+def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_version=1,
+                allow_lan=False, cafile=None):
     url = validate_endpoint(url, allow_lan=allow_lan)
+    tls_context = None
+    if cafile is not None:
+        # The coordinator's certificate is self-signed in this deployment, so the
+        # miner is given the certificate itself rather than a system CA bundle.
+        tls_context = ssl.create_default_context(cafile=str(cafile))
     checked_digest(assignment_digest)
     if isinstance(key_version, bool) or not isinstance(key_version, int) or key_version < 1:
         raise DispatchError("positive worker key version required")
@@ -872,7 +888,7 @@ def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_
         headers.update({"X-Yuki-Assignment": assignment_digest, "X-Yuki-Time": str(stamp),
                         "X-Yuki-Signature": signature.to_bytes().hex()})
         request = Request(base + path, data=data, headers=headers)
-        with urlopen(request, timeout=timeout) as response:
+        with urlopen(request, timeout=timeout, context=tls_context) as response:
             data = response.read(MAX_RESULT_BODY + 1)
         if len(data) > MAX_RESULT_BODY:
             raise DispatchError("response exceeds limit")

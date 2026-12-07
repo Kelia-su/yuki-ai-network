@@ -34,6 +34,25 @@ tolerance, and a value near `1e-9` means something changed and deserves a look.
 python scripts/audit_summary.py path/to/audit-stats.jsonl
 ```
 
+## TLS
+
+The dispatch server can terminate TLS itself; the handshake happens before any
+HTTP byte is parsed, so a plaintext client cannot even send a request.
+
+```
+yuki-node serve --text-dispatch --allow-lan --lan-token-file /etc/yuki/token \
+    --host 192.0.2.10 --port 18472 \
+    --tls-cert /etc/yuki/server.pem --tls-key /etc/yuki/server.key
+yuki-miner --url https://192.0.2.10:18472 --wallet ... --cafile /etc/yuki/server.pem
+```
+
+`--tls-cert` and `--tls-key` must be given together and are refused on the native
+RPC server (TLS applies to the dispatch server, so add `--text-dispatch`). The
+certificate may be self-signed; the miner trusts it explicitly through `--cafile`
+rather than a system bundle, and the endpoint validator still requires a literal
+IPv4 address. TLS wraps the listener, so it protects bodies, headers and the LAN
+token alike; the token check remains as a second factor.
+
 ## Knobs
 
 | Variable | Default | Meaning |

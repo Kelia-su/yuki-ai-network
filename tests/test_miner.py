@@ -164,7 +164,7 @@ def config(tmp_path, **overrides):
     values = dict(
         url="http://127.0.0.1:18333", wallet=tmp_path / "wallet.yukibak",
         password_env="YUKI_MINER_TEST_PASSWORD", user=None, threads=1,
-        key_version=1, allow_lan=False, max_seconds=10.0, max_jobs=None,
+        key_version=1, allow_lan=False, cafile=None, max_seconds=10.0, max_jobs=None,
         status_interval=1000.0, retry_pause=1.0, workdir=tmp_path / "work",
     )
     values.update(overrides)
