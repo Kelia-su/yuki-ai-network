@@ -50,6 +50,7 @@ MINING_CONTEXT = b"YUKI/v1/mining-job"
 # byte is read.  It binds the declared Content-Length, so a captured header
 # cannot be replayed with a larger body.
 RESULT_CONTEXT = b"YUKI/v1/text-result"
+BODY_SHA256_HEADER = "X-Yuki-Body-Sha256"
 # Token buckets (requests per second, burst).  A miner needs well under 1 req/s
 # in steady state (job poll, task, two inputs, one result per segment); the
 # account limit is ~100x that so a restart burst or several miners sharing one
@@ -132,6 +133,27 @@ class RequestLimits:
         self.register = register or RateLimiter(REGISTER_RATE, REGISTER_BURST)
         self._inflight = set()
         self._inflight_lock = threading.Lock()
+        self._seen = {}  # sha256(signature) -> expiry (wall clock)
+        self._seen_lock = threading.Lock()
+
+    def first_use(self, signature_bytes, *, now=None):
+        """Accept each result pre-authorization signature once.
+
+        A timestamp is valid for +/-MAX_CLOCK_SKEW, so a signature cannot be
+        accepted again later than 2*MAX_CLOCK_SKEW after it was first seen.
+        Only signatures that already verified reach this point, so an
+        attacker without the key cannot fill the cache."""
+        now = time.time() if now is None else now
+        tag = hashlib.sha256(bytes(signature_bytes)).digest()
+        with self._seen_lock:
+            if len(self._seen) > MAX_TRACKED_BUCKETS:
+                for old in [k for k, expiry in self._seen.items() if expiry <= now]:
+                    del self._seen[old]
+            expiry = self._seen.get(tag)
+            if expiry is not None and expiry > now:
+                return False
+            self._seen[tag] = now + 2 * MAX_CLOCK_SKEW + 1
+            return True
 
     def admit_account(self, account):
         wait = self.account.check(bytes(account).hex())
@@ -171,10 +193,15 @@ def mining_message(path, account, timestamp):
         "path": path, "account": bytes(account).hex(), "timestamp": timestamp}))
 
 
-def result_message(assignment_digest, timestamp, content_length):
+def result_message(assignment_digest, timestamp, content_length, body_sha256):
+    """Header pre-authorization for one exact result body.
+
+    Binding ``body_sha256`` (not only the length) means a captured header can
+    only ever carry the very bytes it was signed for."""
     return canonical.tagged(RESULT_CONTEXT, canonical.canonical_json({
         "path": "/text-result", "assignment_digest": assignment_digest,
-        "timestamp": timestamp, "content_length": content_length}))
+        "timestamp": timestamp, "content_length": content_length,
+        "body_sha256": body_sha256}))
 
 
 def validate_endpoint(url, allow_lan=False):
@@ -462,11 +489,14 @@ class TextCoordinator:
     def authorize_result(self, headers, content_length):
         """Header-only authentication of a result upload, before its body.
 
-        Returns ``(assignment_digest, account)``.  Raises DispatchAuthError on
-        any failure; the caller must not read the body in that case.
+        Returns ``(assignment_digest, account, body_sha256, signature)``.
+        Raises DispatchAuthError on any failure; the caller must not read the
+        body in that case.  The body itself is checked against ``body_sha256``
+        after it is read (see ``TextDispatchHandler._handle_result``).
         """
         try:
             key = checked_digest(headers.get("X-Yuki-Assignment"))
+            body_sha = checked_digest(headers.get(BODY_SHA256_HEADER))
             stamp = int(headers.get("X-Yuki-Time", ""))
             signature = HybridSignature.from_bytes(bytes.fromhex(headers.get("X-Yuki-Signature", "")))
         except (ValueError, TypeError) as exc:
@@ -486,10 +516,10 @@ class TextCoordinator:
             public = account.public_key
         from .crypto.hybrid import verify
         try:
-            verify(public, result_message(key, stamp, content_length), signature, ctx=RESULT_CONTEXT)
+            verify(public, result_message(key, stamp, content_length, body_sha), signature, ctx=RESULT_CONTEXT)
         except ValueError as exc:
             raise DispatchAuthError("result authorization does not match the registered worker key") from exc
-        return key, address
+        return key, address, body_sha, signature
 
     def submit(self, payload):
         if not isinstance(payload, dict) or set(payload) != {"assignment_digest", "evidence", "checkpoint", "signature"}:
@@ -681,10 +711,12 @@ class TextDispatchHandler(NativeRequestHandler):
         if length <= 0 or length > MAX_RESULT_BODY:
             return self._reject_unread(413, "invalid result size")
         limits, coordinator = self.server.limits, self.server.coordinator
-        key = account = None
+        key = account = body_sha = None
         if self.headers.get("X-Yuki-Signature") is not None or self.server.require_result_auth:
             try:
-                key, account = coordinator.authorize_result(self.headers, length)
+                key, account, body_sha, signature = coordinator.authorize_result(self.headers, length)
+                if not limits.first_use(signature.to_bytes()):
+                    raise DispatchAuthError("result authorization was already used; sign a new request")
                 limits.admit_account(account)
             except RateLimited as exc:
                 return self._too_many(exc.retry_after, str(exc))
@@ -699,7 +731,7 @@ class TextDispatchHandler(NativeRequestHandler):
             if not slots.acquire(blocking=False):
                 return self._too_many(5, "too many concurrent result submissions")
             try:
-                self._handle_result(length, key)
+                self._handle_result(length, key, body_sha)
             finally:
                 slots.release()
         finally:
@@ -722,13 +754,24 @@ class TextDispatchHandler(NativeRequestHandler):
             remaining -= len(chunk)
         return b"".join(chunks)
 
-    def _handle_result(self, length, key):
+    def _handle_result(self, length, key, body_sha=None):
         try:
             try:
                 raw = self._read_body(length)
             except (DispatchError, OSError) as exc:
                 self.close_connection = True
                 raise DispatchError(str(exc) or "request body read failed") from exc
+            if body_sha is not None:
+                # 401, not 400: an honest client hashes exactly the bytes it
+                # sends, so a mismatch means transit corruption or a replayed /
+                # spliced header -- never a verdict on the work.  The miner
+                # caches a /text-result 400 as a permanent rejection.
+                if not hmac.compare_digest(digest(raw), body_sha):
+                    self.close_connection = True
+                    return self.reply({"error": "request body does not match the signed body hash"}, 401)
+                if len(raw) != length:
+                    self.close_connection = True
+                    return self.reply({"error": "request body length does not match the signed length"}, 401)
             payload = json.loads(raw)
             if key is not None and (not isinstance(payload, dict) or payload.get("assignment_digest") != key):
                 raise DispatchError("result body does not match the authorized assignment")
@@ -810,9 +853,11 @@ def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_
             signature = wallet.key_pair(key_version).sign(read_message(path, assignment_digest, stamp), ctx=READ_CONTEXT)
         else:
             # Header-only pre-authorization so the coordinator can refuse
-            # before reading the multi-megabyte body.
+            # before reading the multi-megabyte body; it binds these exact bytes.
+            body_sha = digest(data)
             signature = wallet.key_pair(key_version).sign(
-                result_message(assignment_digest, stamp, len(data)), ctx=RESULT_CONTEXT)
+                result_message(assignment_digest, stamp, len(data), body_sha), ctx=RESULT_CONTEXT)
+            headers[BODY_SHA256_HEADER] = body_sha
         headers.update({"X-Yuki-Assignment": assignment_digest, "X-Yuki-Time": str(stamp),
                         "X-Yuki-Signature": signature.to_bytes().hex()})
         request = Request(base + path, data=data, headers=headers)
