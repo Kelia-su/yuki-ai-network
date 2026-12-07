@@ -117,3 +117,24 @@ and 4.71e-12 - the cross-CPU figure, three orders inside the 1e-9 floor.
 So the two numbers to keep: same host replays bitwise (0.0 over 368 audits), a
 different CPU replays within 5e-12. Both are far below the tolerance, and the
 tolerance therefore has real headroom rather than just an assumed one.
+
+## The concurrency gate is now measured
+
+`scripts/concurrent_bench.py` starts a loopback coordinator, gives each miner its
+own baseline (one baseline cannot feed overlapping ranges), registers one
+assignment per miner, and lets real workers submit at the same time through
+`worker_once`. Four miners, 128 steps each, three runs per setting:
+
+| setting | wall time (s) | median |
+| --- | --- | --- |
+| audits serial | 17.2, 16.7, 16.8 | 16.8 |
+| audits concurrent (4) | 11.1, 11.8, 10.3 | 11.1 |
+
+**1.51x** with four submissions in flight. Not four: the workers train on the same
+cores while they queue, so the audit gate is one constraint among several. That is
+the real number, and it replaces the five percent the sequential driver suggested.
+
+One caveat, stated rather than hidden: the first concurrent run failed one of four
+submissions with `ValueError: malformed secret key`, and twenty subsequent
+submissions in five runs did not reproduce it. It is recorded as an unexplained
+one-off, not as a fixed bug.

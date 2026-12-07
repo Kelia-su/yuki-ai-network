@@ -45,6 +45,17 @@ python scripts/audit_summary.py path/to/audit-stats.jsonl
 Raise the two concurrency knobs together. A single submission holds one result
 slot while it audits, so slots below the audit gate simply queue.
 
+## Throughput
+
+```
+python scripts/concurrent_bench.py --miners 4 --steps 128 --parallel 1 --slots 4
+python scripts/concurrent_bench.py --miners 4 --steps 128 --parallel 4 --slots 4
+```
+
+Four miners submitting at once: 16.8 s serial against 11.1 s with a gate of four,
+about 1.5x. Use the same `--miners` and `--steps` when comparing, and note the
+workers share the cores, so the gate is one constraint among several.
+
 ## Housekeeping
 
 ```
