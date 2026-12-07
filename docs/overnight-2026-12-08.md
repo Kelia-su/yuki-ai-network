@@ -160,3 +160,10 @@ eight, 8/8 accepted, 37.2 s wall, median 36.5 s per submission. Concurrent repla
 therefore still produce identical results - the audit compares each worker's delta
 against its own replay, so a shared-seed leak between threads would have shown up
 as failed audits rather than as slowness.
+
+## The dual-machine path still works after the lock
+
+Six-minute run against 154 with the serialised ML-DSA build: 11 rounds accepted in
+6.44 minutes, no failure, and the eleven audits measured between 3.80e-13 and
+4.71e-12 - unchanged from before the lock, so serialising signing cost nothing
+measurable at this scale.
