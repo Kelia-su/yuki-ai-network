@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from . import units
 from .crypto.backup import (
@@ -528,15 +528,17 @@ def _runtime_info(cfg: NodeConfig) -> dict | None:
             "database": raw.get("database"),
             "text_dispatch": bool(raw.get("text_dispatch")),
             "started_at": raw.get("started_at"),
+            # Path only; the token itself is never written to runtime.json.
+            "lan_token_file": raw.get("lan_token_file") if raw.get("allow_lan") else None,
         }
     except (NodeCliError, OSError, ValueError, TypeError):
         return None
 
 
-def _http_json(host: str, port: int, path: str) -> dict:
+def _http_json(host: str, port: int, path: str, headers: dict | None = None) -> dict:
     url = f"http://{host}:{port}{path}"
     try:
-        with urlopen(url, timeout=3) as response:
+        with urlopen(Request(url, headers=headers or {}), timeout=3) as response:
             if response.status != 200:
                 raise NodeCliError(f"HTTP {path} returned {response.status}")
             value = json.load(response)
@@ -709,12 +711,26 @@ def _text_dispatch_module():
     return module
 
 
+def _load_lan_token(path) -> str:
+    try:
+        return _text_dispatch_module().read_lan_token(path)
+    except ValueError as exc:
+        raise NodeCliError(str(exc)) from exc
+
+
 def cmd_serve(args) -> int:
     cfg = _load_config(args.data_dir)
     host, port = _parse_rpc(args.host or cfg.host, cfg.port if args.port is None else args.port,
                             allow_lan=args.allow_lan)
     if args.allow_lan and not args.text_dispatch:
         raise NodeCliError("LAN mode requires --text-dispatch")
+    lan_token = None
+    if args.allow_lan:
+        if args.lan_token_file is None:
+            raise NodeCliError("LAN mode requires --lan-token-file (shared request token)")
+        lan_token = _load_lan_token(args.lan_token_file)
+    elif args.lan_token_file is not None:
+        raise NodeCliError("--lan-token-file is only valid with --allow-lan")
     password = _read_password(args.password_env, confirm=False)
     with _process_lock(cfg.data_dir / LOCK_NAME):
         _verify_backup_metadata(cfg)
@@ -733,7 +749,8 @@ def cmd_serve(args) -> int:
                     node, cfg.data_dir / "text-dispatch"
                 )
                 server = text_dispatch_module.make_server(
-                    coordinator, host=host, port=port, allow_lan=args.allow_lan
+                    coordinator, host=host, port=port, allow_lan=args.allow_lan,
+                    lan_token=lan_token,
                 )
             else:
                 server = make_server(node, host=host, port=port)
@@ -748,6 +765,8 @@ def cmd_serve(args) -> int:
                 "database": str(cfg.database),
                 "text_dispatch": bool(args.text_dispatch),
                 "allow_lan": bool(args.allow_lan),
+                "lan_token_file": (str(Path(args.lan_token_file).resolve())
+                                   if args.allow_lan else None),
                 "started_at": datetime.now(timezone.utc).isoformat(
                     timespec="seconds"
                 ),
@@ -802,10 +821,14 @@ def cmd_status(args) -> int:
     stale = runtime is not None
     if runtime is not None:
         try:
-            node = _http_json(runtime["host"], runtime["port"], "/health")
+            headers = {}
+            if runtime.get("lan_token_file"):
+                headers[_text_dispatch_module().LAN_TOKEN_HEADER] = _load_lan_token(
+                    runtime["lan_token_file"])
+            node = _http_json(runtime["host"], runtime["port"], "/health", headers)
             try:
                 node["head"] = _http_json(
-                    runtime["host"], runtime["port"], "/head"
+                    runtime["host"], runtime["port"], "/head", headers
                 )
             except NodeCliError:
                 pass
@@ -985,7 +1008,11 @@ def build_parser() -> argparse.ArgumentParser:
     init.set_defaults(func=cmd_init)
 
     serve = sub.add_parser("serve", help="run the loopback HTTP node until stopped")
-    serve.add_argument("--allow-lan", action="store_true", help="opt in to an explicit RFC1918 IPv4 bind")
+    serve.add_argument("--allow-lan", action="store_true",
+                       help="opt in to an explicit RFC1918 IPv4 bind (plaintext HTTP; "
+                            "requires --text-dispatch and --lan-token-file)")
+    serve.add_argument("--lan-token-file", type=Path, default=None,
+                       help="file holding the shared X-Yuki-Lan-Token value (>= 32 chars)")
     serve.add_argument("--host", default=None)
     serve.add_argument("--port", type=int, default=None)
     serve.add_argument(

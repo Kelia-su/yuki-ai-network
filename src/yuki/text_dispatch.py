@@ -10,10 +10,12 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 import tempfile
 import threading
@@ -39,6 +41,13 @@ MAX_CONCURRENT_RESULTS = 2
 READ_CONTEXT = b"YUKI/v1/text-dispatch-read"
 MINING_CONTEXT = b"YUKI/v1/mining-job"
 LAN_NETWORKS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+# LAN mode puts the unsigned native RPC routes (/health, /network, /head,
+# /block, /account, /transaction, /register, /transfer) behind this shared
+# token.  The text routes keep their own per-request hybrid signatures.
+LAN_TOKEN_HEADER = "X-Yuki-Lan-Token"
+MIN_LAN_TOKEN_LENGTH = 32
+LAN_WARNING = ("WARNING: LAN mode serves plaintext HTTP on {host}:{port}. Traffic and the "
+               "shared LAN token are not encrypted; use only on a trusted private network.")
 
 
 class DispatchError(ValueError):
@@ -91,6 +100,24 @@ def validate_endpoint(url, allow_lan=False):
     if port is not None and not 1 <= port <= 65535:
         raise DispatchError("invalid endpoint port")
     return url.rstrip("/")
+
+
+def check_lan_token(token):
+    """Return a usable shared LAN token or raise: printable ASCII, no spaces."""
+    if (not isinstance(token, str) or len(token) < MIN_LAN_TOKEN_LENGTH or
+            any(not ("!" <= c <= "~") for c in token)):
+        raise DispatchError(f"LAN token must be at least {MIN_LAN_TOKEN_LENGTH} printable "
+                            "ASCII characters without whitespace")
+    return token
+
+
+def read_lan_token(path):
+    """Read a token file (surrounding whitespace ignored); never echo the value."""
+    try:
+        text = Path(path).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DispatchError(f"cannot read LAN token file: {exc.__class__.__name__}") from exc
+    return check_lan_token(text)
 
 
 CLAIMABLE_TASK_SQL = (
@@ -391,6 +418,19 @@ class TextCoordinator:
 
 
 class TextDispatchHandler(NativeRequestHandler):
+    def _lan_token_ok(self):
+        """Fail closed on native routes when the server carries a LAN token."""
+        expected = getattr(self.server, "lan_token", None)
+        if expected is None:
+            return True
+        supplied = self.headers.get(LAN_TOKEN_HEADER, "")
+        if hmac.compare_digest(supplied.encode("utf-8", "replace"), expected.encode("ascii")):
+            return True
+        # Reject before reading any request body.
+        self.close_connection = True
+        self.reply({"error": "missing or invalid LAN token"}, 401)
+        return False
+
     def do_GET(self):
         if self.path == "/mining/job":
             try:
@@ -399,7 +439,9 @@ class TextDispatchHandler(NativeRequestHandler):
                 return self.reply({"error": str(exc)}, 400)
         parts = urlsplit(self.path).path.strip("/").split("/")
         if len(parts) != 2 or parts[0] not in ("text-task", "text-input"):
-            return super().do_GET()
+            if self._lan_token_ok():
+                super().do_GET()
+            return
         try:
             coordinator = self.server.coordinator
             coordinator.authorize_read(urlsplit(self.path).path, self.headers)
@@ -418,7 +460,9 @@ class TextDispatchHandler(NativeRequestHandler):
 
     def do_POST(self):
         if self.path != "/text-result":
-            return super().do_POST()
+            if self._lan_token_ok():
+                super().do_POST()
+            return
         slots = self.server.coordinator.result_slots
         if not slots.acquire(blocking=False):
             # Refuse before reading the body; the client may retry later.
@@ -458,14 +502,22 @@ class TextDispatchHandler(NativeRequestHandler):
             self.reply({"error": str(exc)}, 400)
 
 
-def make_server(coordinator, host="127.0.0.1", port=0, *, allow_lan=False):
+def make_server(coordinator, host="127.0.0.1", port=0, *, allow_lan=False, lan_token=None):
+    """Loopback by default.  ``allow_lan`` permits one RFC1918 IPv4 bind (never
+    0.0.0.0) and then requires ``lan_token``; startup is refused without it."""
     validate_endpoint("http://" + host + ":" + str(port or 1), allow_lan=allow_lan)
     if allow_lan:
+        token = check_lan_token(lan_token)
         server = ThreadingHTTPServer((host, port), TextDispatchHandler)
         server.daemon_threads = True
         server.node = coordinator.node
+        server.lan_token = token
+        print(LAN_WARNING.format(host=host, port=server.server_port), file=sys.stderr, flush=True)
     else:
+        if lan_token is not None:
+            raise DispatchError("a LAN token is only accepted together with allow_lan")
         server = make_native_server(coordinator.node, host, port)
+        server.lan_token = None
     server.RequestHandlerClass = TextDispatchHandler
     server.coordinator = coordinator
     return server
@@ -607,6 +659,8 @@ def wallet_command(argv):
     parser.add_argument("--network", choices=("yuki-testnet", "yuki-devnet"), default="yuki-testnet")
     parser.add_argument("--url")
     parser.add_argument("--allow-lan", action="store_true")
+    parser.add_argument("--lan-token-file", type=Path,
+                        help="shared token file for a coordinator started in LAN mode")
     args = parser.parse_args(argv)
     try:
         path = validate_database_path(args.wallet)
@@ -632,7 +686,8 @@ def wallet_command(argv):
             metadata = inspect_backup(blob)
             wallet = Wallet(seed, account=metadata["account"], network=metadata["network"])
             base = validate_endpoint(args.url or "", allow_lan=args.allow_lan)
-            with urlopen(base + "/network", timeout=10) as response:
+            auth = {LAN_TOKEN_HEADER: read_lan_token(args.lan_token_file)} if args.lan_token_file else {}
+            with urlopen(Request(base + "/network", headers=auth), timeout=10) as response:
                 network = json.load(response)
             if network.get("network") != wallet.network or network.get("production") is not False:
                 raise DispatchError("wallet and testnode network mismatch")
@@ -640,7 +695,7 @@ def wallet_command(argv):
             proof = key.sign(registration_message(key.public_key, network=wallet.network,
                 suite=SIGNATURE_SUITE, activation_height=network["height"]), ctx=canonical.MLDSA_CTX_POP)
             request = Request(base + "/register", data=json.dumps({"public_key": key.public_key.to_bytes().hex(),
-                "proof": proof.to_bytes().hex()}).encode(), headers={"Content-Type": "application/json"})
+                "proof": proof.to_bytes().hex()}).encode(), headers={"Content-Type": "application/json", **auth})
             with urlopen(request, timeout=10) as response:
                 result = json.load(response)
             if result.get("address") != wallet.address().hex():

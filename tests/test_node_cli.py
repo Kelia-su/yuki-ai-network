@@ -534,3 +534,60 @@ def test_bad_password_network_and_config_conflict_leave_state_unchanged(tmp_path
     assert conflict.returncode != 0
     assert "network" in (conflict.stderr + conflict.stdout).lower()
     assert database_path.read_bytes() == database_before
+
+
+def test_lan_serve_requires_token_file_and_status_uses_it(tmp_path):
+    import pytest
+    from urllib.error import HTTPError
+    from urllib.request import Request
+
+    pytest.importorskip("torch")  # --allow-lan implies --text-dispatch
+    data_dir = tmp_path / "node"
+    _init(data_dir)
+    token = "lan-" + "0123456789abcdef" * 2
+    token_file = tmp_path / "lan.token"
+    token_file.write_text(token + "\n", encoding="ascii")
+
+    refusals = [
+        ("--allow-lan", "--text-dispatch", "--host", "192.168.1.154"),
+        ("--lan-token-file", str(token_file), "--text-dispatch"),
+        ("--allow-lan", "--text-dispatch", "--host", "0.0.0.0", "--lan-token-file", str(token_file)),
+    ]
+    for extra in refusals:
+        proc = _run(data_dir, "serve", *extra, "--password-env", PASSWORD_ENV, check=False, timeout=60)
+        assert proc.returncode != 0, extra
+        assert not (data_dir / "node-runtime.json").exists()
+    short = tmp_path / "short.token"
+    short.write_text("too-short", encoding="ascii")
+    proc = _run(data_dir, "serve", "--allow-lan", "--text-dispatch", "--host", "127.0.0.1",
+                "--lan-token-file", str(short), "--password-env", PASSWORD_ENV, check=False, timeout=60)
+    assert proc.returncode != 0
+    assert "too-short" not in proc.stdout + proc.stderr
+
+    # Loopback stands in for the LAN address: same code path, same token gate.
+    log_path = tmp_path / "lan-serve.log"
+    proc, log = _start(data_dir, log_path, "--allow-lan", "--text-dispatch", "--host", "127.0.0.1",
+                       "--lan-token-file", str(token_file))
+    try:
+        deadline = time.time() + 90
+        payload = None
+        while time.time() < deadline:
+            assert proc.poll() is None, log_path.read_text(encoding="utf-8", errors="replace")
+            payload = _status(data_dir)
+            if payload.get("running") and payload.get("source") == "http":
+                break
+            time.sleep(0.25)
+        assert payload and payload["running"], payload
+        runtime = json.loads((data_dir / "node-runtime.json").read_text(encoding="utf-8"))
+        assert runtime["allow_lan"] is True and token not in json.dumps(runtime)
+        base = f"http://{runtime['host']}:{runtime['port']}"
+        with pytest.raises(HTTPError) as denied:
+            urlopen(base + "/health", timeout=5)
+        assert denied.value.code == 401
+        with urlopen(Request(base + "/health", headers={"X-Yuki-Lan-Token": token}), timeout=5) as response:
+            assert response.status == 200
+    finally:
+        assert _stop(proc) == 0
+        log.close()
+    output = log_path.read_text(encoding="utf-8", errors="replace")
+    assert "plaintext HTTP" in output and token not in output

@@ -483,3 +483,119 @@ def test_claimable_task_query_uses_the_account_index(tmp_path):
     param = ((bytes([0x11]) * 32).hex(),)
     plan = " ".join(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql, param))
     assert "text_dispatch_tasks_account" in plan, plan
+
+
+# -- LAN bind opt-in and shared token -------------------------------------
+
+LAN_TOKEN = "t" * 16 + "0123456789abcdef"  # 32 printable characters
+
+
+def _bare_coordinator(root):
+    node = NativeNode(root / "node.db", network="yuki-testnet", producer_key=HybridKeyPair.generate())
+    return node, TextCoordinator(node, root / "coordinator")
+
+
+def _status_of(url, headers=None, data=None):
+    request = Request(url, data=data, headers=headers or {})
+    try:
+        with urlopen(request, timeout=10) as response:
+            return response.status
+    except HTTPError as exc:
+        return exc.code
+
+
+def test_default_server_stays_loopback_only_and_takes_no_token(tmp_path):
+    node, coordinator = _bare_coordinator(tmp_path)
+    try:
+        for host in ("192.168.1.154", "10.0.0.5", "0.0.0.0"):
+            with pytest.raises(ValueError):
+                make_server(coordinator, host=host)
+        with pytest.raises(ValueError):
+            make_server(coordinator, lan_token=LAN_TOKEN)
+        server = make_server(coordinator)
+        try:
+            assert server.server_address[0] == "127.0.0.1"
+            assert server.lan_token is None
+        finally:
+            server.server_close()
+    finally:
+        node.store.close()
+
+
+def test_lan_mode_refuses_to_start_without_a_valid_token(tmp_path):
+    node, coordinator = _bare_coordinator(tmp_path)
+    try:
+        for bad in (None, "", "short", " " * 40, "x" * 31, "x" * 31 + " ", "x" * 31 + "\u00e9"):
+            with pytest.raises(ValueError):
+                make_server(coordinator, host="127.0.0.1", allow_lan=True, lan_token=bad)
+        with pytest.raises(ValueError):
+            make_server(coordinator, host="0.0.0.0", allow_lan=True, lan_token=LAN_TOKEN)
+        with pytest.raises(ValueError):
+            make_server(coordinator, host="8.8.8.8", allow_lan=True, lan_token=LAN_TOKEN)
+    finally:
+        node.store.close()
+
+
+def test_explicit_lan_mode_binds_an_rfc1918_address_and_warns(tmp_path, monkeypatch, capsys):
+    # The test host does not own 192.168.1.154; record the bind instead of opening it.
+    import yuki.text_dispatch as module
+
+    class RecordingServer:
+        def __init__(self, address, handler):
+            self.server_address = address
+            self.server_port = address[1]
+            self.handler = handler
+
+    monkeypatch.setattr(module, "ThreadingHTTPServer", RecordingServer)
+    node, coordinator = _bare_coordinator(tmp_path)
+    try:
+        server = make_server(coordinator, host="192.168.1.154", port=18333,
+                             allow_lan=True, lan_token=LAN_TOKEN)
+        assert server.server_address == ("192.168.1.154", 18333)
+        assert server.lan_token == LAN_TOKEN
+        warning = capsys.readouterr().err
+        assert "plaintext HTTP" in warning and "trusted" in warning
+        assert LAN_TOKEN not in warning
+    finally:
+        node.store.close()
+
+
+def test_lan_token_gates_native_routes_but_not_signed_text_routes(tmp_path):
+    node, coordinator = _bare_coordinator(tmp_path)
+    server = make_server(coordinator, host="127.0.0.1", allow_lan=True, lan_token=LAN_TOKEN)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = "http://127.0.0.1:" + str(server.server_port)
+    good = {"X-Yuki-Lan-Token": LAN_TOKEN}
+    wrong = {"X-Yuki-Lan-Token": LAN_TOKEN[:-1] + "X"}
+    key = HybridKeyPair.generate()
+    proof = key.sign(registration_message(key.public_key, network=node.network, suite=SIGNATURE_SUITE,
+                                          activation_height=node.status()["height"]),
+                     ctx=canonical.MLDSA_CTX_POP)
+    body = json.dumps({"public_key": key.public_key.to_bytes().hex(),
+                       "proof": proof.to_bytes().hex()}).encode()
+    json_headers = {"Content-Type": "application/json"}
+    account = "/account/" + "00" * 32
+    try:
+        for path in ("/health", "/network", "/head", account, "/transaction/" + "00" * 32):
+            assert _status_of(base + path) == 401
+            assert _status_of(base + path, wrong) == 401
+        for path in ("/register", "/transfer"):
+            assert _status_of(base + path, json_headers, body) == 401
+            assert _status_of(base + path, {**json_headers, **wrong}, body) == 401
+        with node.store.read() as conn:
+            registry_before = conn.execute("SELECT registry_json FROM node_state").fetchone()[0]
+
+        assert _status_of(base + "/health", good) == 200
+        assert _status_of(base + "/register", {**json_headers, **good}, body) == 200
+        with node.store.read() as conn:
+            assert conn.execute("SELECT registry_json FROM node_state").fetchone()[0] != registry_before
+        # Signed text routes keep their own authentication: no token needed to
+        # reach them, and an unsigned request is still refused (not 401).
+        assert _status_of(base + "/mining/job") == 400
+        assert _status_of(base + "/text-task/" + "0" * 64) not in (200, 401)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(10)
+        node.store.close()
