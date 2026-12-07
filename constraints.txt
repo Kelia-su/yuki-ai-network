@@ -1,4 +1,4 @@
-﻿# Pinned for CI so a Python 3.13 wheel appearing or disappearing cannot
+# Pinned for CI so a Python 3.13 wheel appearing or disappearing cannot
 # change what the suite runs against between two identical commits.
 # Regenerate with: pip freeze | grep -iE '^(torch|numpy|cryptography|dilithium-py|argon2-cffi|pytest)=='
 torch==2.15.0+cpu
@@ -7,3 +7,4 @@ cryptography==51.0.1
 dilithium-py==1.5.1
 argon2-cffi==25.1.0
 pytest==9.2.0
+pyflakes==4.1.0
