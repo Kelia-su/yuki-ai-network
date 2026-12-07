@@ -137,7 +137,7 @@ CREATE TABLE IF NOT EXISTS rewards (
 );
 
 CREATE INDEX IF NOT EXISTS ix_reward_day ON rewards(day, status);
-            CREATE INDEX IF NOT EXISTS ix_works_task ON works(task_id);
+CREATE INDEX IF NOT EXISTS ix_works_task ON works(task_id);
 CREATE INDEX IF NOT EXISTS ix_reward_account ON rewards(account, status);
 
 CREATE TABLE IF NOT EXISTS frozen_days (

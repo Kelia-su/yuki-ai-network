@@ -20,7 +20,6 @@ import argparse
 import base64
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -747,7 +746,6 @@ def _prepare_baseline(
     cache_eval: Path,
     env: dict[str, str],
 ) -> tuple[Path, int, float, str, str]:
-    logs = run_dir / "logs"
     corpus = text_lm.load_corpus(corpus_path)
     baseline = run_dir / "baseline.pt"
     source = "cache"
@@ -1181,6 +1179,21 @@ def _latest_accepted_checkpoint(db: Path, runtime: Path) -> tuple[Path, str]:
     return checkpoint_path, checkpoint_sha
 
 
+def connection_payout(database: Path, day: int, window_id: str) -> Decimal:
+    """Treasury amount recorded for one window, independent of the balance."""
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        row = connection.execute(
+            "SELECT amount FROM treasury_payouts WHERE day = ? AND window_id = ?",
+            (day, window_id),
+        ).fetchone()
+    finally:
+        connection.close()
+    if row is None:
+        raise SoakError("sealed window has no recorded treasury payout")
+    return Decimal(str(row[0]))
+
+
 def _settle(run_dir: Path, config: dict, password: str) -> dict:
     database = Path(config["database"])
     blob = read_backup(Path(config["producer_backup"]))
@@ -1224,7 +1237,7 @@ def _settle(run_dir: Path, config: dict, password: str) -> dict:
                 connection.execute(
                     "SELECT r.amount AS amount, w.weight AS weight "
                     "FROM rewards r JOIN works w ON w.work_id = r.work_id "
-                    "WHERE r.day = 0 AND r.window_id = ?",
+                    "WHERE r.day = 0 AND r.window_id = ? AND r.status != 'reverted'",
                     (str(config["window_id"]),),
                 ).fetchall()
             )
@@ -1248,9 +1261,14 @@ def _settle(run_dir: Path, config: dict, password: str) -> dict:
                     )
             reward_total = sum(Decimal(str(amount)) for amount, _ in rows)
             expected_treasury = units.floor8(reward_total / 99)
-        if Decimal(treasury_balance) != expected_treasury:
+        recorded = connection_payout(database, int(config.get("window_day", 0)), str(config["window_id"]))
+        if recorded != expected_treasury:
             raise SoakError(
-                f"treasury is {treasury_balance}, expected floor12(sum/99) = {expected_treasury}"
+                f"treasury payout for this window is {recorded}, expected floor12(sum/99) = {expected_treasury}"
+            )
+        if Decimal(treasury_balance) != recorded:
+            raise SoakError(
+                f"treasury balance {treasury_balance} differs from the recorded payout {recorded}"
             )
         unissued = cap - paid
         bound = (len(rows) + 2) * quanta
@@ -1328,9 +1346,9 @@ def _assert_no_password_leak(run_dir: Path, password: str) -> None:
 
 def _run_soak(args, run_dir: Path, password: str) -> dict:
     prepared_at = _utc_now()
+    logs = run_dir / "logs"
     seconds = float(args.seconds)
     smoke = bool(args.smoke)
-    logs = run_dir / "logs"
     env = _env({PASSWORD_ENV: password})
     corpus_source = Path(args.corpus)
     if not corpus_source.is_file():
