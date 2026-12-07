@@ -1,0 +1,64 @@
+# Overnight work, 2026-12-07 to 2026-12-08
+
+An unattended session with one instruction: keep going, log everything, resolve
+problems with the other models, and do not stop for approval. This file records
+what changed and, just as importantly, what did not.
+
+## Commits
+
+| Commit | What | Tests |
+| --- | --- | --- |
+| `2dae684` | Result uploads authenticate before the body is read; token-bucket limits per IP, account and register; one upload per account; signature check moved out of the store read lock | 337 |
+| `e6278c2` | Schema version registry; migration 1 to 2 adds the `pool` column | 341 |
+| `74dcf79` | GitHub Actions: Python 3.13, CPU torch, pyflakes and pytest | 341 |
+| `66df380` | Legacy databases are detected by their columns, not by a missing version row | 342 |
+| `9326697` | Every passing audit records its measured error to `audit-stats.jsonl` | 344 |
+| `7988615` | Cross-device probe keeps float64 and accepts a live task shape | 344 |
+| `ab1065a` | `constraints.txt` pins the six direct dependencies; CI uses it | 344 |
+| `e9186e6` | The result header is bound to the exact body bytes via `X-Yuki-Body-Sha256` | 344 |
+| `505661a` | Bounded concurrent audit replays behind `YUKI_AUDIT_PARALLEL` (default 1) | 346 |
+| `e0f1785` | Dry-run retention tool for the artefact stores | 351 |
+
+## What the live data settled
+
+The cross-device probe suggested a 1.4e-6 disagreement between the two CPUs, which
+contradicted 44 passing dual-machine audits at a tolerance near 1e-9. Instrumenting
+the audit path settled it: the real per-round error is **3.8e-13 to 1.9e-12**, with
+`mean_abs` around 2e-16 over 87,232 elements. The probe was measuring a different
+path (random init, a different step count), not the audit's path.
+
+Two consequences:
+
+* Cross-CPU replay in float64 is effectively bitwise for this workload, so the
+  existing tolerance has three orders of magnitude of headroom.
+* `max_rel` reached 1.99 in every round because its denominator is near-zero delta
+  elements. Max relative error must never be the criterion; that rule is now backed
+  by live numbers rather than reasoning alone.
+
+## Not done
+
+* **Sampling audit (A2)** is still unimplemented. The design was agreed but the
+  change touches settlement admission, which is not something to rush at 01:00.
+* **Audit parallel speedup was not measured end to end.** The gate exists and is
+  tested, but no run compared throughput at `YUKI_AUDIT_PARALLEL=4` against 1.
+* **Model scale and consensus (A3, A4)** were deliberately not attempted. Both are
+  multi-month changes and neither was reachable tonight.
+* **Licence** remains `UNLICENSED`; choosing one is a legal decision, not a
+  technical one.
+* **Transitive dependencies are not pinned**; Gemini flagged this and it is a fair
+  note, but pinning them across Windows and Linux needs care.
+
+## Collaboration notes
+
+Two failures worth keeping:
+
+* **The Claude worker died silently.** Requests sat in the inbox with no error and
+  no processing marker. A watchdog now checks all three workers every two minutes.
+* **The first watchdog killed processes by asking whether they were alive.**
+  `os.kill(pid, 0)` is the portable idiom, but on Windows any signal other than
+  CTRL_C or CTRL_BREAK is delivered through `TerminateProcess`, so the liveness
+  check was a kill. It now uses `OpenProcess` with query rights.
+
+Claude's quota ran out during the night and a replacement key did not restore
+service, so the remaining fixes were implemented here and reviewed by Gemini,
+which accepted all three of the items it had raised.
