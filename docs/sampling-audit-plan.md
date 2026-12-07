@@ -54,7 +54,12 @@ Concretely, in order:
    now carries the decision. **It is not enforced**: every submission is still
    replayed in full, because sampling without a challenge path would silently move
    the network from "only audited work settles" to "some work settles unverified".
-2. Add a challenge route: bond, replay, verdict, slash. This is the part that
+2. **Route done, settlement not.** `POST /challenge` authenticates a challenger, locks a bond equal to the work's weight, replays from stored state and releases the bond when the work holds. A mismatch keeps the bond locked and pays nobody.
+
+   **The rate still cannot drop below 1.** A successful challenge punishes
+   no one: the worker keeps the reward, so cheating is free while honest work
+   pays the cost of being challenged. Closing that needs a rule for reverting a
+   reward that is already confirmed, which is the open question below.
    makes a rate below 1 defensible.
 3. Only then lower the default rate, and only with a measured cost per replay on
    the target hardware — which the concurrency gate now allows but does not yet
