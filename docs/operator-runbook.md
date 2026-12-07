@@ -1,0 +1,94 @@
+# Operator runbook
+
+What to check, what to run, and what each knob does. Written for one operator
+running a single-coordinator testnet.
+
+## Health
+
+| Question | Command |
+| --- | --- |
+| Is the coordinator serving? | `curl -s http://HOST:PORT/health` |
+| Is it on the expected chain? | the same response carries the height |
+| Is work being accepted? | `SELECT COUNT(*) FROM works` and `audit-stats.jsonl` line count should both grow |
+| How much headroom did audits have? | `tail -1 audit-stats.jsonl` |
+
+`audit-stats.jsonl` is appended once per accepted submission:
+
+```json
+{"passed": true, "reason": "within tolerance",
+ "stats": {"max_abs": "1.9e-12", "mean_abs": "3.0e-16", "max_rel": "1.99",
+           "elements": 87232, "tensors": 18},
+ "work_id": "wu-..."}
+```
+
+Read `max_abs` against the tolerance (`atol=1e-9 + rtol=1e-7 x scale`). Ignore
+`max_rel`: its denominator is near-zero delta elements and it sits around 1.9 even
+on a perfectly good round.
+
+## Knobs
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `YUKI_AUDIT_PARALLEL` | 1 | concurrent audit replays, clamped to 1..32 |
+| `YUKI_RESULT_SLOTS` | 2 | concurrent result uploads, clamped to 1..64 |
+| `YUKI_LAN_TOKEN_FILE` | unset | required for LAN mode; the server refuses to start without it |
+
+Raise the two concurrency knobs together. A single submission holds one result
+slot while it audits, so slots below the audit gate simply queue.
+
+## Housekeeping
+
+```
+python scripts/prune_objects.py --root /srv/yuki/text-dispatch --db /srv/yuki/testnet.db
+python scripts/prune_objects.py --root /srv/yuki/text-dispatch --db /srv/yuki/testnet.db --apply
+```
+
+The first run is a report; only `--apply` deletes. It refuses a threshold inside
+the seven-day appeal window, never touches a digest the database still references
+(baselines, corpora, evidence, audit records), and always keeps the newest two
+files per directory so a checkpoint that is about to be submitted is safe.
+
+## Schema
+
+The database carries `schema_version` in `meta` and migrates forward on open:
+
+| Version | Change |
+| --- | --- |
+| 1 | baseline |
+| 2 | `pool` column on `sealed_windows` and `treasury_payouts` |
+| 3 | `pool` joins the primary and unique keys |
+
+A database newer than the build is refused rather than downgraded. A file whose
+shape is older than its version row claims is migrated from the shape, not the
+row.
+
+## Backups and migration
+
+1. Pre-copy `text-dispatch/objects/` and `text-dispatch/accepted/` while serving.
+   They are content addressed and never rewritten.
+2. Stop and **disable** the unit, then rotate the token.
+3. `Connection.backup` (not `cp`), gzip, transfer, `sha256` both sides.
+4. Start the target and verify: `integrity_check`, height, tip hash, registry
+   hash, state root, `reconcile()`.
+5. Keep the old host disabled for 24 hours.
+
+Measured on 2026-12-07: 4.06 MB database, 646 KB after gzip, 0.94 s to transfer
+over a shaped 20 Mbps link, 19 ms to verify.
+
+## Two things that will bite
+
+* **`os.kill(pid, 0)` on Windows is not a liveness check.** It terminates the
+  process. Use `OpenProcess` with query rights; see `collaboration/worker_watchdog.py`.
+* **PowerShell piping to stdin adds a BOM.** A key stored that way is one byte
+  longer and fails authentication. Pass secrets through an environment variable and
+  strip `\ufeff`.
+
+## When something is wrong
+
+| Symptom | First check |
+| --- | --- |
+| Miners get 401 | clock skew above 120 s, or token/keys changed |
+| Miners get 429 | `YUKI_RESULT_SLOTS` too low for the submission rate |
+| `audit-stats.jsonl` empty | no submission has passed, or the runtime path moved |
+| Coordinator refuses to open the database | schema newer than the build |
+| Worker silent for minutes | `collaboration/watchdog.log`, then restart the worker |
