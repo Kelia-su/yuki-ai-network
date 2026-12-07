@@ -72,6 +72,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from . import canonical
+from .fileio import atomic_replace
 
 FORMAT_CHECKPOINT = "yuki-text-lm-checkpoint"
 FORMAT_REPORT = "yuki-text-lm-report"
@@ -696,10 +697,12 @@ def save_checkpoint(
         with open(temp_name, "rb+") as handle:
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_name, checkpoint_path)
+        atomic_replace(temp_name, checkpoint_path)
     finally:
-        if os.path.exists(temp_name):
+        try:
             os.unlink(temp_name)
+        except OSError:
+            pass  # preserve any primary checkpoint/replace exception
     return checkpoint_sha256(checkpoint_path)
 
 
@@ -831,10 +834,12 @@ def _atomic_write_json(path: str | os.PathLike[str], payload: dict[str, Any]) ->
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_name, target)
+        atomic_replace(temp_name, target)
     finally:
-        if os.path.exists(temp_name):
+        try:
             os.unlink(temp_name)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------

@@ -5,17 +5,27 @@ been exercised end to end does not belong in the first category, and a research
 question does not belong in the second.
 
 Historical baseline: commit `a66afdd`, with the test evidence recorded below.
-The 2026-12-06 local working changes extend the newer `a92740c` checkout;
-they have not been committed or published. See the current acceptance notes in
+The earlier 2026-12-06 training implementation was committed as `8546d07` and
+the local baseline subsequently advanced to `b329b8b`. The current node-launcher
+and independent-worker changes are uncommitted. See the acceptance notes in
 [IMPLEMENTATION section 12](../IMPLEMENTATION.md#12-native-testnet-and-measured-text-training-2026-12-06)
 for real text-model measurements and native testnet/RPC integration scope.
 Historical test totals below are not the current working-tree test total.
 
-Current local acceptance (2026-12-06): **264 passed in 36.05 seconds**, using
+Earlier local acceptance (2026-12-06): **264 passed in 36.05 seconds**, using
 the project CPU environment with PyTorch installed and test temporary files on
 local D:. This includes real text-segment replay, forged model/optimizer
 rejection, persistent reward budgets, RPC restart and reorg observations.
 The separate GPU learning experiment is recorded in IMPLEMENTATION section 12.
+
+Stage 5 (2026-12-06): **275 passed in 110.49 seconds**. After the final CLI
+auto-budget convenience correction, its three real-process tests passed again
+in 50.50 seconds. A separate complete CLI acceptance continued the existing
+Alice checkpoint from step 500 to 502 with 4,096 additional targets, independent
+worker and coordinator processes, CPU replay, restart/retry equality, window
+sealing and four subsequent blocks. It produced test balances 9.9 for the worker
+and 0.1 for treasury. The clock was manual, and all processes ran on one machine.
+No public network or mainnet was deployed. See IMPLEMENTATION section 13.
 
 ---
 

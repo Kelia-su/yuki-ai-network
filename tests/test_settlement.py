@@ -17,6 +17,7 @@ from yuki.settlement import (
     POOL_INFERENCE,
     POOL_TRAINING,
     SettlementEngine,
+    SettlementError,
     verify_manifest_digest,
 )
 
@@ -212,13 +213,75 @@ def test_execution_is_idempotent():
     assert len(ledger.registry.calls) == len(first)
 
 
+def test_freeze_rejects_negative_and_non_finite_cap_override():
+    for bad in (Decimal("-1"), Decimal("NaN"), Decimal("Infinity")):
+        engine = build_engine(0, accounts=1, weight_each=10)
+        with pytest.raises(SettlementError):
+            engine.freeze(
+                day=0,
+                pool=POOL_TRAINING,
+                shares=PoolShares.l0(),
+                current_day=8,
+                height=10,
+                eligible=[fake_address(0)],
+                cap_override=bad,
+            )
+
+    zero_engine = build_engine(0, accounts=1, weight_each=10)
+    manifest = zero_engine.freeze(
+        day=0,
+        pool=POOL_TRAINING,
+        shares=PoolShares.l0(),
+        current_day=8,
+        height=10,
+        eligible=[fake_address(0)],
+        cap_override=Decimal("0"),
+    )
+    assert manifest.actual_issuance == units.ZERO
+
+
+def test_revert_confirmed_instruction_does_not_underflow_pending_supply():
+    engine = build_engine(0, accounts=1, weight_each=10)
+    manifest = freeze(engine, 0, eligible=[fake_address(0)])
+    ledger = ExecutionLedger(_RecordingRegistry(), treasury_account=fake_address(99))
+    instructions = ledger.execute(manifest)
+    assert len(instructions) == 2
+
+    for index, item in enumerate(instructions):
+        tx_hash = f"tx-{index}"
+        ledger.bind_transaction(item.key, tx_hash)
+        ledger.confirm(tx_hash)
+    assert ledger.supply.pending == units.ZERO
+    assert ledger.supply.contribution_user == Decimal("990")
+    assert ledger.supply.contribution_treasury == Decimal("10")
+
+    for index, _ in enumerate(instructions):
+        ledger.revert(f"tx-{index}")
+    assert ledger.supply.pending == units.ZERO
+    assert ledger.supply.contribution_user == units.ZERO
+    assert ledger.supply.contribution_treasury == units.ZERO
+
+    for index, item in enumerate(instructions):
+        retried = ledger.retry(item.key)
+        tx_hash = f"tx-retry-{index}"
+        ledger.bind_transaction(retried.key, tx_hash)
+        ledger.confirm(tx_hash)
+    assert ledger.supply.pending == units.ZERO
+    assert ledger.supply.contribution_user == Decimal("990")
+    assert ledger.supply.contribution_treasury == Decimal("10")
+
+
 class _RecordingRegistry:
     """Minimal stand-in so the ledger logic can be tested without accounts."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[bytes, Decimal]] = []
         self.minted = units.ZERO
+        self.burned = units.ZERO
 
     def mint(self, address: bytes, amount: Decimal, *, reason: str = "") -> None:
         self.calls.append((address, amount))
         self.minted += amount
+
+    def burn(self, address: bytes, amount: Decimal) -> None:
+        self.burned += amount

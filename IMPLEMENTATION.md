@@ -422,3 +422,46 @@ Tests used the project CPU environment, one OpenMP/MKL thread and a fresh local
 temporary directory on D:. The original pipeline demo and the separate GPU
 acceptance experiment were also executed. No commit, push or deployment was
 performed. This local handoff closes the current implementation step.
+
+## 13. Runnable node and independent text worker (2026-12-06)
+
+`python -m yuki.node_cli` adds a local operator entry point. Initialization
+creates an encrypted producer backup and explicit node configuration; serve
+recovers the same producer, verifies metadata and takes an OS process lock.
+Status works without unlocking the producer. Stop/restart, management locking,
+wrong-password rejection and configuration conflicts are tested using real
+subprocesses. Automatic blocks are opt-in; the dispute clock remains manual.
+
+`serve --text-dispatch` enables signed task/input downloads and result upload
+over IPv4 loopback. Trusted local operators register fixed descriptors and input
+objects. Workers hold their own encrypted identities and run in independent
+processes. The coordinator serializes CPU replay, verifies model/optimizer
+results and persists work through the existing NativeNode. Neither HTTP task
+creation nor client-supplied budgets, paths, tolerances or pass flags are allowed.
+The wallet/task preparation commands are documented in `docs/native-testnet-node.md`.
+
+Gemini's read-only review identified stale key authorization after rotation,
+shared input replacement, pre-existing native task conflicts and unbounded
+replay scratch retention. These were corrected and covered by regression
+scenarios: use the current account key, keep shared content objects immutable,
+check native identities before dispatch, validate duplicate receipts, and remove
+scratch attempts while archiving accepted artifacts by hash. Exact and
+overlapping work ranges cannot be assigned twice from the same baseline.
+
+Validation: the full suite passed **275 tests in 110.49 seconds**. A final
+CLI auto-budget convenience change then passed its three process tests again
+(50.50 seconds); the targeted native-task conflict regression also passed.
+
+The complete CLI acceptance used the earlier real Alice checkpoint and corpus:
+two separate local processes continued step 500 to 502, submitted 4,096 targets,
+independently replayed them on CPU and recovered identical receipts after
+worker retry, node restart and window sealing. After simulating day 8 and
+producing four subsequent blocks, balances were 9.9 for the worker and 0.1 for
+treasury. Evidence is retained locally in
+`D:\YukiRuntime\acceptance\stage5-20261206-230522\acceptance.json`.
+Acceptance identities are disposable test fixtures, not ongoing operator keys.
+
+This verifies two processes on one machine with the same CPU environment and
+audit-all verification. It does not establish multi-machine text training,
+heterogeneous GPU tolerance, public RPC operation or multi-producer consensus.
+No public service, mainnet, commit or push was created by this stage.

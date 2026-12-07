@@ -361,6 +361,14 @@ class NativeNode:
             if int(state["current_day"]) < 0:
                 raise BlockValidationError("persisted current day is negative")
             self._validate_chain(conn)
+        if conn.execute("SELECT 1 FROM meta WHERE key = 'mint_source_ledger'").fetchone() is None:
+            # A database created before faucet mints were recorded cannot
+            # attribute its historical supply; say so instead of guessing.
+            _, current = self._load(conn)
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('mint_source_ledger', ?)",
+                ("complete" if current.minted == units.ZERO else "legacy",),
+            )
 
     def _verify_block(self, block: NativeBlock) -> None:
         if block.producer != self.producer_public:
@@ -548,6 +556,10 @@ class NativeNode:
         with self.store.transaction() as conn:
             state, registry = self._load(conn)
             registry.mint(address, value, reason="testnet faucet")
+            conn.execute(
+                "INSERT INTO faucet_mints(account, amount, height) VALUES(?, ?, ?)",
+                (bytes(address), units.format_amount(value), int(state["height"])),
+            )
             self._save_state(
                 conn, registry, height=int(state["height"]), day=int(state["current_day"])
             )
@@ -1503,6 +1515,11 @@ class NativeNode:
                 (height, day),
             )
             conn.execute(
+                "UPDATE treasury_payouts SET status = 'frozen', frozen_height = ? "
+                "WHERE day = ? AND status = 'pending'",
+                (height, day),
+            )
+            conn.execute(
                 "INSERT INTO frozen_days(day, frozen_height) VALUES(?, ?)",
                 (day, height),
             )
@@ -1619,6 +1636,12 @@ class NativeNode:
                         "rollback would orphan persisted audited work; choose a "
                         "height whose snapshot contains every work beneficiary"
                     )
+            for row in conn.execute("SELECT DISTINCT account FROM treasury_payouts").fetchall():
+                if not registry.exists(bytes(row["account"])):
+                    raise RollbackRefused(
+                        "rollback would orphan persisted treasury payout; choose a "
+                        "height whose snapshot contains the treasury account"
+                    )
             conn.execute(
                 "UPDATE blocks SET canonical = 0 WHERE canonical = 1 AND height > ?",
                 (height,),
@@ -1640,11 +1663,20 @@ class NativeNode:
                 (height,),
             )
             conn.execute(
+                "UPDATE treasury_payouts SET status = 'pending', frozen_height = NULL, "
+                "confirmed_height = NULL "
+                "WHERE frozen_height IS NOT NULL AND frozen_height > ?",
+                (height,),
+            )
+            conn.execute(
                 "UPDATE treasury_payouts SET status = 'frozen', confirmed_height = NULL "
                 "WHERE status = 'confirmed' AND confirmed_height > ?",
                 (height,),
             )
             conn.execute("DELETE FROM frozen_days WHERE frozen_height > ?", (height,))
+            # Mints recorded at state height >= target are absent from the
+            # target snapshot (they would have entered block target+1 or later).
+            conn.execute("DELETE FROM faucet_mints WHERE height >= ?", (height,))
             self._save_state(
                 conn,
                 registry,
@@ -1714,6 +1746,14 @@ class NativeNode:
                 balances += balance
             fees = registry.fees_collected
             supply = registry.minted - registry.burned
+            faucet = units.ZERO
+            for row in conn.execute("SELECT amount FROM faucet_mints").fetchall():
+                faucet += Decimal(str(row["amount"]))
+            ledger = conn.execute(
+                "SELECT value FROM meta WHERE key = 'mint_source_ledger'"
+            ).fetchone()
+            complete = ledger is not None and str(ledger["value"]) == "complete"
+            attributed = faucet + confirmed + confirmed_treasury
             return {
                 "network": self.network,
                 "clock_mode": self.clock_mode,
@@ -1731,4 +1771,13 @@ class NativeNode:
                 "pending_in_total_supply": False,
                 "identity": "available_balances + fees_collected == total_supply",
                 "reconciled": balances + fees == supply,
+                "faucet_minted": units.format_amount(faucet),
+                "mint_source_identity": (
+                    "minted == faucet_minted + confirmed_rewards + confirmed_treasury and burned == 0"
+                ),
+                # None: legacy database predates the faucet ledger, cannot attribute.
+                "mint_sources_reconciled": (
+                    (registry.minted == attributed and registry.burned == units.ZERO)
+                    if complete else None
+                ),
             }

@@ -51,6 +51,9 @@ def transaction_view(node, txid: str) -> dict:
 
 class NativeRequestHandler(BaseHTTPRequestHandler):
     server_version = "YukiTestRPC/0.1"
+    # Bound every socket read/write (request line and headers included) so an
+    # idle or stalled client cannot pin a handler thread indefinitely.
+    timeout = 30
 
     def log_message(self, *args):
         pass

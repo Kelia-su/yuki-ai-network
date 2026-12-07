@@ -1,0 +1,12 @@
+{
+  "url": "http://127.0.0.1:8001",
+  "wallet": "D:/YukiRuntime/miner/worker.yukibak",
+  "password_env": "YUKI_MINER_PASSPHRASE",
+  "workdir": "D:/YukiRuntime/miner/jobs",
+  "threads": 1,
+  "key_version": 1,
+  "allow_lan": false,
+  "max_seconds": 7200,
+  "status_interval": 10,
+  "retry_pause": 2
+}

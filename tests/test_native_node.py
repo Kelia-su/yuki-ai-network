@@ -521,3 +521,129 @@ def test_immediate_rotation_persists_and_old_key_is_stale(tmp_path):
     restarted = make_node(db, producer=producer)
     assert restarted.account(alice).key_version == 2
     assert restarted.account(alice).next_nonce == 2
+
+
+def test_rollback_below_seal_height_reverts_treasury_and_refreezes_together(tmp_path):
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    alice_key = HybridKeyPair.generate()
+    treasury_key = HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
+    )
+    node = make_node(
+        db,
+        producer=producer,
+        window_cap=Decimal("10"),
+        treasury_account=treasury,
+    )
+    alice = register(node, alice_key)
+    assert register(node, treasury_key) == treasury
+    node.produce_block()  # height 1: snapshot contains alice and treasury
+    node.produce_block()  # height 2: seal happens here
+
+    task = add_task(node, "sealed-rollback-task", alice, step_start=0)
+    audited_work(node, task["task_id"], alice, day=0, window="w-seal")
+    node.advance_test_clock(8)
+    node.resolve_disputes(0)
+    node.seal_training_window(0, "w-seal", window_cap=Decimal("10"))
+    for _ in range(4):  # heights 3..6
+        node.produce_block()
+    assert node.account(alice).balance == Decimal("9.9")
+    assert node.account(treasury).balance == Decimal("0.1")
+
+    node.rollback_to(1)
+    assert node.account(alice).balance == units.ZERO
+    assert node.account(treasury).balance == units.ZERO
+    pending_state = node.reconcile()
+    assert Decimal(pending_state["pending_rewards"]) == Decimal("9.9")
+    assert Decimal(pending_state["pending_treasury"]) == Decimal("0.1")
+    assert Decimal(pending_state["frozen_rewards"]) == units.ZERO
+    assert Decimal(pending_state["frozen_treasury"]) == units.ZERO
+    assert pending_state["reconciled"] is True
+
+    # Without re-freezing day 0, neither user rewards nor treasury may mint.
+    for _ in range(5):
+        node.produce_block()
+    assert node.account(alice).balance == units.ZERO
+    assert node.account(treasury).balance == units.ZERO
+
+    node.rollback_to(1)
+    node.freeze_day(0)
+    frozen_state = node.reconcile()
+    assert Decimal(frozen_state["frozen_rewards"]) == Decimal("9.9")
+    assert Decimal(frozen_state["frozen_treasury"]) == Decimal("0.1")
+    for _ in range(3):
+        node.produce_block()
+    assert node.account(alice).balance == units.ZERO
+    assert node.account(treasury).balance == units.ZERO
+    node.produce_block()
+    assert node.account(alice).balance == Decimal("9.9")
+    assert node.account(treasury).balance == Decimal("0.1")
+    confirmed_state = node.reconcile()
+    assert Decimal(confirmed_state["total_supply"]) == Decimal("10")
+    assert confirmed_state["reconciled"] is True
+
+
+def test_mint_sources_reconcile_faucet_rewards_and_treasury_across_rollback(tmp_path):
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    alice_key, treasury_key = HybridKeyPair.generate(), HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
+    )
+    node = make_node(db, producer=producer, window_cap=Decimal("10"), treasury_account=treasury)
+    alice = register(node, alice_key)
+    assert register(node, treasury_key) == treasury
+
+    def check(expected_faucet, expected_minted):
+        state = node.reconcile()
+        assert state["reconciled"] is True
+        assert state["mint_sources_reconciled"] is True
+        assert Decimal(state["faucet_minted"]) == Decimal(expected_faucet)
+        assert Decimal(state["minted"]) == Decimal(expected_minted)
+
+    check("0", "0")
+    node.testnet_faucet(alice, Decimal("3"))  # recorded at state height 0
+    node.produce_block()  # height 1 snapshot includes the faucet mint
+    check("3", "3")
+    node.testnet_faucet(alice, Decimal("2"))  # recorded at height 1, enters block 2
+    node.produce_block()  # height 2
+    check("5", "5")
+
+    task = add_task(node, "mint-source-task", alice, step_start=0)
+    audited_work(node, task["task_id"], alice, day=0, window="w-mint")
+    node.advance_test_clock(8)
+    node.resolve_disputes(0)
+    node.seal_training_window(0, "w-mint", window_cap=Decimal("10"))
+    for _ in range(4):  # heights 3..6 confirm 9.9 reward + 0.1 treasury
+        node.produce_block()
+    check("5", "15")
+
+    node.rollback_to(1)  # drops the second faucet mint and both confirmations
+    check("3", "3")
+    node.freeze_day(0)
+    for _ in range(4):
+        node.produce_block()
+    check("3", "13")
+
+    restarted = make_node(db, producer=producer)
+    assert restarted.reconcile()["mint_sources_reconciled"] is True
+    restarted.store.close()
+
+
+def test_legacy_database_without_faucet_ledger_is_not_claimed_reconciled(tmp_path):
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    node = make_node(db, producer=producer)
+    alice = register(node, HybridKeyPair.generate())
+    node.testnet_faucet(alice, Decimal("4"))
+    with node.store.transaction() as conn:  # emulate a pre-ledger database
+        conn.execute("DELETE FROM faucet_mints")
+        conn.execute("DELETE FROM meta WHERE key = 'mint_source_ledger'")
+    node.store.close()
+    legacy = make_node(db, producer=producer)
+    state = legacy.reconcile()
+    assert state["reconciled"] is True
+    assert state["mint_sources_reconciled"] is None
+    legacy.store.close()

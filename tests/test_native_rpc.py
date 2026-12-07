@@ -7,7 +7,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from yuki import SIGNATURE_SUITE, canonical
+from yuki import SIGNATURE_SUITE, canonical, units
 from yuki.accounts import TransferEnvelope, registration_message
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode
@@ -91,3 +91,79 @@ def test_rpc_signed_transfer_inclusion_restart_and_reorg(tmp_path):
 def test_rpc_loopback_only(tmp_path):
     with pytest.raises(ValueError):
         make_server(None, "0.0.0.0")
+
+
+def test_sandbox_withdrawal_lifecycle_reorg_resend_and_identity_pin(tmp_path):
+    producer = HybridKeyPair.generate()
+    node = NativeNode(tmp_path / "rpc.db", network="yuki-testnet", producer_key=producer)
+    other = NativeNode(tmp_path / "other.db", network="yuki-testnet",
+                       producer_key=HybridKeyPair.generate())
+    server = make_server(node)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = "http://127.0.0.1:" + str(server.server_port)
+
+    def register(key):
+        proof = key.sign(registration_message(key.public_key, network=node.network,
+                         suite=SIGNATURE_SUITE, activation_height=node.status()["height"]),
+                         ctx=canonical.MLDSA_CTX_POP)
+        return node.register(key.public_key, proof)
+
+    sandbox = None
+    try:
+        hot_key, user_key = HybridKeyPair.generate(), HybridKeyPair.generate()
+        hot, user = register(hot_key), register(user_key)
+        node.testnet_faucet(hot, Decimal("10"))
+        node.produce_block()  # height 1 snapshot: accounts and hot-wallet funding
+        envelope = TransferEnvelope(sender=hot, recipient=user, amount=Decimal("4"),
+                                    fee=Decimal("0"), nonce=0, expiry_height=100, key_version=1)
+        signature = hot_key.sign(envelope.signing_message(), ctx=envelope.signing_ctx())
+        sandbox = ExchangeSandbox(tmp_path / "exchange.db", base, confirmations=2)
+        txid = sandbox.enqueue_withdrawal("w-1", envelope.to_bytes().hex(), signature.to_bytes().hex())
+        assert sandbox.observe_withdrawal("w-1")["state"] == "queued"
+        assert sandbox.broadcast("w-1")["txid"] == txid
+        assert sandbox.observe_withdrawal("w-1")["state"] == "accepted"
+        node.produce_block()  # height 2 includes it
+        seen = sandbox.observe_withdrawal("w-1")
+        assert seen["state"] == "included" and seen["confirmations"] == 1
+        node.produce_block()
+        confirmed = sandbox.observe_withdrawal("w-1")
+        assert confirmed["state"] == "confirmed" and confirmed["block_hash"] == seen["block_hash"]
+        # A lost-response retry must not regress an observed confirmation.
+        sandbox.broadcast("w-1")
+        assert sandbox.db.execute("SELECT state FROM withdrawals WHERE request_id='w-1'").fetchone()[0] == "confirmed"
+
+        node.rollback_to(1)
+        reverted = sandbox.observe_withdrawal("w-1")
+        assert reverted["state"] == "reverted" and reverted["confirmations"] == 0
+        assert node.account(user).balance == units.ZERO
+        assert sandbox.broadcast("w-1")["txid"] == txid  # original bytes only
+        assert sandbox.observe_withdrawal("w-1")["state"] == "accepted"
+        node.produce_block()
+        node.produce_block()
+        assert sandbox.observe_withdrawal("w-1")["state"] == "confirmed"
+        assert node.account(user).balance == Decimal("4")
+        state = node.reconcile()
+        assert state["reconciled"] is True and state["mint_sources_reconciled"] is True
+        assert sandbox.observe_deposit(txid, user.hex())["state"] == "credited"
+
+        # A different chain behind the same loopback port must not be observed.
+        before = sandbox.db.execute("SELECT * FROM withdrawals").fetchall()
+        server.node = other
+        with pytest.raises(ValueError, match="identity changed"):
+            sandbox.observe_withdrawal("w-1")
+        with pytest.raises(ValueError, match="identity changed"):
+            sandbox.observe_deposit(txid, user.hex())
+        with pytest.raises(ValueError, match="identity changed"):
+            sandbox.broadcast("w-1")
+        assert sandbox.db.execute("SELECT * FROM withdrawals").fetchall() == before
+        server.node = node
+        assert sandbox.observe_withdrawal("w-1")["state"] == "confirmed"
+    finally:
+        if sandbox is not None:
+            sandbox.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        node.store.close()
+        other.store.close()

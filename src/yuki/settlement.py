@@ -419,7 +419,10 @@ class SettlementEngine:
         if cap_override is None:
             cap = day_cap
         else:
-            cap = units.floor8(cap_override)
+            raw_cap = units.as_decimal(cap_override)
+            if not raw_cap.is_finite() or raw_cap < units.ZERO:
+                raise SettlementError("cap_override must be finite and non-negative")
+            cap = units.floor8(raw_cap)
             if cap > day_cap:
                 raise SettlementError(
                     f"window cap {units.format_amount(cap)} exceeds the day cap "
@@ -731,8 +734,9 @@ class ExecutionLedger:
         if instruction.status not in (STATUS_PENDING, STATUS_CONFIRMED):
             raise ExecutionError(f"cannot revert instruction in state {instruction.status}")
         self.registry.burn(instruction.account, instruction.amount)
-        self.supply.pending -= instruction.amount
-        if instruction.status == STATUS_CONFIRMED:
+        if instruction.status == STATUS_PENDING:
+            self.supply.pending -= instruction.amount
+        else:
             if instruction.pool.startswith("treasury:"):
                 self.supply.contribution_treasury -= instruction.amount
             else:

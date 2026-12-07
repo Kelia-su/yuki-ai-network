@@ -1,0 +1,1055 @@
+"""Local process launcher for the single-producer native testnet node.
+
+This is a **local test harness**, not a production service.  It only accepts
+``yuki-testnet``/``yuki-devnet``, binds an IPv4 loopback address, and keeps the
+SQLite database plus the producer backup on local absolute paths.  The producer
+key is recovered from the encrypted backup; no plaintext seed is ever written.
+
+Commands are mutually exclusive with a running ``serve`` process through an
+OS-held file lock, so two processes cannot append blocks at the same time.
+``status`` is read-only: it prefers HTTP and otherwise opens the database in
+SQLite ``mode=ro`` without deriving or generating any key.
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import hashlib
+import hmac
+import ipaddress
+import json
+import math
+import os
+import signal
+import sqlite3
+import sys
+import tempfile
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
+
+from . import units
+from .crypto.backup import (
+    BackupError,
+    decrypt_backup,
+    encrypt_backup,
+    inspect_backup,
+    read_backup,
+    write_backup,
+)
+from .crypto.wallet import Wallet
+from .native_node import NativeNode
+from .native_rpc import make_server
+from .node_store import SUPPORTED_NETWORKS, NodeStoreError
+
+DEFAULT_DATA_DIR = r"D:\YukiRuntime"
+DEFAULT_PASSWORD_ENV = "YUKI_NODE_PASSPHRASE"
+CONFIG_NAME = "node-config.json"
+RUNTIME_NAME = "node-runtime.json"
+LOCK_NAME = "node.lock"
+CONFIG_VERSION = 1
+
+
+class NodeCliError(RuntimeError):
+    """A local operator error with a safe message (never a secret)."""
+
+
+# -- paths and config ------------------------------------------------------
+
+
+def _local_dir(value, field: str) -> Path:
+    text = str(value).strip()
+    if not text:
+        raise NodeCliError(f"{field} must not be empty")
+    if text.startswith("\\\\") or text.startswith("//"):
+        raise NodeCliError(f"{field} must not be a UNC path")
+    if text.lower().startswith("file:"):
+        raise NodeCliError(f"{field} must be a filesystem path, not a SQLite URI")
+    candidate = Path(text).expanduser()
+    if not candidate.is_absolute():
+        raise NodeCliError(f"{field} must be an absolute local path")
+    return candidate
+
+
+def _local_file(value, field: str) -> Path:
+    candidate = _local_dir(value, field)
+    if candidate.name in ("", ".", ".."):
+        raise NodeCliError(f"{field} must name a file")
+    return candidate
+
+
+def _config_path(data_dir) -> Path:
+    return _local_dir(data_dir, "data directory") / CONFIG_NAME
+
+
+def _read_json(path: Path):
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError as exc:
+        raise NodeCliError(f"missing file: {path}") from exc
+    except (OSError, ValueError) as exc:
+        raise NodeCliError(f"cannot read {path}: {exc}") from exc
+
+
+def _write_json_atomic(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(value, handle, indent=2, sort_keys=True, default=_json_default)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(tmp_name, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _json_default(value):
+    if isinstance(value, Decimal):
+        return units.format_amount(value)
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).hex()
+    if isinstance(value, Path):
+        return str(value)
+    raise TypeError(f"cannot serialise {type(value).__name__}")
+
+
+def _print_json(value) -> None:
+    print(json.dumps(value, indent=2, sort_keys=True, default=_json_default), flush=True)
+
+
+def _parse_treasury(value) -> bytes | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if text.startswith(("0x", "0X")):
+        text = text[2:]
+    if len(text) != 64:
+        raise NodeCliError("treasury account must be a 32-byte public address in hex")
+    try:
+        return bytes.fromhex(text)
+    except ValueError as exc:
+        raise NodeCliError("treasury account must be valid hex") from exc
+
+
+def _parse_window_cap(value) -> tuple[Decimal | None, str]:
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return None, "auto"
+    try:
+        cap = units.floor8(units.parse(value, field="window_cap"))
+    except (ValueError, TypeError) as exc:
+        raise NodeCliError(f"invalid window cap: {exc}") from exc
+    if cap <= units.ZERO:
+        raise NodeCliError("window cap must be positive")
+    return cap, units.format_amount(cap)
+
+
+def _parse_interval(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise NodeCliError("auto block interval must be a number of seconds")
+    interval = float(value)
+    if not math.isfinite(interval) or interval < 0:
+        raise NodeCliError("auto block interval must be zero or positive")
+    return interval
+
+
+def _parse_rpc(host, port, *, allow_lan=False) -> tuple[str, int]:
+    try:
+        address = ipaddress.IPv4Address(str(host))
+    except ValueError as exc:
+        raise NodeCliError("RPC host must be a literal IPv4 address") from exc
+    if not address.is_loopback:
+        if not allow_lan:
+            raise NodeCliError("RPC host must be an IPv4 loopback address")
+        from .text_dispatch import validate_endpoint
+        validate_endpoint(f"http://{address}:1", allow_lan=True)
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+        raise NodeCliError("RPC port must be an integer between 0 and 65535")
+    return str(address), port
+
+
+class NodeConfig:
+    __slots__ = (
+        "path",
+        "data_dir",
+        "network",
+        "database",
+        "backup",
+        "wallet_account",
+        "producer_public",
+        "treasury_account",
+        "window_cap",
+        "window_cap_text",
+        "auto_block_interval",
+        "host",
+        "port",
+        "backup_sha256",
+        "backup_header",
+    )
+
+    def __init__(self, **values) -> None:
+        for name in self.__slots__:
+            setattr(self, name, values[name])
+
+
+def _load_config(data_dir) -> NodeConfig:
+    path = _config_path(data_dir)
+    raw = _read_json(path)
+    if not isinstance(raw, dict):
+        raise NodeCliError("node config must be a JSON object")
+    if raw.get("config_version") != CONFIG_VERSION:
+        raise NodeCliError("unsupported node config version")
+    network = raw.get("network")
+    if network not in SUPPORTED_NETWORKS:
+        raise NodeCliError(
+            f"network must be one of {SUPPORTED_NETWORKS}, got {network!r}"
+        )
+    database = _local_file(raw.get("database"), "database path")
+    backup = _local_file(raw.get("backup"), "backup path")
+    if database == backup:
+        raise NodeCliError("database and backup paths must differ")
+    account = raw.get("wallet_account")
+    if not isinstance(account, str) or not account.strip():
+        raise NodeCliError("wallet account label must not be empty")
+    producer = raw.get("producer_public")
+    if not isinstance(producer, str) or not producer:
+        raise NodeCliError("config is missing the public producer key")
+    try:
+        bytes.fromhex(producer)
+    except ValueError as exc:
+        raise NodeCliError("config producer key is not valid hex") from exc
+    treasury = _parse_treasury(raw.get("treasury_account"))
+    window_cap, window_cap_text = _parse_window_cap(raw.get("window_cap"))
+    interval = _parse_interval(raw.get("auto_block_interval"))
+    rpc = raw.get("rpc")
+    if not isinstance(rpc, dict):
+        raise NodeCliError("config is missing the RPC section")
+    host, port = _parse_rpc(rpc.get("host"), rpc.get("port"))
+    digest = raw.get("backup_sha256")
+    if not isinstance(digest, str) or len(digest) != 64:
+        raise NodeCliError("config is missing the backup digest")
+    try:
+        bytes.fromhex(digest)
+    except ValueError as exc:
+        raise NodeCliError("config backup digest is not valid hex") from exc
+    header = raw.get("backup_header")
+    if not isinstance(header, dict):
+        raise NodeCliError("config is missing the backup metadata")
+    return NodeConfig(
+        path=path,
+        data_dir=path.parent,
+        network=network,
+        database=database,
+        backup=backup,
+        wallet_account=account,
+        producer_public=producer,
+        treasury_account=treasury,
+        window_cap=window_cap,
+        window_cap_text=window_cap_text,
+        auto_block_interval=interval,
+        host=host,
+        port=port,
+        backup_sha256=digest,
+        backup_header=header,
+    )
+
+
+def _summary(cfg: NodeConfig) -> dict:
+    return {
+        "network": cfg.network,
+        "database": str(cfg.database),
+        "backup": str(cfg.backup),
+        "wallet_account": cfg.wallet_account,
+        "producer_public": cfg.producer_public,
+        "treasury_account": (
+            None if cfg.treasury_account is None else cfg.treasury_account.hex()
+        ),
+        "window_cap": cfg.window_cap_text,
+        "auto_block_interval": cfg.auto_block_interval,
+        "rpc": {"host": cfg.host, "port": cfg.port},
+        "backup_sha256": cfg.backup_sha256,
+        "backup_present": cfg.backup.exists(),
+    }
+
+
+def _verify_backup_metadata(cfg: NodeConfig) -> None:
+    if not cfg.backup.is_file():
+        raise NodeCliError(f"producer backup is missing: {cfg.backup}")
+    try:
+        blob = read_backup(cfg.backup)
+        header = inspect_backup(blob)
+    except (OSError, BackupError) as exc:
+        raise NodeCliError(f"producer backup is not usable: {exc}") from exc
+    digest = hashlib.sha256(blob).hexdigest()
+    if not hmac.compare_digest(digest, cfg.backup_sha256):
+        raise NodeCliError("producer backup does not match the config digest")
+    if header != cfg.backup_header:
+        raise NodeCliError("producer backup metadata does not match the config")
+    if header.get("network") != cfg.network:
+        raise NodeCliError("producer backup network does not match the config")
+    if header.get("account") != cfg.wallet_account:
+        raise NodeCliError("producer backup account does not match the config")
+    if header.get("format_version") != 1:
+        raise NodeCliError("unsupported producer backup format")
+    cipher = header.get("cipher")
+    if not isinstance(cipher, dict) or cipher.get("name") != "aes-256-gcm":
+        raise NodeCliError("producer backup does not use aes-256-gcm")
+    kdf = header.get("kdf")
+    if not isinstance(kdf, dict):
+        raise NodeCliError("producer backup is missing KDF metadata")
+
+
+# -- database access (read-only for status) --------------------------------
+
+
+def _connect_readonly(path: Path) -> sqlite3.Connection:
+    if not path.is_file():
+        raise NodeCliError(
+            f"node database does not exist: {path}; run `init` first"
+        )
+    try:
+        conn = sqlite3.connect(
+            path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5
+        )
+    except sqlite3.Error as exc:
+        raise NodeCliError(f"cannot open node database read-only: {exc}") from exc
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _read_db_meta(cfg: NodeConfig) -> dict:
+    conn = _connect_readonly(cfg.database)
+    try:
+        try:
+            rows = conn.execute("SELECT key, value FROM meta").fetchall()
+        except sqlite3.Error as exc:
+            raise NodeCliError(
+                "database is not an initialized native node"
+            ) from exc
+        meta = {str(row["key"]): str(row["value"]) for row in rows}
+    finally:
+        conn.close()
+    if meta.get("schema_version") is None:
+        raise NodeCliError("database is not an initialized native node")
+    if meta.get("network") != cfg.network:
+        raise NodeCliError(
+            f"database network {meta.get('network')!r} does not match "
+            f"config network {cfg.network!r}"
+        )
+    if meta.get("producer_public") != cfg.producer_public:
+        raise NodeCliError(
+            "database producer does not match the configured producer key"
+        )
+    return meta
+
+
+def _db_status(cfg: NodeConfig) -> dict:
+    meta = _read_db_meta(cfg)
+    if meta.get("chain_id") is None:
+        raise NodeCliError("database is missing the chain id")
+    conn = _connect_readonly(cfg.database)
+    try:
+        state = conn.execute("SELECT * FROM node_state WHERE id = 1").fetchone()
+        if state is None:
+            raise NodeCliError("database has no node state")
+        head = conn.execute(
+            "SELECT height, hash FROM blocks WHERE canonical = 1 "
+            "ORDER BY height DESC LIMIT 1"
+        ).fetchone()
+        counts = {
+            "blocks": conn.execute(
+                "SELECT COUNT(*) AS n FROM blocks WHERE canonical = 1"
+            ).fetchone()["n"],
+            "active_transactions": conn.execute(
+                "SELECT COUNT(*) AS n FROM transactions WHERE status = 'active'"
+            ).fetchone()["n"],
+            "works": conn.execute("SELECT COUNT(*) AS n FROM works").fetchone()["n"],
+            "rewards": conn.execute("SELECT COUNT(*) AS n FROM rewards").fetchone()["n"],
+        }
+        height = int(state["height"])
+        day = int(state["current_day"])
+        head_value = (
+            None
+            if head is None
+            else {"height": int(head["height"]), "hash": str(head["hash"])}
+        )
+    finally:
+        conn.close()
+    return {
+        "network": cfg.network,
+        "mode": "native-testnet",
+        "production": False,
+        "chain_id": int(meta["chain_id"]),
+        "height": height,
+        "day": day,
+        "clock_mode": "manual-test-clock",
+        "manual_clock": True,
+        "producer": meta["producer_public"],
+        "window_cap": meta.get("window_cap"),
+        "treasury_account": meta.get("treasury_account") or None,
+        "head": head_value,
+        **counts,
+    }
+
+
+# -- process lock ----------------------------------------------------------
+
+
+@contextmanager
+def _process_lock(path: Path):
+    """Hold an OS file lock for the lifetime of one serve/management command."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+b")
+    acquired = False
+    try:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquired = True
+        except OSError as exc:
+            raise NodeCliError(
+                "another node_cli process holds the node lock; stop `serve` first"
+            ) from exc
+        yield
+    finally:
+        if acquired:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        handle.close()
+
+
+# -- passwords and wallet recovery ----------------------------------------
+
+
+def _read_password(env_name: str | None, *, confirm: bool) -> str:
+    if env_name:
+        value = os.environ.get(env_name)
+        if value is not None:
+            if not value:
+                raise NodeCliError(
+                    f"password environment variable {env_name} is empty"
+                )
+            return value
+    if not sys.stdin.isatty():
+        if env_name:
+            raise NodeCliError(
+                f"no password supplied: set {env_name} or run interactively"
+            )
+        raise NodeCliError("no password supplied: run interactively")
+    first = getpass.getpass("Node password: ")
+    if not first:
+        raise NodeCliError("password must not be empty")
+    if confirm:
+        again = getpass.getpass("Repeat password: ")
+        if first != again:
+            raise NodeCliError("passwords do not match")
+    return first
+
+
+def _open_node(cfg: NodeConfig, password: str) -> NativeNode:
+    try:
+        blob = read_backup(cfg.backup)
+        seed = decrypt_backup(blob, password)
+    except (OSError, BackupError) as exc:
+        raise NodeCliError(f"cannot unlock producer backup: {exc}") from exc
+    wallet = Wallet(seed, account=cfg.wallet_account, network=cfg.network)
+    key_pair = wallet.key_pair(1)
+    public = key_pair.public_key.to_bytes().hex()
+    if not hmac.compare_digest(public, cfg.producer_public):
+        raise NodeCliError("recovered producer does not match the configured key")
+    _read_db_meta(cfg)
+    return NativeNode(
+        cfg.database,
+        network=cfg.network,
+        producer_key=key_pair,
+        window_cap=cfg.window_cap,
+        treasury_account=cfg.treasury_account,
+    )
+
+
+# -- runtime state and HTTP ------------------------------------------------
+
+
+def _runtime_info(cfg: NodeConfig) -> dict | None:
+    path = cfg.data_dir / RUNTIME_NAME
+    if not path.is_file():
+        return None
+    try:
+        raw = _read_json(path)
+        if not isinstance(raw, dict):
+            return None
+        host, port = _parse_rpc(raw.get("host"), raw.get("port"), allow_lan=bool(raw.get("allow_lan")))
+        if raw.get("network") != cfg.network:
+            return None
+        if raw.get("database") != str(cfg.database):
+            return None
+        return {
+            "pid": int(raw.get("pid")),
+            "host": host,
+            "port": port,
+            "network": raw.get("network"),
+            "database": raw.get("database"),
+            "text_dispatch": bool(raw.get("text_dispatch")),
+            "started_at": raw.get("started_at"),
+        }
+    except (NodeCliError, OSError, ValueError, TypeError):
+        return None
+
+
+def _http_json(host: str, port: int, path: str) -> dict:
+    url = f"http://{host}:{port}{path}"
+    try:
+        with urlopen(url, timeout=3) as response:
+            if response.status != 200:
+                raise NodeCliError(f"HTTP {path} returned {response.status}")
+            value = json.load(response)
+    except (URLError, OSError, ValueError) as exc:
+        raise NodeCliError(f"HTTP {path} failed: {exc}") from exc
+    if not isinstance(value, dict):
+        raise NodeCliError(f"HTTP {path} did not return a JSON object")
+    return value
+
+
+def _remove_runtime_if_ours(path: Path) -> None:
+    try:
+        raw = _read_json(path)
+        if isinstance(raw, dict) and int(raw.get("pid")) == os.getpid():
+            path.unlink()
+    except (NodeCliError, OSError, TypeError, ValueError):
+        pass
+
+
+# -- serve lifecycle -------------------------------------------------------
+
+
+def _install_stop_handlers(stop: threading.Event) -> dict:
+    previous = {}
+
+    def handler(_signum, _frame):
+        stop.set()
+
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            previous[sig] = signal.signal(sig, handler)
+        except (OSError, ValueError):
+            pass
+    return previous
+
+
+def _restore_handlers(previous: dict) -> None:
+    for sig, handler in previous.items():
+        try:
+            signal.signal(sig, handler)
+        except (OSError, ValueError):
+            pass
+
+
+def _auto_block_loop(node: NativeNode, interval: float, stop: threading.Event) -> None:
+    while not stop.wait(interval):
+        try:
+            block = node.produce_block()
+            print(
+                json.dumps(
+                    {"event": "auto-block", "height": block.get("height")},
+                    sort_keys=True,
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
+        except Exception as exc:  # keep serving; report the local failure
+            print(f"auto-block failed: {exc}", file=sys.stderr, flush=True)
+
+
+# -- commands --------------------------------------------------------------
+
+
+def cmd_init(args) -> int:
+    data_dir = _local_dir(args.data_dir, "data directory")
+    network = args.network
+    if network not in SUPPORTED_NETWORKS:
+        raise NodeCliError(
+            f"network must be one of {SUPPORTED_NETWORKS}, got {network!r}"
+        )
+    account = str(args.wallet_account).strip()
+    if not account:
+        raise NodeCliError("wallet account label must not be empty")
+    treasury = _parse_treasury(args.treasury)
+    window_cap, window_cap_text = _parse_window_cap(args.window_cap)
+    interval = _parse_interval(args.auto_block_interval)
+    host, port = _parse_rpc(args.host, args.port)
+    database = data_dir / f"{network.split('-', 1)[1]}.db"
+    backup = data_dir / "producer.yukibak"
+    config_path = data_dir / CONFIG_NAME
+    existing = [path for path in (config_path, database, backup) if path.exists()]
+    if existing:
+        names = ", ".join(str(path) for path in existing)
+        raise NodeCliError(f"refusing to overwrite existing node paths: {names}")
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with _process_lock(data_dir / LOCK_NAME):
+        existing = [path for path in (config_path, database, backup) if path.exists()]
+        if existing:
+            names = ", ".join(str(path) for path in existing)
+            raise NodeCliError(f"refusing to overwrite existing node paths: {names}")
+        password = _read_password(args.password_env, confirm=True)
+        wallet = Wallet.generate(account=account, network=network)
+        key_pair = wallet.key_pair(1)
+        producer_public = key_pair.public_key.to_bytes().hex()
+        blob = encrypt_backup(
+            wallet.export_master_seed(),
+            password,
+            network=network,
+            account=account,
+        )
+        header = inspect_backup(blob)
+        digest = hashlib.sha256(blob).hexdigest()
+        try:
+            write_backup(backup, blob)
+            try:
+                os.chmod(backup, 0o600)
+            except OSError:
+                pass
+            node = NativeNode(
+                database,
+                network=network,
+                producer_key=key_pair,
+                window_cap=window_cap,
+                treasury_account=treasury,
+            )
+            node.store.close()
+            config = {
+                "config_version": CONFIG_VERSION,
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "network": network,
+                "database": str(database),
+                "backup": str(backup),
+                "wallet_account": account,
+                "producer_public": producer_public,
+                "backup_sha256": digest,
+                "backup_header": header,
+                "treasury_account": (
+                    None if treasury is None else treasury.hex()
+                ),
+                "window_cap": window_cap_text,
+                "auto_block_interval": interval,
+                "rpc": {"host": host, "port": port},
+            }
+            _write_json_atomic(config_path, config)
+        except BaseException:
+            for path in (config_path, database, backup):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            raise
+
+    _print_json(
+        {
+            "created": True,
+            "network": network,
+            "database": str(database),
+            "backup": str(backup),
+            "wallet_account": account,
+            "producer_public": producer_public,
+            "treasury_account": None if treasury is None else treasury.hex(),
+            "window_cap": window_cap_text,
+            "auto_block_interval": interval,
+            "rpc": {"host": host, "port": port},
+            "backup_sha256": digest,
+        }
+    )
+    return 0
+
+
+def _text_dispatch_module():
+    try:
+        from . import text_dispatch as module
+    except (ImportError, OSError) as exc:
+        raise NodeCliError(f"text dispatch is unavailable: {exc}") from exc
+    return module
+
+
+def cmd_serve(args) -> int:
+    cfg = _load_config(args.data_dir)
+    host, port = _parse_rpc(args.host or cfg.host, cfg.port if args.port is None else args.port,
+                            allow_lan=args.allow_lan)
+    if args.allow_lan and not args.text_dispatch:
+        raise NodeCliError("LAN mode requires --text-dispatch")
+    password = _read_password(args.password_env, confirm=False)
+    with _process_lock(cfg.data_dir / LOCK_NAME):
+        _verify_backup_metadata(cfg)
+        node = _open_node(cfg, password)
+        stop = threading.Event()
+        auto_thread = None
+        server = None
+        previous = {}
+        try:
+            if args.text_dispatch:
+                # Import lazily: the native node must not require the text/torch
+                # stack unless text dispatch is explicitly requested.
+                text_dispatch_module = _text_dispatch_module()
+
+                coordinator = text_dispatch_module.TextCoordinator(
+                    node, cfg.data_dir / "text-dispatch"
+                )
+                server = text_dispatch_module.make_server(
+                    coordinator, host=host, port=port, allow_lan=args.allow_lan
+                )
+            else:
+                server = make_server(node, host=host, port=port)
+            # Wait for in-flight handlers before closing the database.
+            server.daemon_threads = False
+            server.timeout = 0.5
+            runtime = {
+                "pid": os.getpid(),
+                "host": host,
+                "port": server.server_port,
+                "network": cfg.network,
+                "database": str(cfg.database),
+                "text_dispatch": bool(args.text_dispatch),
+                "allow_lan": bool(args.allow_lan),
+                "started_at": datetime.now(timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+            }
+            _write_json_atomic(cfg.data_dir / RUNTIME_NAME, runtime)
+            _print_json(
+                {
+                    "event": "listening",
+                    "host": host,
+                    "port": server.server_port,
+                    "network": cfg.network,
+                    "database": str(cfg.database),
+                    "producer": cfg.producer_public,
+                    "text_dispatch": bool(args.text_dispatch),
+                    "auto_block_interval": cfg.auto_block_interval,
+                }
+            )
+            if cfg.auto_block_interval > 0:
+                auto_thread = threading.Thread(
+                    target=_auto_block_loop,
+                    args=(node, cfg.auto_block_interval, stop),
+                    name="yuki-auto-block",
+                    daemon=True,
+                )
+                auto_thread.start()
+            previous = _install_stop_handlers(stop)
+            while not stop.is_set():
+                server.handle_request()
+        finally:
+            stop.set()
+            if auto_thread is not None:
+                auto_thread.join(timeout=10)
+            if server is not None:
+                server.server_close()
+            node.store.close()
+            _remove_runtime_if_ours(cfg.data_dir / RUNTIME_NAME)
+            _restore_handlers(previous)
+    return 0
+
+
+def cmd_status(args) -> int:
+    cfg = _load_config(args.data_dir)
+    if cfg.backup.is_file():
+        # Header/digest checks are read-only and need no password; the seed is
+        # only decrypted by serve/management commands.
+        _verify_backup_metadata(cfg)
+    summary = _summary(cfg)
+    runtime = _runtime_info(cfg)
+    node = None
+    source = "database"
+    running = False
+    stale = runtime is not None
+    if runtime is not None:
+        try:
+            node = _http_json(runtime["host"], runtime["port"], "/health")
+            try:
+                node["head"] = _http_json(
+                    runtime["host"], runtime["port"], "/head"
+                )
+            except NodeCliError:
+                pass
+            running = True
+            source = "http"
+            stale = False
+        except NodeCliError:
+            node = None
+    if node is None:
+        node = _db_status(cfg)
+    result = {
+        "running": running,
+        "source": source,
+        "config": summary,
+        "runtime": runtime,
+        "node": node,
+    }
+    if stale:
+        result["runtime_stale"] = True
+    _print_json(result)
+    return 0
+
+
+def _management(args, action) -> int:
+    cfg = _load_config(args.data_dir)
+    password = _read_password(args.password_env, confirm=False)
+    with _process_lock(cfg.data_dir / LOCK_NAME):
+        _verify_backup_metadata(cfg)
+        node = _open_node(cfg, password)
+        try:
+            result = action(node, cfg)
+        finally:
+            node.store.close()
+    _print_json(result)
+    return 0
+
+
+def _require_day(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise NodeCliError("day must be a non-negative integer")
+    return value
+
+
+def cmd_produce_block(args) -> int:
+    return _management(args, lambda node, _cfg: node.produce_block())
+
+
+def cmd_advance_test_clock(args) -> int:
+    day = _require_day(args.day)
+    return _management(args, lambda node, _cfg: node.advance_test_clock(day))
+
+
+def cmd_resolve_disputes(args) -> int:
+    day = _require_day(args.day)
+
+    def action(node, _cfg):
+        node.resolve_disputes(day)
+        return {
+            "resolved": True,
+            "day": day,
+            "clock_mode": "manual-test-clock",
+        }
+
+    return _management(args, action)
+
+
+def cmd_seal_window(args) -> int:
+    day = _require_day(args.day)
+    window_id = str(args.window_id).strip()
+    if not window_id:
+        raise NodeCliError("window id must not be empty")
+    if args.manifest_version < 1:
+        raise NodeCliError("manifest version starts at 1")
+
+    def action(node, cfg):
+        cap = cfg.window_cap
+        if args.window_cap is not None:
+            cap, _text = _parse_window_cap(args.window_cap)
+        if cap is None:
+            # Use the protocol's persisted auto policy, not an independently
+            # chosen caller amount. NativeNode still checks the exact budget.
+            cap = node._window_budget(day)[0]
+        return node.seal_training_window(
+            day,
+            window_id,
+            window_cap=cap,
+            manifest_version=args.manifest_version,
+        )
+
+    return _management(args, action)
+
+
+def cmd_register_text_task(args) -> int:
+    """Trusted local registration; HTTP clients cannot create text tasks."""
+    day = _require_day(args.day)
+    window_id = str(args.window_id).strip()
+    if not window_id:
+        raise NodeCliError("window id must not be empty")
+    assignment_path = _local_file(args.assignment, "assignment descriptor")
+    baseline_path = _local_file(args.baseline, "baseline file")
+    corpus_path = _local_file(args.corpus, "corpus file")
+
+    def action(node, cfg):
+        text_dispatch_module = _text_dispatch_module()
+
+        try:
+            descriptor = json.loads(
+                assignment_path.read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError) as exc:
+            raise NodeCliError(
+                f"cannot read assignment descriptor {assignment_path}: {exc}"
+            ) from exc
+        assignment = text_dispatch_module.assignment_from_dict(descriptor)
+        coordinator = text_dispatch_module.TextCoordinator(
+            node, cfg.data_dir / "text-dispatch"
+        )
+        return coordinator.register_task(
+            assignment,
+            baseline_path=baseline_path,
+            corpus_path=corpus_path,
+            settlement_day=day,
+            window_id=window_id,
+        )
+
+    return _management(args, action)
+
+
+# -- CLI -------------------------------------------------------------------
+
+
+def _add_password_option(parser) -> None:
+    parser.add_argument(
+        "--password-env",
+        default=DEFAULT_PASSWORD_ENV,
+        help=(
+            "name of the environment variable holding the backup password "
+            f"(default: {DEFAULT_PASSWORD_ENV}); never passed as a value"
+        ),
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m yuki.node_cli",
+        description=(
+            "Local testnet/devnet node launcher. Not production, not consensus. "
+            "The manual test clock does not represent wall time."
+        ),
+    )
+    parser.add_argument(
+        "--data-dir",
+        default=os.environ.get("YUKI_NODE_DATA_DIR") or DEFAULT_DATA_DIR,
+        help=f"local absolute runtime directory (default: {DEFAULT_DATA_DIR})",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    init = sub.add_parser("init", help="create a new producer backup, database and config")
+    init.add_argument(
+        "--network", choices=SUPPORTED_NETWORKS, default="yuki-testnet"
+    )
+    init.add_argument("--wallet-account", default="native-producer")
+    init.add_argument(
+        "--treasury",
+        default=None,
+        help="optional 32-byte public treasury account in hex (never a secret)",
+    )
+    init.add_argument(
+        "--window-cap",
+        default="auto",
+        help="'auto' (default) or a positive window budget cap",
+    )
+    init.add_argument("--auto-block-interval", type=float, default=0.0)
+    init.add_argument("--host", default="127.0.0.1")
+    init.add_argument("--port", type=int, default=0)
+    _add_password_option(init)
+    init.set_defaults(func=cmd_init)
+
+    serve = sub.add_parser("serve", help="run the loopback HTTP node until stopped")
+    serve.add_argument("--allow-lan", action="store_true", help="opt in to an explicit RFC1918 IPv4 bind")
+    serve.add_argument("--host", default=None)
+    serve.add_argument("--port", type=int, default=None)
+    serve.add_argument(
+        "--text-dispatch",
+        action="store_true",
+        help="enable persisted loopback text task endpoints (native RPC stays the default)",
+    )
+    _add_password_option(serve)
+    serve.set_defaults(func=cmd_serve)
+
+    status = sub.add_parser("status", help="read-only HTTP/database status")
+    status.set_defaults(func=cmd_status)
+
+    produce = sub.add_parser("produce-block", help="append one signed block")
+    _add_password_option(produce)
+    produce.set_defaults(func=cmd_produce_block)
+
+    clock = sub.add_parser(
+        "advance-test-clock", help="move the manual test clock (not wall time)"
+    )
+    clock.add_argument("--day", type=int, required=True)
+    _add_password_option(clock)
+    clock.set_defaults(func=cmd_advance_test_clock)
+
+    disputes = sub.add_parser("resolve-disputes", help="resolve disputes for a test day")
+    disputes.add_argument("--day", type=int, required=True)
+    _add_password_option(disputes)
+    disputes.set_defaults(func=cmd_resolve_disputes)
+
+    seal = sub.add_parser("seal-window", help="seal one audited training window")
+    seal.add_argument("--day", type=int, required=True)
+    seal.add_argument("--window-id", required=True)
+    seal.add_argument("--window-cap", default=None)
+    seal.add_argument("--manifest-version", type=int, default=1)
+    _add_password_option(seal)
+    seal.set_defaults(func=cmd_seal_window)
+
+    text_task = sub.add_parser(
+        "register-text-task",
+        help="register a trusted local text assignment (no HTTP task creation)",
+    )
+    text_task.add_argument("--assignment", required=True)
+    text_task.add_argument("--baseline", required=True)
+    text_task.add_argument("--corpus", required=True)
+    text_task.add_argument("--day", type=int, required=True)
+    text_task.add_argument("--window-id", required=True)
+    _add_password_option(text_task)
+    text_task.set_defaults(func=cmd_register_text_task)
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        print("node_cli: interrupted", file=sys.stderr)
+        return 130
+    except (NodeCliError, NodeStoreError, BackupError, OSError, ValueError,
+            sqlite3.Error) as exc:
+        print(f"node_cli: error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -174,6 +174,16 @@ CREATE TABLE IF NOT EXISTS disputes (
     day INTEGER PRIMARY KEY,
     resolved_at_day INTEGER NOT NULL
 );
+
+-- Explicit test-only faucet mints, so reconciliation can attribute every
+-- minted unit to faucet, confirmed rewards or confirmed treasury.  A row
+-- recorded at state height H first appears in block H+1's snapshot.
+CREATE TABLE IF NOT EXISTS faucet_mints (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account BLOB NOT NULL,
+    amount TEXT NOT NULL,
+    height INTEGER NOT NULL
+);
 """
 
 

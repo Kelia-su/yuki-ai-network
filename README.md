@@ -32,6 +32,30 @@ The newer [text training path](docs/text-lm.md) trains a real byte-level causal 
 
 The native testnet library adds durable accounts, signed transfers and single-producer blocks. `native_rpc` provides a loopback integration API; `exchange_sandbox` tests signed withdrawal retries and reversible deposit observations. See [implementation evidence and limits](IMPLEMENTATION.md#12-native-testnet-and-measured-text-training-2026-12-06). These local components do not provide peer-to-peer consensus, a public testnet, an inference service, an exchange listing or a production asset. Test YUKI has no value.
 
+The [local node launcher and independent worker](docs/native-testnet-node.md#local-launcher-python--m-yukinode_cli) now provide `python -m yuki.node_cli init/serve/status` and `python -m yuki.text_dispatch`. The optional `serve --text-dispatch` path distributes fixed tasks over loopback HTTP to a separately signing worker, replays results on CPU, and persists accepted work for native testnet settlement. Encrypted producer recovery, input authorization, restart retries and rejected-result recovery are exercised locally. This phase uses one machine and audits every submission.
+
+### Training miner (CPU prototype)
+
+`yuki-miner.cmd` provides a compact foreground interface with `-o` endpoint,
+`-u` account, `-t` CPU threads and `-c` JSON configuration. It discovers assigned
+text-training jobs, submits signed results, reconnects after interruptions and
+recovers saved submissions after restart. Status separates accepted work,
+rejections, network errors and retries; speed is measured in end-to-end training
+targets per second. Configure an encrypted worker wallet and a coordinator
+before running it:
+
+```powershell
+.\yuki-miner.cmd -c D:\YukiRuntime\miner\config.json --dry-run
+.\yuki-miner.cmd -c D:\YukiRuntime\miner\config.json -t 1
+```
+
+Start from [the example configuration](configs/miner.example.json) and follow
+[the node/worker setup](docs/native-testnet-node.md). Wallet passwords stay out
+of the JSON configuration. The first version uses Python and PyTorch on CPU;
+it is not a standalone native executable or a GPU mining implementation.
+The tested environment must match the coordinator. Explicit private-LAN access
+and SSH forwarding are available for controlled multi-machine experiments.
+
 ### Running instance
 
 A read-only dashboard rendered by this prototype is deployed at
