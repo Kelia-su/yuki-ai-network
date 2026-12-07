@@ -51,11 +51,33 @@ def verify(path: Path) -> tuple[str, int]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data-dir", required=True, help="directory holding testnet.db or devnet.db")
-    parser.add_argument("--out", required=True, help="output path; .gz is appended")
+    parser.add_argument("--data-dir", help="directory holding testnet.db or devnet.db")
+    parser.add_argument("--out", help="output path; .gz is appended")
     parser.add_argument("--network", default="yuki-testnet")
+    parser.add_argument("--keep", type=int, default=0,
+                        help="keep only the newest N archives matching the output stem, 0 = keep all")
+    parser.add_argument("--verify", default=None,
+                        help="verify an existing .gz snapshot instead of taking a new one")
     args = parser.parse_args()
 
+    if args.verify:
+        existing = Path(args.verify)
+        if not existing.is_file():
+            print(f"no snapshot at {existing}")
+            return 1
+        with tempfile.TemporaryDirectory(dir=existing.parent) as tmp:
+            restored = Path(tmp) / "restore.db"
+            with gzip.open(existing, "rb") as src, restored.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            integrity, height = verify(restored)
+        print(f"snapshot    {existing}")
+        print(f"integrity   {integrity}")
+        print(f"height      {height}")
+        return 0 if integrity == "ok" else 1
+
+    if not args.data_dir or not args.out:
+        print("--data-dir and --out are required unless --verify is used")
+        return 2
     data_dir = Path(args.data_dir)
     source = data_dir / f"{args.network.split('-', 1)[1]}.db"
     if not source.is_file():
@@ -81,6 +103,15 @@ def main() -> int:
     print(f"integrity   {integrity}")
     print(f"height      {height}")
     print(f"sha256      {digest}")
+
+    if args.keep > 0:
+        # A scheduler writes one stem per run (nightly-20261208.db.gz), so the
+        # family is grouped by the part before the first dash, not by exact name.
+        prefix = out.name.split("-", 1)[0]
+        family = sorted(out.parent.glob(prefix + "*.gz"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for stale in family[args.keep:]:
+            stale.unlink()
+            print(f"pruned      {stale}")
     return 0
 
 

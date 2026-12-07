@@ -112,6 +112,19 @@ the file, refuses to call it a success unless `PRAGMA integrity_check` returns `
 gzips the result and prints its SHA-256 and the block height it captured. Safe to run
 while the node is serving; a test exercises exactly that with a writer running.
 
+```
+# hourly, keeping the newest 24
+0 * * * * python scripts/backup_node.py --data-dir /srv/yuki \
+    --out /backup/hourly-$(date +%Y%m%d%H).db --keep 24
+# verify any archive without a node running
+python scripts/backup_node.py --verify /backup/hourly-2026120801.db.gz
+```
+
+Rotation groups archives by the part of the name before the first dash, so stems
+like `hourly-2026120801.db` prune together. `--verify` restores into a temporary
+directory, runs the integrity check and prints the captured height; it exits
+non-zero on a broken archive.
+
 ## Backups and migration
 
 1. Pre-copy `text-dispatch/objects/` and `text-dispatch/accepted/` while serving.

@@ -77,3 +77,41 @@ def test_snapshot_is_consistent_while_a_writer_runs(tmp_path):
         stop.set()
         thread.join(5)
         node.store.close()
+
+
+def test_rotation_keeps_only_the_newest_archives(tmp_path):
+    node = make_node(tmp_path)
+    node.store.close()
+    out = tmp_path / "keep" / "nightly.db"
+    # Distinct stems are what a scheduler produces; emulate four of them.
+    for index in range(4):
+        run = subprocess.run([str(PYTHON), "-B", str(SCRIPT), "--data-dir", str(tmp_path),
+                              "--out", str(out.parent / f"nightly-{index}.db")],
+                             capture_output=True, text=True, timeout=120)
+        assert run.returncode == 0, run.stdout + run.stderr
+    run = subprocess.run([str(PYTHON), "-B", str(SCRIPT), "--data-dir", str(tmp_path),
+                          "--out", str(out.parent / "nightly-9.db"), "--keep", "2"],
+                         capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "pruned" in run.stdout
+    remaining = sorted((tmp_path / "keep").glob("nightly-*.db*.gz"))
+    assert len(remaining) == 2, remaining
+
+
+def test_verify_accepts_a_good_snapshot_and_rejects_a_broken_one(tmp_path):
+    node = make_node(tmp_path)
+    node.store.close()
+    out = tmp_path / "v" / "node.db"
+    run = subprocess.run([str(PYTHON), "-B", str(SCRIPT), "--data-dir", str(tmp_path),
+                          "--out", str(out)], capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+    archive = tmp_path / "v" / "node.db.gz"
+    good = subprocess.run([str(PYTHON), "-B", str(SCRIPT), "--verify", str(archive)],
+                          capture_output=True, text=True, timeout=120)
+    assert good.returncode == 0 and "integrity   ok" in good.stdout
+
+    broken = tmp_path / "v" / "broken.db.gz"
+    broken.write_bytes(b"not a gzip")
+    bad = subprocess.run([str(PYTHON), "-B", str(SCRIPT), "--verify", str(broken)],
+                         capture_output=True, text=True, timeout=120)
+    assert bad.returncode != 0
