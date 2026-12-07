@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS sealed_windows (
     manifest_json TEXT NOT NULL,
     sealed_height INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('sealed', 'reverted')),
-    PRIMARY KEY (day, window_id)
+    PRIMARY KEY (day, window_id, pool)
 );
 
 CREATE TABLE IF NOT EXISTS treasury_payouts (
@@ -170,7 +170,7 @@ CREATE TABLE IF NOT EXISTS treasury_payouts (
         CHECK (status IN ('pending', 'frozen', 'confirmed', 'reverted')),
     frozen_height INTEGER,
     confirmed_height INTEGER,
-    UNIQUE (day, window_id)
+    UNIQUE (day, window_id, pool)
 );
 
 CREATE TABLE IF NOT EXISTS disputes (
@@ -279,9 +279,56 @@ class NodeStore:
         cls._add_pool_column(conn, "treasury_payouts")
 
     @classmethod
+    def _unique_mentions_pool(cls, conn: sqlite3.Connection, table: str) -> bool:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone()
+        return bool(row) and "pool)" in (row["sql"] or "").replace(" ", "")
+
+    @classmethod
+    def _migrate_to_3(cls, conn: sqlite3.Connection) -> None:
+        """Version 3: a settlement window is keyed by pool as well as day and id.
+
+        Two pools must be able to seal the same (day, window_id) without colliding.
+        SQLite cannot alter a primary key, so both tables are rebuilt; the row
+        order is preserved because the column list is identical.
+        """
+        if not cls._unique_mentions_pool(conn, "sealed_windows"):
+            conn.execute("""CREATE TABLE sealed_windows_v3 (
+                day INTEGER NOT NULL, window_id TEXT NOT NULL,
+                pool TEXT NOT NULL DEFAULT 'training',
+                cap TEXT NOT NULL, manifest_version INTEGER NOT NULL,
+                manifest_digest TEXT NOT NULL, sealed_digest TEXT NOT NULL,
+                manifest_json TEXT NOT NULL, sealed_height INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('sealed', 'reverted')),
+                PRIMARY KEY (day, window_id, pool))""")
+            conn.execute("""INSERT INTO sealed_windows_v3
+                SELECT day, window_id, pool, cap, manifest_version, manifest_digest,
+                       sealed_digest, manifest_json, sealed_height, status
+                FROM sealed_windows""")
+            conn.execute("DROP TABLE sealed_windows")
+            conn.execute("ALTER TABLE sealed_windows_v3 RENAME TO sealed_windows")
+        if not cls._unique_mentions_pool(conn, "treasury_payouts"):
+            conn.execute("""CREATE TABLE treasury_payouts_v3 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                day INTEGER NOT NULL, window_id TEXT NOT NULL,
+                pool TEXT NOT NULL DEFAULT 'training',
+                account BLOB NOT NULL, amount TEXT NOT NULL,
+                status TEXT NOT NULL
+                    CHECK (status IN ('pending', 'frozen', 'confirmed', 'reverted')),
+                frozen_height INTEGER, confirmed_height INTEGER,
+                UNIQUE (day, window_id, pool))""")
+            conn.execute("""INSERT INTO treasury_payouts_v3
+                SELECT id, day, window_id, pool, account, amount, status,
+                       frozen_height, confirmed_height
+                FROM treasury_payouts""")
+            conn.execute("DROP TABLE treasury_payouts")
+            conn.execute("ALTER TABLE treasury_payouts_v3 RENAME TO treasury_payouts")
+
+    @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
-        steps = {2: cls._migrate_to_2}
+        steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1

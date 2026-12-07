@@ -113,3 +113,55 @@ def test_database_without_a_version_row_but_with_old_columns_is_migrated(tmp_pat
         assert int(version) == SCHEMA_VERSION
     finally:
         conn.close()
+
+
+def test_version_2_keys_are_rebuilt_to_include_the_pool(tmp_path):
+    """A window must be sealable by two pools for the same day without colliding."""
+    path = tmp_path / "v2.db"
+    NodeStore(path, network="yuki-testnet").close()
+
+    conn = sqlite3.connect(path)
+    try:
+        # Rewind to the version-2 shape: pool exists but is not part of the key.
+        conn.execute("ALTER TABLE sealed_windows RENAME TO old_sealed")
+        conn.execute("""CREATE TABLE sealed_windows (
+            day INTEGER NOT NULL, window_id TEXT NOT NULL,
+            pool TEXT NOT NULL DEFAULT 'training', cap TEXT NOT NULL,
+            manifest_version INTEGER NOT NULL, manifest_digest TEXT NOT NULL,
+            sealed_digest TEXT NOT NULL, manifest_json TEXT NOT NULL,
+            sealed_height INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('sealed', 'reverted')),
+            PRIMARY KEY (day, window_id))""")
+        conn.execute("INSERT INTO sealed_windows VALUES(0,'w','training','10',1,'d','s','{}',0,'sealed')")
+        conn.execute("DROP TABLE old_sealed")
+        conn.execute("ALTER TABLE treasury_payouts RENAME TO old_payouts")
+        conn.execute("""CREATE TABLE treasury_payouts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, day INTEGER NOT NULL,
+            window_id TEXT NOT NULL, pool TEXT NOT NULL DEFAULT 'training',
+            account BLOB NOT NULL, amount TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending','frozen','confirmed','reverted')),
+            frozen_height INTEGER, confirmed_height INTEGER,
+            UNIQUE (day, window_id))""")
+        conn.execute("INSERT INTO treasury_payouts(day, window_id, account, amount, status) "
+                     "VALUES(0,'w',?, '0.1', 'confirmed')", (b'\x11' * 32,))
+        conn.execute("DROP TABLE old_payouts")
+        conn.execute("UPDATE meta SET value='2' WHERE key='schema_version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    NodeStore(path, network="yuki-testnet").close()
+
+    conn = sqlite3.connect(path)
+    try:
+        # The old row survived, and a second pool can now seal the same window.
+        row = conn.execute("SELECT pool, cap FROM sealed_windows").fetchone()
+        assert row == ("training", "10")
+        conn.execute("INSERT INTO sealed_windows VALUES(0,'w','deployment','0.5',1,'d2','s2','{}',0,'sealed')")
+        conn.commit()
+        assert conn.execute("SELECT COUNT(*) FROM sealed_windows").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM treasury_payouts").fetchone()[0] == 1
+        version = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
+        assert int(version) == SCHEMA_VERSION
+    finally:
+        conn.close()
