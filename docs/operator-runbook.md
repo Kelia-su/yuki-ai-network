@@ -25,6 +25,15 @@ Read `max_abs` against the tolerance (`atol=1e-9 + rtol=1e-7 x scale`). Ignore
 `max_rel`: its denominator is near-zero delta elements and it sits around 1.9 even
 on a perfectly good round.
 
+What to expect: a replay on the same host as the original returns exactly zero,
+because the same binaries compute the same operations in the same order; a replay
+on a different CPU returns about `1e-12` to `2e-12`. Both are far inside the
+tolerance, and a value near `1e-9` means something changed and deserves a look.
+
+```
+python scripts/audit_summary.py path/to/audit-stats.jsonl
+```
+
 ## Knobs
 
 | Variable | Default | Meaning |
