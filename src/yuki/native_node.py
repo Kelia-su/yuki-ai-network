@@ -639,15 +639,14 @@ class NativeNode:
             row = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
             if row is None:
                 raise NativeNodeError("unknown work")
-            existing = conn.execute(
-                "SELECT share_digest FROM work_shares WHERE work_id = ?", (work_id,)
-            ).fetchone()
-            if existing is not None:
-                if str(existing["share_digest"]) != share_digest:
-                    raise NativeNodeError("this work already recorded a different share")
-                return
+            # A resend signs the same share again, and ML-DSA signatures are
+            # randomised, so the bytes differ even though the content is pinned by
+            # the evidence digest already checked against the work row.  Keep the
+            # latest signature rather than rejecting the resend.
             conn.execute(
-                "INSERT INTO work_shares(work_id, share_digest, height) VALUES(?, ?, ?)",
+                "INSERT INTO work_shares(work_id, share_digest, height) VALUES(?, ?, ?) "
+                "ON CONFLICT(work_id) DO UPDATE SET share_digest = excluded.share_digest, "
+                "height = excluded.height",
                 (work_id, share_digest, int(state["height"])),
             )
 

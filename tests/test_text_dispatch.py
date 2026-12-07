@@ -161,7 +161,8 @@ def test_forged_optimizer_rejected_then_honest_result_succeeds(tmp_path, fixture
         assert post(context.url, fixture.payload)["status"] == "audited_pass"
         assert context.node.status()["works"] == 1
         assert not list((context.coordinator.runtime / "submissions").iterdir())
-        assert len(list((context.coordinator.runtime / "accepted").iterdir())) == 2
+        # checkpoint, evidence and the signing share that settled the work
+        assert len(list((context.coordinator.runtime / "accepted").iterdir())) == 3
     finally:
         stop(context)
 
@@ -1021,9 +1022,10 @@ def test_an_accepted_result_records_its_signed_share(tmp_path, fixture):
         assert len(share_sha) == 64
         stored = context.coordinator.runtime / "accepted" / share_sha
         assert stored.is_file(), "the share bytes must be in the accepted store"
-        # Recording twice with the same digest is a no-op; a different one conflicts.
+        # A resend re-signs with fresh randomness, so a different digest is an
+        # update, not a conflict; the content is pinned by the evidence digest.
         context.node.record_work_share(work_id, share_sha)
-        with pytest.raises(Exception):
-            context.node.record_work_share(work_id, "0" * 64)
+        context.node.record_work_share(work_id, "0" * 64)
+        assert context.node.work_share(work_id) == "0" * 64
     finally:
         stop(context)

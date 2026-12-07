@@ -595,6 +595,8 @@ class TextCoordinator:
                 raise DispatchAuthError("result signature does not match the registered worker key") from exc
             # A response can be lost after NativeNode commits. Derive the same
             # receipt from that durable work row, even after a window is sealed.
+            deferred_share = None
+            deferred_receipt = None
             with self.node.store.read() as conn:
                 existing = conn.execute("SELECT * FROM works WHERE task_id=?", (assignment.task_id,)).fetchone()
                 if existing:
@@ -606,17 +608,25 @@ class TextCoordinator:
                         raise DispatchConflict("a different result already occupies this work coordinate")
                     self._put_object(self.runtime / "accepted", checkpoint_sha, checkpoint)
                     self._put_object(self.runtime / "accepted", digest(evidence), evidence)
-                    share_bytes = signed.to_bytes()
-                    share_sha = digest(share_bytes)
-                    self._put_object(self.runtime / "accepted", share_sha, share_bytes)
-                    self.node.record_work_share(existing["work_id"], share_sha)
-                    return self._receipt(existing, key, checkpoint_sha)
+                    # Recording opens its own transaction, so it cannot run inside
+                    # the read block; defer it until the read is closed.
+                    deferred_share = (signed.to_bytes(), existing["work_id"])
+                    deferred_receipt = self._receipt(existing, key, checkpoint_sha)
                 _, registry = self.node._load(conn)
                 if registry.account(assignment.account).public_key.to_bytes() != public.to_bytes():
                     raise DispatchAuthError("assignment key is no longer the registered account key")
-                if conn.execute("SELECT 1 FROM sealed_windows WHERE day=? AND window_id=?",
-                                (row["settlement_day"], row["window_id"])).fetchone():
+                # A resend of an already-accepted result is allowed even after the
+                # window is sealed; the receipt must still be derivable.
+                if deferred_share is None and conn.execute(
+                        "SELECT 1 FROM sealed_windows WHERE day=? AND window_id=?",
+                        (row["settlement_day"], row["window_id"])).fetchone():
                     raise DispatchConflict("settlement window is sealed")
+            if deferred_share is not None:
+                share_bytes, work_id = deferred_share
+                share_sha = digest(share_bytes)
+                self._put_object(self.runtime / "accepted", share_sha, share_bytes)
+                self.node.record_work_share(work_id, share_sha)
+                return deferred_receipt
             run = self.runtime / "submissions" / uuid.uuid4().hex
             run.mkdir(parents=True)
             try:
