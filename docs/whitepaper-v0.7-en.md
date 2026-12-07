@@ -590,6 +590,27 @@ pool's rows; the other pool's confirmation is unaffected.
 * Requesters that are also operators can bias assignment unless the seed comes
   from a future block and per-requester budgets are capped.
 
+### 16A.7 Freeze, confirmation and revert are split deliberately
+
+The three settlement operations do not share a unit, and conflating them breaks
+one pool or the other:
+
+* **Sealing, freezing and appeals act per `(day, window_id, pool)`.** A single
+  disputed deployment request must not hold the training pool, which carries most
+  of the budget, hostage for seven days.
+* **Confirmation and prefix reverts act per block height, across pools.** Once a
+  block is four deep the chain has already committed to both pools at that height;
+  reverting one pool alone would leave the state root describing something the
+  chain never agreed to, and could strand a transfer whose inputs mixed the two
+  pools' credits.
+* **Balances and total supply are not partitioned by pool.** The token is
+  fungible; per-pool accounting is an aggregation over `pool` in
+  `sealed_windows` and `treasury_payouts`, checked by `reconcile()` per pool and
+  then summed.
+
+This is the intended behaviour, not implemented behaviour: no sealing call takes
+a pool argument yet, and the revert path still treats a window as one unit.
+
 ## 17. YUKI Uses and Transfers
 
 ### 17.1 Future Service Redemption
