@@ -628,6 +628,27 @@ class NativeNode:
                     "account": account.hex(), "amount": units.format_amount(value),
                     "status": "locked", "height": int(state["height"])}
 
+    def revert_work(self, work_id: str, *, reason: str = "challenge upheld") -> dict:
+        """Take an audited work out of settlement before it is paid.
+
+        Sealing only pays works whose status is still ``audited``, so this is the one
+        way to punish a failed challenge without touching a committed payout.  It is
+        refused once a reward exists, because by then the amount is either committed
+        by a sealed manifest or already in the worker's balance.
+        """
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            row = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
+            if row is None:
+                raise NativeNodeError("unknown work")
+            if row["status"] != "audited":
+                raise NativeNodeError(f"work is already {row['status']}")
+            if conn.execute("SELECT 1 FROM rewards WHERE work_id = ?", (work_id,)).fetchone():
+                raise NativeNodeError("work already has a reward; the amount is committed")
+            conn.execute("UPDATE works SET status = 'reverted' WHERE work_id = ?", (work_id,))
+            return {"work_id": work_id, "status": "reverted", "reason": reason,
+                    "height": int(state["height"])}
+
     def revert_pending_reward(self, work_id: str, *, reason: str = "challenge upheld") -> dict:
         """Withdraw a reward that has not been frozen yet.
 
@@ -1389,7 +1410,7 @@ class NativeNode:
             rows = conn.execute(
                 "SELECT w.*, t.kind AS task_kind FROM works w "
                 "JOIN tasks t ON t.task_id = w.task_id "
-                "WHERE w.settlement_day = ? AND w.window_id = ? "
+                "WHERE w.settlement_day = ? AND w.window_id = ? AND w.status = 'audited' "
                 "ORDER BY w.work_id",
                 (day, window),
             ).fetchall()

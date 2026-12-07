@@ -194,3 +194,24 @@ protocol addition and is not scheduled.
 Deferred deliberately: with one coordinator, no token value and the rate pinned at
 1, neither regime changes today's behaviour. Recorded so the next implementer does
 not rediscover the constraint.
+
+### The penalty that works: exclude the work
+
+Chasing the reward machinery produced a better answer than reverting money. Sealing
+now pays only works whose status is still `audited`, and a failed challenge sets the
+work to `reverted`. The work therefore never enters a manifest, no reward is created
+for it, and nothing has to be clawed back.
+
+That also closed a latent hole: the sealing query used to select every work for the
+day and window regardless of status, so a reverted work would have been paid anyway.
+Nothing wrote `reverted` before, which is why it had never shown up.
+
+Remaining limits, stated plainly:
+
+* the challenge must still happen **before the window is sealed**, because afterwards
+  the work is inside a committed manifest;
+* a successful challenge currently costs the worker nothing more than the reward it
+  never earned, and pays the challenger nothing - there is no bounty, because a
+  bounty needs a mint source and that is a monetary decision, not a bug fix.
+
+Both are recorded here rather than papered over. `YUKI_AUDIT_RATE` stays at 1.

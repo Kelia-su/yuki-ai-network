@@ -1127,15 +1127,14 @@ def _register_challenger(context, name="route-challenger", faucet="20"):
     return challenger
 
 
-def test_failed_challenge_reverts_a_pending_reward(tmp_path, fixture, monkeypatch):
-    """A replay that disagrees must withdraw the reward while it is still pending."""
+def test_failed_challenge_excludes_the_work_from_settlement(tmp_path, fixture, monkeypatch):
+    """A work that fails replay must never reach a manifest."""
     from types import SimpleNamespace
 
     context = setup(tmp_path, fixture)
     try:
         receipt = post(context.url, fixture.payload)
         work_id = receipt["work_id"]
-        context.node.claim_reward(work_id, Decimal("5"))
         challenger = _register_challenger(context)
 
         def disagreeing_audit(*args, **kwargs):
@@ -1148,11 +1147,38 @@ def test_failed_challenge_reverts_a_pending_reward(tmp_path, fixture, monkeypatc
         assert result["status"] == "mismatch"
         assert result["punished"] is True
         with context.node.store.read() as conn:
-            row = conn.execute("SELECT status FROM rewards WHERE work_id = ?", (work_id,)).fetchone()
-        assert row["status"] == "reverted"
+            assert conn.execute("SELECT status FROM works WHERE work_id = ?",
+                                (work_id,)).fetchone()["status"] == "reverted"
+        # Sealing now has nothing audited to pay, which is the punishment.
+        context.node.advance_test_clock(8)
+        context.node.resolve_disputes(0)
+        with pytest.raises(Exception):
+            context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"))
         assert context.node.bond(result["bond_id"])["status"] == "released"
     finally:
         stop(context)
+
+
+def test_revert_work_is_refused_twice_and_after_payment(tmp_path, fixture):
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        work_id = receipt["work_id"]
+        context.node.revert_work(work_id)
+        with pytest.raises(Exception):
+            context.node.revert_work(work_id)
+    finally:
+        stop(context)
+
+    second = setup(tmp_path / "paid", fixture)
+    try:
+        receipt = post(second.url, fixture.payload)
+        work_id = receipt["work_id"]
+        second.node.claim_reward(work_id, Decimal("5"))
+        with pytest.raises(Exception):
+            second.node.revert_work(work_id)
+    finally:
+        stop(second)
 
 
 def test_a_corrupt_accepted_object_refuses_the_challenge(tmp_path, fixture):

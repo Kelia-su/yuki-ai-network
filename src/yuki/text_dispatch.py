@@ -935,11 +935,17 @@ class TextDispatchHandler(NativeRequestHandler):
         # sealed or confirmed reward cannot be clawed back without breaking the
         # committed state, so it is reported instead of half-undone.
         coordinator.node.release_bond(bond["bond_id"])
-        try:
-            penalty = coordinator.node.revert_pending_reward(work_id)
-            punished, detail = True, penalty
-        except Exception as exc:  # noqa: BLE001 - report why no penalty was applied
-            punished, detail = False, str(exc)
+        # Before any reward exists the work can simply be excluded from settlement;
+        # once one exists only a still-pending reward can be withdrawn, and a sealed
+        # or confirmed one cannot be touched at all.
+        punished, detail = False, None
+        for attempt in (coordinator.node.revert_work, coordinator.node.revert_pending_reward):
+            try:
+                detail = attempt(work_id)
+                punished = True
+                break
+            except Exception as exc:  # noqa: BLE001 - report why no penalty was applied
+                detail = str(exc)
         return self.reply({"status": "mismatch", "bond_id": bond["bond_id"], "bond": "released",
                            "punished": punished, "penalty": detail, "verdict": verdict})
 
