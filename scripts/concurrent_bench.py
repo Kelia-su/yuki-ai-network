@@ -115,7 +115,7 @@ def main() -> int:
                                               output_dir=root / f"worker-{wallet.account}")
                     with lock:
                         results.append(time.perf_counter() - began)
-                except Exception as exc:  # noqa: BLE001 - report, do not abort the run
+                except Exception:  # noqa: BLE001 - report, do not abort the run
                     with lock:
                         errors.append(traceback.format_exc())
 
