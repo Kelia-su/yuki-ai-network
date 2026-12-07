@@ -365,6 +365,11 @@ class TextCoordinator:
         # Recorded, not enforced: the replay still runs for every submission.
         # Lowering this only becomes meaningful once a challenge path exists, so the
         # value is validated and reported rather than acted on.
+        # A challenge replay is as expensive as an audit, so it needs its own bound;
+        # otherwise anyone can post challenges until the host runs out of cores.
+        challenge_slots = int(os.environ.get("YUKI_CHALLENGE_SLOTS", "2") or 2)
+        self.challenge_slot_count = max(1, min(16, challenge_slots))
+        self.challenge_slots = threading.BoundedSemaphore(self.challenge_slot_count)
         self.audit_rate = float(os.environ.get("YUKI_AUDIT_RATE", "1.0") or 1.0)
         if not 0.0 < self.audit_rate <= 1.0:
             raise DispatchError("YUKI_AUDIT_RATE must be in (0, 1]")
@@ -918,6 +923,15 @@ class TextDispatchHandler(NativeRequestHandler):
             return self.reply({"error": "challenge signature does not match the account key"}, 401)
         if not self._admit(self.server.limits.account, account.hex()):
             return
+        slots = self.server.coordinator.challenge_slots
+        if not slots.acquire(blocking=False):
+            return self._too_many(5, "too many concurrent challenges")
+        try:
+            return self._challenge_locked(coordinator, account, work_id, weight)
+        finally:
+            slots.release()
+
+    def _challenge_locked(self, coordinator, account, work_id, weight):
         try:
             bond = coordinator.node.lock_bond(account, f"challenge:{work_id}", weight)
         except Exception as exc:  # noqa: BLE001 - bond refusal is a client error

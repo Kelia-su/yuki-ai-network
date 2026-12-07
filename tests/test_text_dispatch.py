@@ -1236,3 +1236,20 @@ def test_sealing_respects_a_minimum_age(tmp_path, fixture):
         assert sealed["window_id"] == "window-0"
     finally:
         stop(context)
+
+
+def test_challenge_slots_are_bounded_and_configurable(tmp_path, fixture, monkeypatch):
+    """A challenge replay costs as much as an audit, so it cannot be unbounded."""
+    monkeypatch.setenv("YUKI_CHALLENGE_SLOTS", "3")
+    context = setup(tmp_path, fixture)
+    try:
+        assert context.coordinator.challenge_slot_count == 3
+        assert context.coordinator.challenge_slots._value == 3
+        monkeypatch.setenv("YUKI_CHALLENGE_SLOTS", "999")
+        second = setup(tmp_path / "clamped", fixture)
+        try:
+            assert second.coordinator.challenge_slot_count == 16
+        finally:
+            stop(second)
+    finally:
+        stop(context)
