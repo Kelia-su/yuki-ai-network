@@ -35,9 +35,9 @@ STEPS = 20
 BATCH = 4
 
 
-def build_config(precision: str) -> "text_lm.TrainingConfig":
+def build_config(precision: str, *, d_model: int = 128, context: int = 128) -> "text_lm.TrainingConfig":
     return text_lm.TrainingConfig(
-        context=128, n_layer=2, n_head=4, d_model=128, d_ff=512,
+        context=context, n_layer=2, n_head=4, d_model=d_model, d_ff=d_model * 4,
         batch=BATCH, lr=3e-4, seed=20261206, precision=precision,
     )
 
@@ -48,16 +48,16 @@ def resolve_tensors(checkpoint_path: Path) -> dict[str, torch.Tensor]:
     for key in ("model_state", "model", "state_dict", "weights", "parameters"):
         value = blob.get(key) if isinstance(blob, dict) else None
         if isinstance(value, dict) and value and all(torch.is_tensor(v) for v in value.values()):
-            return {k: v.float() for k, v in value.items()}
+            return {k: v.double() for k, v in value.items()}
     if isinstance(blob, dict) and blob and all(torch.is_tensor(v) for v in blob.values()):
-        return {k: v.float() for k, v in blob.items()}
+        return {k: v.double() for k, v in blob.items()}
     raise SystemExit(f"cannot find tensors in {checkpoint_path}; keys={list(blob)[:10]}")
 
 
 def run(args) -> int:
     # Pin torch's intra-op threads: OMP_NUM_THREADS alone does not size its pool.'n    torch.set_num_threads(1)
     corpus = text_lm.load_corpus(args.corpus)
-    cfg = build_config(args.precision)
+    cfg = build_config(args.precision, d_model=args.d_model, context=args.context)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = out.with_suffix(".ckpt")
@@ -111,6 +111,8 @@ def main() -> int:
     run_parser.add_argument("--device", default="cpu")
     run_parser.add_argument("--steps", type=int, default=STEPS)
     run_parser.add_argument("--precision", default="float32")
+    run_parser.add_argument("--d-model", type=int, default=128)
+    run_parser.add_argument("--context", type=int, default=128)
     run_parser.add_argument("--corpus", default=r"X:\Yuki\datasets\alice-pg11\corpus.txt")
     run_parser.add_argument("--out", required=True)
     cmp_parser = sub.add_parser("compare")
