@@ -165,3 +165,36 @@ def test_version_2_keys_are_rebuilt_to_include_the_pool(tmp_path):
         assert int(version) == SCHEMA_VERSION
     finally:
         conn.close()
+
+
+def test_version_2_shape_without_a_version_row_still_upgrades_the_key(tmp_path):
+    """Gemini's review: the pool column existing is not proof the key is current."""
+    path = tmp_path / "v2-norow.db"
+    NodeStore(path, network="yuki-testnet").close()
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("ALTER TABLE sealed_windows RENAME TO old_sealed")
+        conn.execute("""CREATE TABLE sealed_windows (
+            day INTEGER NOT NULL, window_id TEXT NOT NULL,
+            pool TEXT NOT NULL DEFAULT 'training', cap TEXT NOT NULL,
+            manifest_version INTEGER NOT NULL, manifest_digest TEXT NOT NULL,
+            sealed_digest TEXT NOT NULL, manifest_json TEXT NOT NULL,
+            sealed_height INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('sealed', 'reverted')),
+            PRIMARY KEY (day, window_id))""")
+        conn.execute("INSERT INTO sealed_windows VALUES(0,'w','training','10',1,'d','s','{}',0,'sealed')")
+        conn.execute("DROP TABLE old_sealed")
+        conn.execute("DELETE FROM meta WHERE key='schema_version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    NodeStore(path, network="yuki-testnet").close()
+
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("INSERT INTO sealed_windows VALUES(0,'w','deployment','0.5',1,'d2','s2','{}',0,'sealed')")
+        conn.commit()
+        assert conn.execute("SELECT COUNT(*) FROM sealed_windows").fetchone()[0] == 2
+    finally:
+        conn.close()

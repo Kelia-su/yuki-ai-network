@@ -904,3 +904,14 @@ def test_audit_parallel_env_is_clamped(tmp_path, fixture, monkeypatch):
         assert context.coordinator.audit_parallel == 32
     finally:
         stop(context)
+
+
+def test_result_slots_follow_the_environment(tmp_path, fixture, monkeypatch):
+    """Two slots capped concurrency at two regardless of the audit gate."""
+    monkeypatch.setenv("YUKI_RESULT_SLOTS", "5")
+    context = setup(tmp_path, fixture)
+    try:
+        assert context.coordinator.result_slot_count == 5
+        assert context.coordinator.result_slots._value == 5
+    finally:
+        stop(context)

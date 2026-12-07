@@ -335,7 +335,12 @@ class TextCoordinator:
         default_parallel = int(os.environ.get("YUKI_AUDIT_PARALLEL", "1") or 1)
         self.audit_parallel = max(1, min(32, default_parallel))
         self._audit_gate = threading.BoundedSemaphore(self.audit_parallel)
-        self.result_slots = threading.BoundedSemaphore(MAX_CONCURRENT_RESULTS)
+        # Result uploads serialise the expensive replay, so the slot count and the
+        # audit gate should be raised together; a hard-coded two kept concurrency
+        # at two no matter what YUKI_AUDIT_PARALLEL said.
+        slots = int(os.environ.get("YUKI_RESULT_SLOTS", str(MAX_CONCURRENT_RESULTS)) or MAX_CONCURRENT_RESULTS)
+        self.result_slot_count = max(1, min(64, slots))
+        self.result_slots = threading.BoundedSemaphore(self.result_slot_count)
         with node.store.transaction() as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS text_dispatch_tasks(
                 assignment_digest TEXT PRIMARY KEY, coordinate TEXT UNIQUE NOT NULL,

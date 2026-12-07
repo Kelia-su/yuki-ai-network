@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from scripts.prune_objects import APPEAL_DAYS, candidates
+from scripts.prune_objects import APPEAL_DAYS, candidates, referenced_digests
 
 
 def make(root, name, age_days, size=1024, subdir="accepted"):
@@ -48,3 +48,27 @@ def test_negative_threshold_is_rejected(tmp_path):
 
 def test_appeal_window_default_is_longer_than_the_dispute_period():
     assert APPEAL_DAYS == 7
+
+
+def test_referenced_digests_are_never_candidates(tmp_path):
+    """Gemini's review: a corpus written once must survive however old it is."""
+    import sqlite3
+
+    db = tmp_path / "node.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE text_dispatch_tasks(baseline_sha TEXT, corpus_sha TEXT)")
+    conn.execute("CREATE TABLE works(result_digest TEXT, audit_digest TEXT)")
+    conn.execute("INSERT INTO text_dispatch_tasks VALUES('live-corpus', 'live-baseline')")
+    conn.execute("INSERT INTO works VALUES('live-evidence', 'live-audit')")
+    conn.commit()
+    conn.close()
+
+    make(tmp_path, "live-corpus", 90, subdir="objects")
+    make(tmp_path, "live-baseline", 90, subdir="objects")
+    make(tmp_path, "live-evidence", 90)
+    make(tmp_path, "orphan", 90, subdir="objects")
+
+    protected = frozenset(referenced_digests(db))
+    assert protected == {"live-corpus", "live-baseline", "live-evidence", "live-audit"}
+    found = candidates(tmp_path, 30, protected=protected)
+    assert [path.name for path, _, _ in found] == ["orphan"]

@@ -362,13 +362,21 @@ class NodeStore:
                     "SELECT name FROM sqlite_master WHERE type = 'table'"
                 )
             }
-            legacy = False
+            # Determine the lowest version the shape is compatible with, not just
+            # whether a column is missing: a version-2 database has the pool
+            # column but still keys windows without it, and must run migration 3.
+            legacy_from = 0
             for table in ("sealed_windows", "treasury_payouts"):
-                if table in tables and "pool" not in self._column_names(conn, table):
-                    legacy = True
+                if table not in tables:
+                    continue
+                if "pool" not in self._column_names(conn, table):
+                    legacy_from = 1
                     break
-            if legacy:
-                version = self.migrate(conn, 1)
+                if not self._unique_mentions_pool(conn, table):
+                    legacy_from = 2
+                    break
+            if legacy_from:
+                version = self.migrate(conn, legacy_from)
                 conn.execute(
                     "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
                     (str(version),),
