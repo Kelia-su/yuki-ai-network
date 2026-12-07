@@ -367,6 +367,14 @@ class TextCoordinator:
         # value is validated and reported rather than acted on.
         # A challenge replay is as expensive as an audit, so it needs its own bound;
         # otherwise anyone can post challenges until the host runs out of cores.
+        # A bond is money, so it cannot be sized from a work's weight, which counts
+        # training targets.  One configurable amount, defaulting to a single unit.
+        try:
+            self.challenge_bond = Decimal(os.environ.get("YUKI_BOND_AMOUNT", "1"))
+        except (TypeError, ValueError):
+            raise DispatchError("YUKI_BOND_AMOUNT must be a decimal amount") from None
+        if self.challenge_bond <= 0:
+            raise DispatchError("YUKI_BOND_AMOUNT must be positive")
         challenge_slots = int(os.environ.get("YUKI_CHALLENGE_SLOTS", "2") or 2)
         self.challenge_slot_count = max(1, min(16, challenge_slots))
         self.challenge_slots = threading.BoundedSemaphore(self.challenge_slot_count)
@@ -915,7 +923,6 @@ class TextDispatchHandler(NativeRequestHandler):
             if not registry.exists(account):
                 return self.reply({"error": "challenger is not registered"}, 401)
             public = registry.account(account).public_key
-            weight = Decimal(str(row["weight"]))
         from .crypto.hybrid import verify
         try:
             verify(public, challenge_message(work_id, stamp), signature, ctx=CHALLENGE_CONTEXT)
@@ -927,7 +934,8 @@ class TextDispatchHandler(NativeRequestHandler):
         if not slots.acquire(blocking=False):
             return self._too_many(5, "too many concurrent challenges")
         try:
-            return self._challenge_locked(coordinator, account, work_id, weight)
+            return self._challenge_locked(coordinator, account, work_id,
+                                          coordinator.challenge_bond)
         finally:
             slots.release()
 

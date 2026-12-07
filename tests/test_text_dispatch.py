@@ -1238,6 +1238,19 @@ def test_sealing_respects_a_minimum_age(tmp_path, fixture):
         stop(context)
 
 
+def test_challenge_bond_is_money_not_weight(tmp_path, fixture, monkeypatch):
+    """Weight counts training targets; a bond is an amount of coin."""
+    monkeypatch.setenv("YUKI_BOND_AMOUNT", "2.5")
+    context = setup(tmp_path, fixture)
+    try:
+        assert context.coordinator.challenge_bond == Decimal("2.5")
+        monkeypatch.setenv("YUKI_BOND_AMOUNT", "0")
+        with pytest.raises(Exception):
+            setup(tmp_path / "bad", fixture)
+    finally:
+        stop(context)
+
+
 def test_challenge_slots_are_bounded_and_configurable(tmp_path, fixture, monkeypatch):
     """A challenge replay costs as much as an audit, so it cannot be unbounded."""
     monkeypatch.setenv("YUKI_CHALLENGE_SLOTS", "3")

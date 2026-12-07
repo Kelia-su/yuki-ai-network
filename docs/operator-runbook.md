@@ -60,6 +60,7 @@ token alike; the token check remains as a second factor.
 | `YUKI_AUDIT_PARALLEL` | 1 | concurrent audit replays, clamped to 1..32 |
 | `YUKI_RESULT_SLOTS` | 2 | concurrent result uploads, clamped to 1..64 |
 | `YUKI_CHALLENGE_SLOTS` | 2 | concurrent challenge replays, clamped to 1..16 |
+| `YUKI_BOND_AMOUNT` | 1 | coins locked to open a challenge |
 | `YUKI_LAN_TOKEN_FILE` | unset | required for LAN mode; the server refuses to start without it |
 
 Raise the two concurrency knobs together. A single submission holds one result
