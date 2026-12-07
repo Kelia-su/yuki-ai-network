@@ -584,6 +584,14 @@ already spent them. A post-seal failure can therefore only be answered by slashi
 separate stake, which is why sealing must either wait until the appeal period ends or
 be paired with a long-lived worker bond.
 
+The first option is the one the node implements: sealing accepts a minimum age, so an
+operator can require a day to be a full appeal period old before it is committed. Its
+default is zero - an immediate seal - which is appropriate for a test network where
+no value is at stake and wrong for anything else. A challenge that fails its replay
+sets the work to `reverted` before sealing, and sealing pays only works that are still
+`audited`, so the penalty is exclusion from the manifest rather than a clawback from a
+balance.
+
 ### 16A.6 Known limits
 
 * A single GPU can answer readiness-style probes for several identities by
