@@ -131,3 +131,21 @@ def test_bonded_coins_cannot_be_transferred_away(tmp_path):
         assert node.reconcile()["reconciled"] is True
     finally:
         node.store.close()
+
+
+def test_bond_listing_filters_by_status_and_account(tmp_path):
+    node, worker, challenger = setup(tmp_path)
+    try:
+        first = node.lock_bond(worker.address(), "work-1", "2")
+        node.lock_bond(worker.address(), "work-2", "3")
+        node.release_bond(first["bond_id"])
+        all_bonds = node.bonds()
+        assert [row["status"] for row in all_bonds].count("locked") == 1
+        assert [row["status"] for row in all_bonds].count("released") == 1
+        assert node.bonds(status="released")[0]["bond_id"] == first["bond_id"]
+        assert node.bonds(account=challenger.address()) == []
+        assert node.bond(first["bond_id"])["status"] == "released"
+        with pytest.raises(LookupError):
+            node.bond(9999)
+    finally:
+        node.store.close()

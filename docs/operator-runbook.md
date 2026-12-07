@@ -100,6 +100,8 @@ later block fail `check_supply`.
   unchanged.
 * `reconcile()` reports `locked_bonds` on the side; the supply identity itself is
   unchanged, because locks are a restriction, not a bucket.
+* `GET /bonds` lists the ledger (`?status=locked|released|slashed`) with a
+  `locked_total`; it honours the LAN token like `/runtime`.
 * Locks are local accounting, not consensus state: two nodes agree on balances but
   not on who has bonds locked. One coordinator is fine; a second independent node
   makes that a real divergence (see `bond-locked-balances-design.md`).

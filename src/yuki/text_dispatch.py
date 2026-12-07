@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+from decimal import Decimal
 import hmac
 import ipaddress
 import json
@@ -27,7 +28,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from http.server import ThreadingHTTPServer
 
-from . import canonical, text_lm, text_work
+from . import canonical, text_lm, text_work, units
 from .fileio import atomic_replace
 from .crypto.hybrid import HybridSignature
 from .native_node import _assignment_key
@@ -709,6 +710,21 @@ class TextDispatchHandler(NativeRequestHandler):
                 "result_slots": coordinator.result_slot_count,
                 "require_result_auth": bool(self.server.require_result_auth),
             })
+        if self.path.split("?")[0] == "/bonds":
+            if not self._lan_token_ok():
+                return
+            # Read-only view of the bond ledger; a status filter is enough for an
+            # operator and keeps the surface small.
+            query = urlsplit(self.path).query
+            status = None
+            for pair in query.split("&") if query else []:
+                key, _, value = pair.partition("=")
+                if key == "status" and value in ("locked", "released", "slashed"):
+                    status = value
+            rows = coordinator.node.bonds(status=status)
+            total = sum((Decimal(row["amount"]) for row in rows if row["status"] == "locked"),
+                        Decimal(0))
+            return self.reply({"bonds": rows, "locked_total": units.format_amount(total)})
         if self.path == "/mining/job":
             try:
                 return self.reply(coordinator.mining_job(self.headers, admit=limits.admit_account))

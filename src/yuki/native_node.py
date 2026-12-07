@@ -628,6 +628,42 @@ class NativeNode:
                     "account": account.hex(), "amount": units.format_amount(value),
                     "status": "locked", "height": int(state["height"])}
 
+    def bond(self, bond_id: int) -> dict:
+        with self.store.read() as conn:
+            row = conn.execute("SELECT * FROM bonds WHERE id = ?", (int(bond_id),)).fetchone()
+        if row is None:
+            raise LookupError("unknown bond")
+        return self._bond_dict(row)
+
+    def bonds(self, account: bytes | None = None, status: str | None = None) -> list[dict]:
+        query = "SELECT * FROM bonds"
+        clauses, params = [], []
+        if account is not None:
+            clauses.append("account = ?")
+            params.append(bytes(account))
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY id"
+        with self.store.read() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [self._bond_dict(row) for row in rows]
+
+    @staticmethod
+    def _bond_dict(row) -> dict:
+        return {
+            "bond_id": int(row["id"]),
+            "account": bytes(row["account"]).hex(),
+            "work_id": str(row["work_id"]),
+            "amount": str(row["amount"]),
+            "status": str(row["status"]),
+            "created_height": int(row["created_height"]),
+            "resolved_height": None if row["resolved_height"] is None else int(row["resolved_height"]),
+            "beneficiary": None if row["beneficiary"] is None else bytes(row["beneficiary"]).hex(),
+        }
+
     def release_bond(self, bond_id: int) -> dict:
         with self.store.transaction() as conn:
             state, _ = self._load(conn)

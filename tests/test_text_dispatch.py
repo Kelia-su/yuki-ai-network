@@ -986,3 +986,21 @@ def test_runtime_endpoint_requires_the_lan_token_when_one_is_configured(tmp_path
         assert body["network"] == "yuki-testnet"
     finally:
         stop(context)
+
+
+def test_bonds_endpoint_reports_locked_total(tmp_path, fixture):
+    from decimal import Decimal as _Decimal
+
+    context = setup(tmp_path, fixture)
+    try:
+        context.node.testnet_faucet(fixture.wallet.address(), _Decimal("5"))
+        context.node.lock_bond(fixture.wallet.address(), "wu-bond-test", "2")
+        with urlopen(context.url + "/bonds", timeout=20) as response:
+            body = json.load(response)
+        assert body["locked_total"] == "2.000000000000"
+        assert len(body["bonds"]) == 1
+        assert body["bonds"][0]["work_id"] == "wu-bond-test"
+        with urlopen(context.url + "/bonds?status=released", timeout=20) as response:
+            assert json.load(response)["bonds"] == []
+    finally:
+        stop(context)
