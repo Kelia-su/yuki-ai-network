@@ -616,10 +616,16 @@ class FakeClock:
         return self.now
 
 
-def _result_headers(key_pair, digest, length, stamp=None):
+def _result_headers(key_pair, digest, length, stamp=None, body=b""):
+    """Header-only authorization bound to one exact body.
+
+    Tests that send no body still sign the digest of the empty string; the server
+    rejects on the header before it ever reads, so the value is never compared."""
     stamp = int(time.time()) if stamp is None else stamp
-    signature = key_pair.sign(result_message(digest, stamp, length), ctx=RESULT_CONTEXT)
+    body_sha = hashlib.sha256(body).hexdigest()
+    signature = key_pair.sign(result_message(digest, stamp, length, body_sha), ctx=RESULT_CONTEXT)
     return {"Content-Type": "application/json", "X-Yuki-Assignment": digest,
+            "X-Yuki-Body-Sha256": body_sha,
             "X-Yuki-Time": str(stamp), "X-Yuki-Signature": signature.to_bytes().hex()}
 
 
@@ -695,12 +701,12 @@ def test_signed_result_upload_reads_body_once_and_must_match_header(tmp_path, fi
         before = _db_fingerprint(context.node)
         with pytest.raises(HTTPError) as mismatch:
             urlopen(Request(context.url + "/text-result", data=body,
-                            headers=_result_headers(fixture.wallet.key_pair(), digest, len(body))), timeout=60)
+                            headers=_result_headers(fixture.wallet.key_pair(), digest, len(body), body=body)), timeout=60)
         assert mismatch.value.code == 400
         assert _db_fingerprint(context.node) == before
         body = json.dumps(fixture.payload).encode()
         with urlopen(Request(context.url + "/text-result", data=body,
-                             headers=_result_headers(fixture.wallet.key_pair(), digest, len(body))),
+                             headers=_result_headers(fixture.wallet.key_pair(), digest, len(body), body=body)),
                      timeout=60) as response:
             assert json.load(response)["status"] == "audited_pass"
         assert body_reads == [len(json.dumps(other).encode()), len(body)]
@@ -736,7 +742,7 @@ def test_one_result_upload_per_account_at_a_time(tmp_path, fixture, body_reads):
         body = json.dumps(fixture.payload).encode()
         with pytest.raises(HTTPError) as busy:
             urlopen(Request(context.url + "/text-result", data=body, headers=_result_headers(
-                fixture.wallet.key_pair(), fixture.assignment.digest, len(body))), timeout=60)
+                fixture.wallet.key_pair(), fixture.assignment.digest, len(body), body=body)), timeout=60)
         assert busy.value.code == 429 and busy.value.headers.get("Retry-After") == "5"
         assert body_reads == []
     finally:
