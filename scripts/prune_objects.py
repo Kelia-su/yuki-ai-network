@@ -50,8 +50,14 @@ def referenced_digests(db_path: Path) -> set[str]:
 
 def candidates(root: Path, older_than_days: int, *, now: float | None = None,
                subdirs: tuple[str, ...] = DEFAULT_SUBDIRS,
-               protected: frozenset[str] = frozenset()) -> list[tuple[Path, int, float]]:
-    """Files older than the threshold and not referenced by the database."""
+               protected: frozenset[str] = frozenset(),
+               keep_newest: int = 2) -> list[tuple[Path, int, float]]:
+    """Files older than the threshold, unreferenced, and not among the newest few.
+
+    Age and references are not quite enough: the freshest accepted checkpoint may
+    not appear in any work row yet because the miner is about to submit it, so the
+    newest ``keep_newest`` files in each directory are always kept.
+    """
     if older_than_days < 0:
         raise ValueError("older_than_days must not be negative")
     now = time.time() if now is None else now
@@ -61,8 +67,10 @@ def candidates(root: Path, older_than_days: int, *, now: float | None = None,
         base = root / name
         if not base.is_dir():
             continue
-        for path in base.rglob("*"):
-            if not path.is_file():
+        files = [path for path in base.rglob("*") if path.is_file()]
+        files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+        for index, path in enumerate(files):
+            if index < max(0, keep_newest):
                 continue
             if path.name in protected:
                 continue
