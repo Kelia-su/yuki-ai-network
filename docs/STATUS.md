@@ -20,6 +20,7 @@ Soak status, stated precisely because it is easy to overclaim:
 | `local-2h-20261207-103115` | 7200 s | 584 | **failed** the old `worker + treasury == cap` check |
 | `local-2h-20261207-145207` | 900 s | 204 | failed the same check in the final-checks block |
 | `local-2h-20261207-171027` | 180 s | 31 | passed, unpaid 2.2e-11 |
+| `local-2h-20261207-171834` | 7200 s | 656 | **passed**, unpaid 4.21e-10 against a 6.58e-10 bound |
 
 The failure was not an accounting error. Each reward floors to 10^-12 and the
 remainder is unissued (Section 16.4(4)), so the paid total is short of the cap
@@ -30,9 +31,12 @@ comparison against `floor12(sum / 99)`. The 180 s run is the smallest case that
 still crosses the boundary: its unpaid allowance is non-zero, so it would have
 failed the old check.
 
-**No two-hour run has passed since the fix.** The 584-work database was replayed
-offline against the new check and passes, but a full re-run is still owed before
-this can be called a stable long run.
+The two-hour run at `local-2h-20261207-171834` passed after the fix: 7,233
+seconds, 656 accepted works, three fault injections, all fourteen checks true,
+and an unpaid allowance of 4.21e-10 inside its 6.58e-10 bound. This is the run
+the earlier failures were missing, and it is larger than the 584-work run that
+failed. Scope is unchanged: one host, two processes, CPU only, 101 paused - it
+says nothing about GPU training or a second machine.
 
 Stage 5 (2026-12-06, superseded by the current total above): **275 passed in 110.49 seconds**. After the final CLI
 auto-budget convenience correction, its three real-process tests passed again
