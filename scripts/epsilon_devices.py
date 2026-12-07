@@ -55,6 +55,7 @@ def resolve_tensors(checkpoint_path: Path) -> dict[str, torch.Tensor]:
 
 
 def run(args) -> int:
+    # Pin torch's intra-op threads: OMP_NUM_THREADS alone does not size its pool.'n    torch.set_num_threads(1)
     corpus = text_lm.load_corpus(args.corpus)
     cfg = build_config(args.precision)
     out = Path(args.out)

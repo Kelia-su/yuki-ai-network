@@ -305,8 +305,28 @@ class NodeStore:
         if stored == SCHEMA_VERSION:
             return
         if stored == 0:
-            # A file without a version row is new: the base schema is already
-            # current, so there is nothing to migrate, only to stamp.
+            # No version row.  That is either a genuinely new file (tables just
+            # created by SCHEMA) or a file written before versioning existed.
+            # Tell them apart by looking at the data model itself: a database
+            # whose settlement tables lack the pool column predates version 2.
+            tables = {
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+            legacy = False
+            for table in ("sealed_windows", "treasury_payouts"):
+                if table in tables and "pool" not in self._column_names(conn, table):
+                    legacy = True
+                    break
+            if legacy:
+                version = self.migrate(conn, 1)
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
+                    (str(version),),
+                )
+                return
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),

@@ -82,3 +82,34 @@ def test_newer_database_is_refused(tmp_path):
         conn.close()
     with pytest.raises(NodeStoreError):
         NodeStore(path, network="yuki-testnet")
+
+
+def test_database_without_a_version_row_but_with_old_columns_is_migrated(tmp_path):
+    """Gemini's review: a pre-versioning file has no row, yet still needs the column."""
+    path = tmp_path / "legacy.db"
+    NodeStore(path, network="yuki-testnet").close()
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("ALTER TABLE sealed_windows RENAME TO sealed_windows_new")
+        conn.execute("""CREATE TABLE sealed_windows (
+            day INTEGER NOT NULL, window_id TEXT NOT NULL, cap TEXT NOT NULL,
+            manifest_version INTEGER NOT NULL, manifest_digest TEXT NOT NULL,
+            sealed_digest TEXT NOT NULL, manifest_json TEXT NOT NULL,
+            sealed_height INTEGER NOT NULL, status TEXT NOT NULL)""")
+        conn.execute("INSERT INTO sealed_windows VALUES(0,'w','10',1,'d','s','{}',0,'sealed')")
+        conn.execute("DROP TABLE sealed_windows_new")
+        conn.execute("DELETE FROM meta WHERE key='schema_version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    NodeStore(path, network="yuki-testnet").close()
+
+    conn = sqlite3.connect(path)
+    try:
+        assert "pool" in _columns(conn, "sealed_windows")
+        assert conn.execute("SELECT pool FROM sealed_windows").fetchone()[0] == "training"
+        version = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
+        assert int(version) == SCHEMA_VERSION
+    finally:
+        conn.close()
