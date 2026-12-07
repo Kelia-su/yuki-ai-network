@@ -476,6 +476,111 @@ At full issuance, the treasury cap is 10 YUKI/day in month one and 0.5/day in th
 
 No partner is delegated minting, settlement or asset custody. The proposed protocol must check frozen-manifest authorization, original-day and pool caps, fee/rounding rules, unique execution identifiers and finality before recognizing issuance. A valid operator signature alone cannot authorize arbitrary supply. Define independent approval roles, validator enforcement and treasury spending policies before production; two algorithms controlled by one signer do not provide two-person approval. If these roles cannot be safely staffed and reviewed, remain in valueless testing. Protocol authorities must have no general ability to sign transfers from user wallets.
 
+## 16A. Deployment Pool: Solo Serving and Two-Pool Settlement
+
+**Status: proposed, not implemented, and disabled at L0.** Section 14.2 permits no
+inference or availability reward before a separately accepted inference module
+takes effect, so nothing in this section is active. It is written down so the
+parameters can be reviewed before any code exists.
+
+### 16A.1 Solo assignment
+
+Serving is assigned *solo*: one request belongs to exactly one node, and that
+node receives the request's whole budget. There is no standby share, no
+readiness allowance and no split. Availability comes from rotation, not from
+paying a second node to wait.
+
+* A node serving a request must hold the whole model. Layer-sharded pipelines are
+  allowed only when the model does not fit one device, and then the pipeline
+  participates as a **single virtual identity** with one beneficiary; internal
+  splitting is outside the protocol.
+* Assignment order is derived from the hash of a **future** block, so the
+  requester cannot grind identifiers until the request lands on its own node.
+* The assigned node submits the generated tokens and the sampler parameters. The
+  auditor replays the sequence with teacher forcing: the logits must match within
+  the workload's epsilon and every sampled token must be inside the declared
+  top-p set. Greedy decoding is not required and not assumed.
+* If the node misses the deadline the request is reassigned; the first node earns
+  zero. A request that nobody completes leaves its budget unissued.
+* The pool opens only while daily requests are at least ten times the number of
+  registered serving nodes; below that, rotation variance starves operators and
+  the pool stays shut.
+
+### 16A.2 Three levels of budget
+
+| Level | Formula | Note |
+| --- | --- | --- |
+| Day | `D(m)` | Unchanged from Section 16.2 |
+| Pool | `D(m) x pool share` | Shares sum to one; deployment band 5-15% |
+| Block | `D(m) x pool share / 100` | Training settles per block |
+
+Deployment settles **once per day** while it is young, because a block with a
+single request would hand that request the entire block budget, which makes
+self-dealing profitable. It moves to per-block settlement after the median
+requests per block stays at or above 20 for seven consecutive days.
+
+### 16A.3 Two pools in one block
+
+A block carries one settlement per pool. Each pool has its own denominator,
+because training tokens within a family and delivered output tokens are not
+comparable (Section 16.4). The header carries, per pool, `cap`, `denominator`,
+`user_total`, `treasury`, `unissued`, `manifest_digest` and `leaf_root`, plus
+`pools_root = H(training_digest || deployment_digest)`. A single merged tree is
+rejected: with pool tags on the leaves, a replayed leaf can be relabelled into the
+higher-priced pool and the root alone will not show it.
+
+The 1% fee is floored **per pool** and the two results are added. Taking the fee
+on the combined total lets one quantum of rounding drift between pools and breaks
+per-pool conservation; the difference is at most 1e-12 per block.
+
+An empty pool still writes a manifest: `entries = []`, `denominator = 0`,
+`user_total = 0`, `treasury = 0`, `unissued = cap`. Omitting it removes a row from
+the daily reconciliation and makes "not issued" indistinguishable from
+"misappropriated".
+
+### 16A.4 Conservation
+
+Per pool and per day:
+
+```
+cap = user rewards + treasury + unissued
+```
+
+Across pools and days:
+
+```
+sum(all block payouts) + sum(unissued) = D(m)
+```
+
+Because deployment settles daily while training settles per block, the identity
+`sum(cap of one block) = B` no longer holds and must not be asserted. Conservation
+moves up to the day.
+
+The existing schema assumes one pool: `sealed_windows(day, window_id)` and
+`treasury_payouts(day, window_id)` must gain a `pool` column before this section
+can be implemented, and `reconcile()` must run per pool and then aggregate.
+
+### 16A.5 Confirmation
+
+Deployment rewards follow the same four-block confirmation and seven-day appeal
+window as training. A pool that fails audit in one block only revokes that
+pool's rows; the other pool's confirmation is unaffected.
+
+### 16A.6 Known limits
+
+* A single GPU can answer readiness-style probes for several identities by
+  batching; rotation, a per-shard slot cap and staking bound the profit but do
+  not remove it.
+* Relaying a request to a machine that holds the weights cannot be detected when
+  latency and bandwidth are good enough.
+* Heterogeneous precision needs a per-workload epsilon; the measured split-K
+  divergence of 1.8e-3 is too loose to separate a wrong model from a different
+  reduction order.
+* The coordinator alone decides that a deadline was missed, so a colluding
+  coordinator and standby can force reassignment.
+* Requesters that are also operators can bias assignment unless the seed comes
+  from a future block and per-requester budgets are capped.
+
 ## 17. YUKI Uses and Transfers
 
 ### 17.1 Future Service Redemption
