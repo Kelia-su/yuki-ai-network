@@ -35,11 +35,12 @@ import os
 from pathlib import Path
 import re
 import signal
+import ssl
 import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPSHandler, Request, build_opener, urlopen
 
 from .crypto.backup import decrypt_backup, inspect_backup
 from .crypto.wallet import Wallet
@@ -712,6 +713,11 @@ class MinerSession:
         self.base = base
         self.dispatcher = dispatcher
         self.job_client = job_client or JobClient(dispatcher, wallet, config.key_version)
+        if config.cafile is not None and getattr(self.job_client, "opener", None) is None:
+            # The job request is the miner's own HTTP call, separate from
+            # worker_once, so it needs the same explicit trust for https.
+            context = ssl.create_default_context(cafile=str(config.cafile))
+            self.job_client.opener = build_opener(HTTPSHandler(context=context)).open
         self.backend = backend or BackendInfo("cpu", "unknown", config.threads, config.threads)
         self.clock = clock
         self.sleep = sleep

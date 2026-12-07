@@ -660,3 +660,40 @@ def test_configure_cpu_backend_applies_real_thread_calls(tmp_path, monkeypatch):
     assert info == miner.BackendInfo("cpu", "9.9-test", 3, 3)
     assert ("intra", 3) in fake.calls and ("interop", 3) in fake.calls
     assert os.environ["OMP_NUM_THREADS"] == "3"
+
+
+def _self_signed(path):
+    """A throwaway certificate, only to prove the opener is configured."""
+    import datetime
+    import ipaddress
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=1))
+            .not_valid_after(now + datetime.timedelta(hours=1))
+            .add_extension(x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+            .sign(key, hashes.SHA256()))
+    path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return path
+
+
+def test_cafile_configures_tls_for_the_job_request(tmp_path):
+    """The job request is its own HTTP call, separate from worker_once."""
+    cert = _self_signed(tmp_path / "cert.pem")
+    cfg = config(tmp_path, cafile=cert)
+    session = miner.MinerSession(cfg, object(), "https://127.0.0.1:1", object())
+    assert session.job_client.opener is not None
+
+
+def test_without_cafile_the_job_request_keeps_the_default_opener(tmp_path):
+    cfg = config(tmp_path)
+    session = miner.MinerSession(cfg, object(), "http://127.0.0.1:1", object())
+    assert session.job_client.opener is None

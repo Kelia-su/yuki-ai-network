@@ -952,6 +952,8 @@ def main(argv=None):
     parser.add_argument("--password-env", help="name of environment variable, never the password itself")
     parser.add_argument("--key-version", type=int, default=1)
     parser.add_argument("--allow-lan", action="store_true")
+    parser.add_argument("--cafile", type=Path,
+                        help="trust this certificate for an https controller")
     args = parser.parse_args(argv)
     from getpass import getpass
     from .crypto.backup import decrypt_backup, inspect_backup
@@ -964,7 +966,9 @@ def main(argv=None):
         seed = decrypt_backup(blob, password)
         metadata = inspect_backup(blob)  # authenticated by the successful decrypt
         wallet = Wallet(seed, account=metadata["account"], network=metadata["network"])
-        print(json.dumps(worker_once(args.url, args.assignment, wallet, args.out, key_version=args.key_version, allow_lan=args.allow_lan), sort_keys=True))
+        print(json.dumps(worker_once(args.url, args.assignment, wallet, args.out,
+                             key_version=args.key_version, allow_lan=args.allow_lan,
+                             cafile=args.cafile), sort_keys=True))
         return 0
     except (ValueError, OSError, KeyError) as exc:
         print(json.dumps({"error": str(exc)}))
@@ -988,6 +992,8 @@ def wallet_command(argv):
     parser.add_argument("--allow-lan", action="store_true")
     parser.add_argument("--lan-token-file", type=Path,
                         help="shared token file for a coordinator started in LAN mode")
+    parser.add_argument("--cafile", type=Path,
+                        help="trust this certificate for an https controller")
     args = parser.parse_args(argv)
     try:
         path = validate_database_path(args.wallet)
@@ -1014,7 +1020,9 @@ def wallet_command(argv):
             wallet = Wallet(seed, account=metadata["account"], network=metadata["network"])
             base = validate_endpoint(args.url or "", allow_lan=args.allow_lan)
             auth = {LAN_TOKEN_HEADER: read_lan_token(args.lan_token_file)} if args.lan_token_file else {}
-            with urlopen(Request(base + "/network", headers=auth), timeout=10) as response:
+            tls_context = ssl.create_default_context(cafile=str(args.cafile)) if args.cafile else None
+            with urlopen(Request(base + "/network", headers=auth), timeout=10,
+                         context=tls_context) as response:
                 network = json.load(response)
             if network.get("network") != wallet.network or network.get("production") is not False:
                 raise DispatchError("wallet and testnode network mismatch")
@@ -1023,7 +1031,7 @@ def wallet_command(argv):
                 suite=SIGNATURE_SUITE, activation_height=network["height"]), ctx=canonical.MLDSA_CTX_POP)
             request = Request(base + "/register", data=json.dumps({"public_key": key.public_key.to_bytes().hex(),
                 "proof": proof.to_bytes().hex()}).encode(), headers={"Content-Type": "application/json", **auth})
-            with urlopen(request, timeout=10) as response:
+            with urlopen(request, timeout=10, context=tls_context) as response:
                 result = json.load(response)
             if result.get("address") != wallet.address().hex():
                 raise DispatchError("unexpected registration address")

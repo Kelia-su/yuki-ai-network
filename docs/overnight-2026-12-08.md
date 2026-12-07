@@ -182,3 +182,22 @@ is bound, and the validator.
 
 The LAN token is still checked on top of TLS: the certificate proves the channel,
 the token proves the caller, and neither replaces the other.
+
+## TLS was then run end to end over the LAN
+
+Unit tests prove the mechanism; this proves the deployment. A certificate for
+192.168.1.154 was generated on 154, the coordinator served HTTPS through it, and
+the miner trusted it with `--cafile`: **11 rounds accepted in 6.53 minutes**, no
+failure, with the intentional coordinator restarts still recovering.
+
+Two gaps had to be closed on the way, both real:
+
+* The dispatch CLI had no `--cafile`, so `register-wallet` could not reach an HTTPS
+  coordinator. Added there too.
+* The miner's **job request is its own HTTP call**, separate from `worker_once`, so
+  it still failed with `CERTIFICATE_VERIFY_FAILED` after the worker path was fixed.
+  `MinerSession` now builds an opener with an `HTTPSHandler` from the cafile, and two
+  tests assert the opener is configured only when a cafile is given.
+
+The driver that produced this is test infrastructure outside the repository; it
+takes `YUKI_DUAL_TLS=1` and a certificate at `dual-2026-12-07/tls-cert.pem`.
