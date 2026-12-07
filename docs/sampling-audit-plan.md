@@ -80,3 +80,32 @@ second needs a stake that does not exist. Implementing item 1 alone would add a
 knob that can be set below 1.0 and would silently convert the network from
 "only audited work settles" into "some work settles unverified" — the exact
 failure this document exists to prevent.
+
+## Bond and challenge design, decided but not implemented
+
+Four questions had to be answered before any challenge code could be written.
+
+**Where the bond lives: a dedicated `bonds` table, with the amount moved out of the
+available balance and into a locked total** (`supply = available + locked`). Reusing
+`transactions` would mix bond state with nonces and make refund-versus-forfeit hard
+to express; leaving the balance untouched would let a worker spend the same coins
+twice and be unable to pay a lost challenge.
+
+**Size: one segment's reward.** Zero is not acceptable even while the token has no
+market value: a free challenge lets anyone force a full replay of every work item,
+which turns a sampled audit back into a full one through the front door. During the
+zero-value period the rate limiter has to carry that load instead of the bond.
+
+**Where the slash comes from.** Rewards are frozen for the seven-day appeal window,
+so a worker cannot move them before a dispute resolves. A successful challenge
+reverts the still-unconfirmed reward and pays the challenger out of the submitter's
+locked bond. Nothing is minted, so conservation still holds.
+
+**Coordinator-only accounting is not a security boundary.** It exercises the state
+machine, and it leaves a trace an outsider could later use to prove misbehaviour,
+but it is still trust: a coordinator that chooses not to open a challenge is
+indistinguishable from one that found nothing wrong. The mechanism is worth building
+only together with a rule that the coordinator cannot silently drop a challenge.
+
+This is recorded so the next implementation does not relitigate the choices; no
+`bonds` table exists yet.
