@@ -4,10 +4,10 @@ Three categories, kept separate on purpose.  A feature that exists but has not
 been exercised end to end does not belong in the first category, and a research
 question does not belong in the second.
 
-Current baseline: commit `c2789a5`. The working tree is clean and
+Current baseline: commit `fa564b2`. The working tree is clean and
 `pyflakes src scripts tests` reports nothing.
 
-Current suite (2026-12-08): **355 passed in 155 seconds**, single-host CPU,
+Current suite (2026-12-08): **359 passed in 140 seconds**, single-host CPU,
 temporary files on local D:. CI runs the same command on every push and has been
 green since the workflow was added. The 2026-12-06 training work was committed as
 `8546d07`; the node launcher, miner, dispatch and file-retry layer followed in
@@ -22,6 +22,7 @@ Soak status, stated precisely because it is easy to overclaim:
 | `local-2h-20261207-145207` | 900 s | 204 | failed the same check in the final-checks block |
 | `local-2h-20261207-171027` | 180 s | 31 | passed, unpaid 2.2e-11 |
 | `local-2h-20261207-171834` | 7200 s | 656 | **passed**, unpaid 4.21e-10 against a 6.58e-10 bound |
+| `local-2h-20261208-013150` | 7240 s | 368 | **passed** with three injected faults (coordinator restart, miner restart, probe storm); every audit measured 0.0 error |
 
 The failure was not an accounting error. Each reward floors to 10^-12 and the
 remainder is unissued (Section 16.4(4)), so the paid total is short of the cap

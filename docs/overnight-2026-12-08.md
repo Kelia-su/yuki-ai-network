@@ -95,3 +95,15 @@ by the current build:
 Both migration steps ran - the column was added and then the key rebuilt - and the
 decimal totals are identical to the last digit, which is the check that matters:
 a rebuild that reorders columns or loses a row would move them.
+
+## The two-hour soak passed with the night's changes in place
+
+Run `local-2h-20261208-013150`: 7,240 s, 368 works, `status: passed`, with three
+injected faults - a coordinator restart at 30 minutes, a miner restart at 60, and a
+probe storm at 90. Worker balance 9.899999999984, treasury 0.099999999999, final
+validation loss 1.603. Every one of the 368 audits recorded `max_abs` exactly zero,
+which is what a replay on the same host should produce and is the direct empirical
+answer to the question the cross-device probe raised earlier.
+
+This is the regression evidence that the body-hash binding, the rate limits, the
+tunable slots and the audit gate did not break the real submission path.
