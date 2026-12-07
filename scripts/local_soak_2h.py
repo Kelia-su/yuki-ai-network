@@ -70,6 +70,8 @@ SCOPE = (
 )
 PASSWORD_ENV = "YUKI_SOAK_PASSWORD"
 WINDOW_ID = "soak-window"
+# Every task, the seal, and both settlement checks use this one day.
+SETTLEMENT_DAY = 0
 WINDOW_CAP = "10"
 DEFAULT_SECONDS = 7200.0
 DEFAULT_SMOKE_SECONDS = 90.0
@@ -474,7 +476,7 @@ class SoakFeeder(threading.Thread):
                 assignment,
                 baseline_path=self.current_baseline,
                 corpus_path=self.corpus_path,
-                settlement_day=0,
+                settlement_day=SETTLEMENT_DAY,
                 window_id=self.window_id,
             )
             self.pending_task_id = assignment.task_id
@@ -1179,12 +1181,13 @@ def _latest_accepted_checkpoint(db: Path, runtime: Path) -> tuple[Path, str]:
     return checkpoint_path, checkpoint_sha
 
 
-def connection_payout(database: Path, day: int, window_id: str) -> Decimal:
+def _recorded_treasury_payout(database: Path, day: int, window_id: str) -> Decimal:
     """Treasury amount recorded for one window, independent of the balance."""
     connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     try:
         row = connection.execute(
-            "SELECT amount FROM treasury_payouts WHERE day = ? AND window_id = ?",
+            "SELECT amount FROM treasury_payouts "
+            "WHERE day = ? AND window_id = ? AND status = 'confirmed'",
             (day, window_id),
         ).fetchone()
     finally:
@@ -1209,10 +1212,10 @@ def _settle(run_dir: Path, config: dict, password: str) -> dict:
         treasury_account=bytes.fromhex(str(config["treasury_account"])),
     )
     try:
-        advance = node.advance_test_clock(8)
-        node.resolve_disputes(0)
+        advance = node.advance_test_clock(SETTLEMENT_DAY + 8)
+        node.resolve_disputes(SETTLEMENT_DAY)
         sealed = node.seal_training_window(
-            0, str(config["window_id"]), window_cap=Decimal(str(config["window_cap"]))
+            SETTLEMENT_DAY, str(config["window_id"]), window_cap=Decimal(str(config["window_cap"]))
         )
         blocks = [node.produce_block() for _ in range(4)]
         reconcile = node.reconcile()
@@ -1237,12 +1240,25 @@ def _settle(run_dir: Path, config: dict, password: str) -> dict:
                 connection.execute(
                     "SELECT r.amount AS amount, w.weight AS weight "
                     "FROM rewards r JOIN works w ON w.work_id = r.work_id "
-                    "WHERE r.day = 0 AND r.window_id = ? AND r.status != 'reverted'",
-                    (str(config["window_id"]),),
+                    "WHERE r.day = ? AND r.window_id = ? AND r.status = 'confirmed'",
+                    (SETTLEMENT_DAY, str(config["window_id"])),
                 ).fetchall()
             )
         finally:
             connection.close()
+        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        try:
+            pending_rows = connection.execute(
+                "SELECT COUNT(*) FROM rewards WHERE day = ? AND window_id = ? "
+                "AND status NOT IN ('confirmed', 'reverted')",
+                (SETTLEMENT_DAY, str(config["window_id"])),
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        if int(pending_rows):
+            raise SoakError(
+                f"{pending_rows} rewards are neither confirmed nor reverted after settlement"
+            )
         total_weight = sum(int(row[1]) for row in rows)
         if not rows or total_weight <= 0:
             raise SoakError("sealed window has no rewards or no weight")
@@ -1261,7 +1277,7 @@ def _settle(run_dir: Path, config: dict, password: str) -> dict:
                     )
             reward_total = sum(Decimal(str(amount)) for amount, _ in rows)
             expected_treasury = units.floor8(reward_total / 99)
-        recorded = connection_payout(database, int(config.get("window_day", 0)), str(config["window_id"]))
+        recorded = _recorded_treasury_payout(database, SETTLEMENT_DAY, str(config["window_id"]))
         if recorded != expected_treasury:
             raise SoakError(
                 f"treasury payout for this window is {recorded}, expected floor12(sum/99) = {expected_treasury}"
