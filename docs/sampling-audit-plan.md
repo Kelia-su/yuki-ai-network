@@ -1,0 +1,78 @@
+# Sampling audit: the plan, and why it is not implemented yet
+
+The training path currently replays every submission in full. Measured on this
+machine, a 1024-step segment trains in about 42 s and replays in about 13 s, so
+verification costs roughly a third of the work it verifies. That ratio is the one
+number that decides whether a network of independent miners is viable: if a
+coordinator must spend 0.3 cores per worker core, it stops being a coordinator and
+becomes a bottleneck with a settlement table.
+
+This document records the intended fix so the next implementation is not invented
+from scratch. Nothing here is active.
+
+## What must not change
+
+* **Only audited work settles.** Downgrading that rule is not sampling, it is
+  paying on trust.
+* **The replay is exact.** Any sampling scheme that weakens the per-element check
+  also weakens the reason to audit at all.
+* **A dispute must always be answerable.** If a settlement can no longer be
+  replayed because the input was pruned, the retention tool already refuses to
+  delete referenced artefacts; the same rule applies here.
+
+## Three candidate designs
+
+**A. Sample and pay only what is sampled.** A miner's work is audited with
+probability *r*; unsampled work earns nothing. Simple, sound, and unacceptable:
+it converts verification cost into payout lottery, and honest miners pay the price
+of the coordinator's budget.
+
+**B. Deferred sampling at seal time.** Submissions are accepted and stored; at the
+moment a settlement window is sealed, a subset is chosen by a hash of the window
+digest and replayed. Unchosen work settles at that seal. A wrong model is caught
+only if the hash picks it, so *r* must be high enough that the expected gain from
+cheating is below the stake.
+
+**C. Audit one, challenge any.** Every submission carries a cheap check (the
+checkpoint digest chain and the evidence digest, which are already verified), and
+the coordinator replays a random subset fully. Anyone may then post a bond to
+demand a full replay of any work inside the appeal window; a replay that
+disagrees slashes the submission and pays the bond.
+
+## Recommendation
+
+**C, with *r* = 1.0 until there is a stake.** Sampling without a credible
+forfeiture is just a smaller audit. The bond is what makes the smaller number
+safe, and the bond needs something valuable to forfeit, which this testnet does
+not have.
+
+Concretely, in order:
+
+1. Add `audit_rate` to the coordinator, default 1.0, and record in each work row
+   whether it was replayed or deferred. No behaviour change at rate 1.0.
+2. Add a challenge route: bond, replay, verdict, slash. This is the part that
+   makes a rate below 1 defensible.
+3. Only then lower the default rate, and only with a measured cost per replay on
+   the target hardware — which the concurrency gate now allows but does not yet
+   measure.
+
+## Parameters that need calibration
+
+| Parameter | Guess | Blocked on |
+| --- | --- | --- |
+| `audit_rate` | 0.1 for deployment, 1.0 for training | bond size |
+| bond size | ≥ expected gain from one unreplayed task | token value (none yet) |
+| epsilon tiers | 0 same host, 1e-8 wide matmul, 1e-3 split-K | per-workload measurement |
+| dispute window | 7 days, same as settlement | already decided |
+
+The epsilon table above is now backed by live numbers: same-host replay measures
+exactly zero, cross-CPU replay about 1e-12, and the 1e-3 tier exists only as a
+precaution for split-K reductions that have not been observed in this workload.
+
+## Why not now
+
+The first item is small, but it is only useful together with the second, and the
+second needs a stake that does not exist. Implementing item 1 alone would add a
+knob that can be set below 1.0 and would silently convert the network from
+"only audited work settles" into "some work settles unverified" — the exact
+failure this document exists to prevent.
