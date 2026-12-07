@@ -689,6 +689,26 @@ class TextDispatchHandler(NativeRequestHandler):
         if not self._admit(limits.ip, self.client_address[0]):
             return
         coordinator = self.server.coordinator
+        if self.path == "/runtime":
+            if not self._lan_token_ok():
+                return
+            # Operability: what this coordinator is actually doing, without
+            # exposing anything secret.  Kept on the dispatch server because these
+            # are its settings, not the chain's.
+            meta = {}
+            with coordinator.node.store.read() as conn:
+                for key in ("schema_version", "network", "mode"):
+                    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+                    meta[key] = None if row is None else str(row["value"])
+            return self.reply({
+                "schema_version": meta["schema_version"],
+                "network": meta["network"],
+                "mode": meta["mode"],
+                "audit_rate": coordinator.audit_rate,
+                "audit_parallel": coordinator.audit_parallel,
+                "result_slots": coordinator.result_slot_count,
+                "require_result_auth": bool(self.server.require_result_auth),
+            })
         if self.path == "/mining/job":
             try:
                 return self.reply(coordinator.mining_job(self.headers, admit=limits.admit_account))

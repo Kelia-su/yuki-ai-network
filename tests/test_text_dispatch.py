@@ -952,3 +952,37 @@ def test_audit_rate_is_recorded_with_every_audit(tmp_path, fixture, monkeypatch)
         assert line["sampled"] is False
     finally:
         stop(context)
+
+
+def test_runtime_endpoint_reports_settings_without_secrets(tmp_path, fixture, monkeypatch):
+    monkeypatch.setenv("YUKI_AUDIT_PARALLEL", "3")
+    monkeypatch.setenv("YUKI_AUDIT_RATE", "0.5")
+    monkeypatch.setenv("YUKI_RESULT_SLOTS", "5")
+    context = setup(tmp_path, fixture)
+    try:
+        with urlopen(context.url + "/runtime", timeout=20) as response:
+            body = json.load(response)
+        assert body["audit_parallel"] == 3
+        assert body["audit_rate"] == 0.5
+        assert body["result_slots"] == 5
+        assert body["network"] == "yuki-testnet"
+        assert body["schema_version"] is not None
+        assert body["require_result_auth"] is False
+        assert not any("token" in key or "password" in key for key in body)
+    finally:
+        stop(context)
+
+
+def test_runtime_endpoint_requires_the_lan_token_when_one_is_configured(tmp_path, fixture):
+    token = "t" * 40
+    context = setup(tmp_path, fixture, allow_lan=True, lan_token=token)
+    try:
+        with pytest.raises(HTTPError) as denied:
+            urlopen(context.url + "/runtime", timeout=20)
+        assert denied.value.code == 401
+        with urlopen(Request(context.url + "/runtime",
+                             headers={"X-Yuki-Lan-Token": token}), timeout=20) as response:
+            body = json.load(response)
+        assert body["network"] == "yuki-testnet"
+    finally:
+        stop(context)

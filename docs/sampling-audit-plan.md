@@ -109,3 +109,28 @@ only together with a rule that the coordinator cannot silently drop a challenge.
 
 This is recorded so the next implementation does not relitigate the choices; no
 `bonds` table exists yet.
+
+### Why the table is not being added tonight
+
+Locking coins outside the account balance breaks the registry's own invariant:
+
+```
+check_supply():  sum(balances) + fees == minted - burned
+```
+
+Three call sites enforce it (`native_node.py:399`, `native_node.py:1737`,
+`cli.py:147`). A bond that removes coins from a balance makes that sum too small
+until "locked" is counted, and the fix is not local: the registry has to carry a
+per-account locked amount, which changes its canonical serialization, which changes
+the state root, which is committed inside signed block headers. Doing that correctly
+means a migration plan for existing chains and a re-derivation check against stored
+block roots - not a schema line added at six in the morning.
+
+Two smaller ways out were rejected. Leaving balances untouched would let a worker
+transfer coins that are also bonded, so a lost challenge would have nothing to
+slash. Holding the total outside the registry while `check_supply` subtracts it
+would paper over the invariant rather than satisfy it, and every future caller would
+have to remember the extra term.
+
+The next piece of work is therefore a design for locked balances in the registry
+with an explicit answer for state roots, not a bonds table bolted onto the side.
