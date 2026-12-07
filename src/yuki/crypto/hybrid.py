@@ -16,6 +16,8 @@ account registration) cannot be replayed as a transaction.
 
 from __future__ import annotations
 
+import threading
+
 from dataclasses import dataclass
 
 from cryptography.exceptions import InvalidSignature
@@ -25,6 +27,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from dilithium_py.ml_dsa import ML_DSA_44
+
+# The reference ML-DSA implementation keeps mutable state inside the module's
+# polynomial helpers, so two threads deriving or signing at the same time corrupt
+# each other: under eight threads this produced "malformed secret key" in roughly
+# one call in five.  Every call into it is serialised.  Signing and verification
+# take microseconds to a millisecond, so this costs throughput but not safety.
+_ML_DSA_LOCK = threading.RLock()
 
 from .. import canonical
 
@@ -127,7 +136,8 @@ class HybridKeyPair:
     def __init__(self, ed_private: Ed25519PrivateKey, ml_secret: bytes) -> None:
         canonical.fixed(ml_secret, MLDSA44_SECRET_KEY_BYTES, field="ml-dsa secret key")
         ed_public = ed_private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-        ml_public = ML_DSA_44.pk_from_sk(ml_secret)
+        with _ML_DSA_LOCK:
+            ml_public = ML_DSA_44.pk_from_sk(ml_secret)
         self._ed = ed_private
         self._ml_sk = ml_secret
         self._public = HybridPublicKey(ed25519=ed_public, ml_dsa=ml_public)
@@ -141,7 +151,8 @@ class HybridKeyPair:
         import os
 
         ed = Ed25519PrivateKey.from_private_bytes(os.urandom(ED25519_SEED_BYTES))
-        ml_pk, ml_sk = ML_DSA_44.keygen()
+        with _ML_DSA_LOCK:
+            ml_pk, ml_sk = ML_DSA_44.keygen()
         del ml_pk
         return cls(ed, ml_sk)
 
@@ -155,7 +166,8 @@ class HybridKeyPair:
         canonical.fixed(ed_seed, ED25519_SEED_BYTES, field="ed25519 seed")
         canonical.fixed(ml_seed, MLDSA44_SEED_BYTES, field="ml-dsa seed")
         ed = Ed25519PrivateKey.from_private_bytes(ed_seed)
-        _pk, ml_sk = ML_DSA_44._keygen_internal(ml_seed)
+        with _ML_DSA_LOCK:
+            _pk, ml_sk = ML_DSA_44._keygen_internal(ml_seed)
         pair = cls(ed, ml_sk)
         pair._seeds = (bytes(ed_seed), bytes(ml_seed))
         return pair
@@ -187,7 +199,8 @@ class HybridKeyPair:
         if not isinstance(message, (bytes, bytearray)):
             raise HybridCryptoError("message must be bytes")
         ed_sig = self._ed.sign(bytes(message))
-        ml_sig = ML_DSA_44.sign(self._ml_sk, bytes(message), ctx=raw_ctx)
+        with _ML_DSA_LOCK:
+            ml_sig = ML_DSA_44.sign(self._ml_sk, bytes(message), ctx=raw_ctx)
         return HybridSignature(ed25519=ed_sig, ml_dsa=ml_sig)
 
 
@@ -226,7 +239,8 @@ def verify(
 
     if reason is None:
         try:
-            ok = ML_DSA_44.verify(public_key.ml_dsa, msg, signature.ml_dsa, ctx=raw_ctx)
+            with _ML_DSA_LOCK:
+                ok = ML_DSA_44.verify(public_key.ml_dsa, msg, signature.ml_dsa, ctx=raw_ctx)
         except Exception as exc:  # noqa: BLE001
             reason = f"ML-DSA verification error: {exc}"
         else:

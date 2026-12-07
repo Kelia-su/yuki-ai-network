@@ -134,7 +134,16 @@ assignment per miner, and lets real workers submit at the same time through
 cores while they queue, so the audit gate is one constraint among several. That is
 the real number, and it replaces the five percent the sequential driver suggested.
 
-One caveat, stated rather than hidden: the first concurrent run failed one of four
-submissions with `ValueError: malformed secret key`, and twenty subsequent
-submissions in five runs did not reproduce it. It is recorded as an unexplained
-one-off, not as a fixed bug.
+That one-off failure was not a one-off. At eight miners submitting at once it
+reproduced twice in three runs, with `ValueError: malformed secret key` raised
+inside ML-DSA key derivation. A layered probe isolated it: seed derivation was
+clean, `_keygen_internal` was clean, and `HybridKeyPair.from_seeds` failed about
+one call in five - the reference ML-DSA implementation keeps mutable state in its
+polynomial helpers, so two threads deriving or signing at the same time corrupt
+each other. Every call into it is now serialised by a module-level lock in
+`crypto/hybrid.py`; the same probe went from 94 failures in 480 calls to none, and
+`tests/test_wallet_concurrency.py` keeps it that way.
+
+This matters beyond the benchmark: the coordinator serves requests from threads,
+so any two requests that signed at the same moment could have failed the same way,
+intermittently and without a useful error.
