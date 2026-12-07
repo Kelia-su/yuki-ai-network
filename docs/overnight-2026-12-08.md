@@ -74,3 +74,24 @@ work through. Measuring the real gain needs several miners submitting at once,
 which this driver does not do.
 
 Recorded as a harness gap rather than a performance claim.
+
+## The migration was exercised on real data
+
+The schema work was not only unit tested. A copy of the database from the
+forty-five minute dual-machine run, written before any of this existed, was opened
+by the current build:
+
+| | before | after |
+| --- | --- | --- |
+| schema version | 1 | 3 |
+| blocks | 177 | 177 |
+| works / rewards / windows / payouts | 44 each | 44 each |
+| treasury payouts | 3.964587501820 | 3.964587501820 |
+| rewards | 392.494162681086 | 392.494162681086 |
+| sealed caps | 396.458750182927 | 396.458750182927 |
+| `integrity_check` | | ok |
+| `pool` in the window key | | yes |
+
+Both migration steps ran - the column was added and then the key rebuilt - and the
+decimal totals are identical to the last digit, which is the check that matters:
+a rebuild that reorders columns or loses a row would move them.
