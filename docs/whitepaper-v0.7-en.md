@@ -575,6 +575,15 @@ Deployment rewards follow the same four-block confirmation and seven-day appeal
 window as training. A pool that fails audit in one block only revokes that
 pool's rows; the other pool's confirmation is unaffected.
 
+The appeal window governs when a claim can be *heard*, not when a payout can be
+*undone*. Before its settlement day is frozen a reward is pending, is not supply, and
+minting has not happened, so it can be withdrawn. Once the window is sealed its
+manifest commits the amount, and once confirmed the coins are in the worker's
+balance; neither is reversible without breaking the state root and any transfer that
+already spent them. A post-seal failure can therefore only be answered by slashing a
+separate stake, which is why sealing must either wait until the appeal period ends or
+be paired with a long-lived worker bond.
+
 ### 16A.6 Known limits
 
 * A single GPU can answer readiness-style probes for several identities by

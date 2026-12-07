@@ -169,3 +169,28 @@ committed facts. Two ways forward, neither free:
 
 Until one of those is chosen, **sampling cannot become safe** and `YUKI_AUDIT_RATE`
 stays at 1. This table is the reason, not a preference.
+
+### Decision: sealing stays irreversible
+
+Reviewing the two options, the irreversible one wins: re-deriving a sealed manifest
+after four-block confirmation would mean withdrawing a payout the worker may already
+have transferred, which breaks historical Merkle proofs and, once an exchange is
+involved, its books.
+
+Two regimes make a penalty possible without touching that:
+
+1. **Seal late.** Keep rewards `pending` until the appeal period ends, then seal.
+   Revocation stays possible for the whole window, and nothing about the manifest
+   changes - the cost is that workers wait longer for payment.
+2. **Seal early, punish by stake.** Keep the sealed manifest final and make a
+   post-seal failure slash a long-lived worker bond instead of the reward. This
+   needs the bond to outlive the individual work, which the current bonds table does
+   not express.
+
+The first is already compatible with the code: a reward is only frozen when its day
+is frozen, and `freeze_day` refuses while disputes are open. The second is a
+protocol addition and is not scheduled.
+
+Deferred deliberately: with one coordinator, no token value and the rate pinned at
+1, neither regime changes today's behaviour. Recorded so the next implementer does
+not rediscover the constraint.
