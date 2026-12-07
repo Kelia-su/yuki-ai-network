@@ -106,6 +106,22 @@ later block fail `check_supply`.
   not on who has bonds locked. One coordinator is fine; a second independent node
   makes that a real divergence (see `bond-locked-balances-design.md`).
 
+## Challenges
+
+`POST /challenge` with `{"work_id": "wu-..."}`, signed by a registered account over
+`/challenge`, the work id and a timestamp (`X-Yuki-Account`, `X-Yuki-Time`,
+`X-Yuki-Signature`). The challenger's bond is the work's own weight, locked from its
+available balance for the duration of the replay.
+
+The coordinator reloads the recorded signed share, evidence and checkpoint from the
+accepted store, verifies each against its digest, and replays the segment with the
+same auditor used at submission:
+
+* replay passes → the work holds, the bond is released (`status: upheld`)
+* replay fails → the bond stays locked (`status: mismatch`) and **nothing is paid
+  out**, because paying a challenger from a confirmed reward is not implemented
+* any error releases the bond rather than leaving it stuck
+
 ## Schema
 
 The database carries `schema_version` in `meta` and migrates forward on open:

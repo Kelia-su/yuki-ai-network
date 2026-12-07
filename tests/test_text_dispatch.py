@@ -26,7 +26,7 @@ from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode
 from yuki.text_dispatch import TextCoordinator, make_server, DispatchConflict, read_message, READ_CONTEXT
 from yuki.text_dispatch import validate_endpoint, mining_message, MINING_CONTEXT
-from yuki.text_dispatch import _log_audit_stats
+from yuki.text_dispatch import _log_audit_stats, challenge_message, CHALLENGE_CONTEXT
 
 
 @pytest.fixture(scope="module")
@@ -1066,5 +1066,52 @@ def test_challenge_of_unknown_work_is_refused(tmp_path, fixture):
     try:
         with pytest.raises(Exception):
             context.coordinator.challenge("wu-does-not-exist", fixture.wallet.address())
+    finally:
+        stop(context)
+
+
+def _challenge_headers(wallet, work_id, stamp=None):
+    stamp = int(time.time()) if stamp is None else stamp
+    signature = wallet.key_pair().sign(challenge_message(work_id, stamp), ctx=CHALLENGE_CONTEXT)
+    return {"Content-Type": "application/json", "X-Yuki-Account": wallet.address().hex(),
+            "X-Yuki-Time": str(stamp), "X-Yuki-Signature": signature.to_bytes().hex()}
+
+
+def _post_challenge(url, wallet, work_id, stamp=None):
+    body = json.dumps({"work_id": work_id}).encode()
+    request = Request(url + "/challenge", data=body,
+                      headers=_challenge_headers(wallet, work_id, stamp))
+    with urlopen(request, timeout=120) as response:
+        return json.load(response)
+
+
+def test_challenge_route_upholds_a_good_work_and_releases_the_bond(tmp_path, fixture):
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        challenger = Wallet.generate(account="route-challenger", network="yuki-testnet")
+        key = challenger.key_pair()
+        message = registration_message(key.public_key, network="yuki-testnet",
+                                       suite=SIGNATURE_SUITE, activation_height=0)
+        context.node.register(key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP))
+        context.node.testnet_faucet(challenger.address(), Decimal("20"))
+        result = _post_challenge(context.url, challenger, receipt["work_id"])
+        assert result["status"] == "upheld"
+        assert result["bond"] == "released"
+        assert result["verdict"]["passed"] is True
+        assert context.node.bond(result["bond_id"])["status"] == "released"
+    finally:
+        stop(context)
+
+
+def test_challenge_route_requires_a_signature(tmp_path, fixture):
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        body = json.dumps({"work_id": receipt["work_id"]}).encode()
+        with pytest.raises(HTTPError) as refused:
+            urlopen(Request(context.url + "/challenge", data=body,
+                            headers={"Content-Type": "application/json"}), timeout=60)
+        assert refused.value.code == 401
     finally:
         stop(context)

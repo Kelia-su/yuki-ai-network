@@ -195,6 +195,15 @@ def mining_message(path, account, timestamp):
         "path": path, "account": bytes(account).hex(), "timestamp": timestamp}))
 
 
+CHALLENGE_CONTEXT = b"yuki-challenge-v1"
+
+
+def challenge_message(work_id, timestamp):
+    """What a challenger signs: the work id and a timestamp, nothing else."""
+    return canonical.tagged(CHALLENGE_CONTEXT, canonical.canonical_json({
+        "path": "/challenge", "work_id": work_id, "timestamp": int(timestamp)}))
+
+
 def result_message(assignment_digest, timestamp, content_length, body_sha256):
     """Header pre-authorization for one exact result body.
 
@@ -723,6 +732,7 @@ class TextCoordinator:
                 auditor_dir=run / "auditor", result_checkpoint_path=checkpoint_path,
                 rtol=rtol, atol=atol)
             return {"work_id": work_id, "challenger": bytes(challenger).hex(),
+                    "weight": str(work["weight"]),
                     "passed": bool(verdict.passed), "reason": verdict.reason,
                     "stats": verdict.stats}
         finally:
@@ -850,6 +860,8 @@ class TextDispatchHandler(NativeRequestHandler):
         client = self.client_address[0]
         if not self._admit(limits.ip, client):
             return
+        if self.path == "/challenge":
+            return self._post_challenge()
         if self.path != "/text-result":
             if self._lan_token_ok():
                 if self.path == "/register" and not self._admit(limits.register, client):
@@ -857,6 +869,71 @@ class TextDispatchHandler(NativeRequestHandler):
                 super().do_POST()
             return
         self._post_result()
+
+
+    def _post_challenge(self):
+        """A registered account disputes one accepted work by posting a bond.
+
+        The replay decides the verdict; the bond is released when the work holds and
+        stays locked when it does not.  Paying a successful challenger from the
+        worker's reward is deliberately not implemented here - that needs a rule for
+        rewards that are already confirmed.
+        """
+        if self.headers.get("Transfer-Encoding"):
+            return self._reject_unread(400, "transfer encoding not supported")
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError):
+            length = -1
+        if length <= 0 or length > 64 * 1024:
+            return self._reject_unread(400, "challenge body size is out of range")
+        try:
+            account = bytes.fromhex(self.headers.get("X-Yuki-Account", ""))
+            stamp = int(self.headers.get("X-Yuki-Time", ""))
+            signature = HybridSignature.from_bytes(bytes.fromhex(self.headers.get("X-Yuki-Signature", "")))
+        except (TypeError, ValueError):
+            return self._reject_unread(401, "missing or invalid challenge authorization")
+        if abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
+            return self._reject_unread(401, "expired challenge authorization")
+        try:
+            raw = self._read_body(length)
+            work_id = str(json.loads(raw)["work_id"])
+        except (ValueError, KeyError, TypeError):
+            return self.reply({"error": "challenge body must carry a work id"}, 400)
+
+        coordinator = self.server.coordinator
+        with coordinator.node.store.read() as conn:
+            row = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
+            if row is None:
+                return self.reply({"error": "unknown work"}, 404)
+            _, registry = coordinator.node._load(conn)
+            if not registry.exists(account):
+                return self.reply({"error": "challenger is not registered"}, 401)
+            public = registry.account(account).public_key
+            weight = Decimal(str(row["weight"]))
+        from .crypto.hybrid import verify
+        try:
+            verify(public, challenge_message(work_id, stamp), signature, ctx=CHALLENGE_CONTEXT)
+        except ValueError:
+            return self.reply({"error": "challenge signature does not match the account key"}, 401)
+        if not self._admit(self.server.limits.account, account.hex()):
+            return
+        try:
+            bond = coordinator.node.lock_bond(account, f"challenge:{work_id}", weight)
+        except Exception as exc:  # noqa: BLE001 - bond refusal is a client error
+            return self.reply({"error": str(exc)}, 400)
+        try:
+            verdict = coordinator.challenge(work_id, account)
+        except Exception as exc:  # noqa: BLE001 - never leave a bond locked on error
+            coordinator.node.release_bond(bond["bond_id"])
+            return self.reply({"error": str(exc)}, 400)
+        if verdict["passed"]:
+            coordinator.node.release_bond(bond["bond_id"])
+            return self.reply({"status": "upheld", "bond_id": bond["bond_id"], "bond": "released",
+                               "verdict": verdict})
+        return self.reply({"status": "mismatch", "bond_id": bond["bond_id"], "bond": "locked",
+                           "note": "settlement of a failed challenge is not implemented",
+                           "verdict": verdict})
 
     def _post_result(self):
         """Authenticate from headers, then bound, then (only then) read the body.
