@@ -1266,3 +1266,21 @@ def test_challenge_slots_are_bounded_and_configurable(tmp_path, fixture, monkeyp
             stop(second)
     finally:
         stop(context)
+
+
+def test_revert_work_is_refused_after_the_window_is_sealed(tmp_path, fixture):
+    """A sealed manifest is final, so a late challenge must not edit the work row."""
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        context.node.advance_test_clock(8)
+        context.node.resolve_disputes(0)
+        context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"))
+        with pytest.raises(Exception):
+            context.node.revert_work(receipt["work_id"])
+        with context.node.store.read() as conn:
+            status = conn.execute("SELECT status FROM works WHERE work_id = ?",
+                                  (receipt["work_id"],)).fetchone()["status"]
+        assert status == "audited"
+    finally:
+        stop(context)

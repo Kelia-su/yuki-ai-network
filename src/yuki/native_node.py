@@ -645,6 +645,11 @@ class NativeNode:
                 raise NativeNodeError(f"work is already {row['status']}")
             if conn.execute("SELECT 1 FROM rewards WHERE work_id = ?", (work_id,)).fetchone():
                 raise NativeNodeError("work already has a reward; the amount is committed")
+            if conn.execute("SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
+                            (int(row["settlement_day"]), str(row["window_id"]))).fetchone():
+                # A sealed manifest is final; changing a work row afterwards would make
+                # the stored state disagree with the digest that was signed.
+                raise NativeNodeError("settlement window is already sealed")
             conn.execute("UPDATE works SET status = 'reverted' WHERE work_id = ?", (work_id,))
             return {"work_id": work_id, "status": "reverted", "reason": reason,
                     "height": int(state["height"])}
