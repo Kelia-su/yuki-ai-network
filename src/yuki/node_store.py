@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -148,6 +148,7 @@ CREATE TABLE IF NOT EXISTS frozen_days (
 CREATE TABLE IF NOT EXISTS sealed_windows (
     day INTEGER NOT NULL,
     window_id TEXT NOT NULL,
+    pool TEXT NOT NULL DEFAULT 'training',
     cap TEXT NOT NULL,
     manifest_version INTEGER NOT NULL,
     manifest_digest TEXT NOT NULL,
@@ -162,6 +163,7 @@ CREATE TABLE IF NOT EXISTS treasury_payouts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     day INTEGER NOT NULL,
     window_id TEXT NOT NULL,
+    pool TEXT NOT NULL DEFAULT 'training',
     account BLOB NOT NULL,
     amount TEXT NOT NULL,
     status TEXT NOT NULL
@@ -247,9 +249,73 @@ class NodeStore:
         self._conn.execute("PRAGMA synchronous = FULL")
         self._conn.executescript(SCHEMA)
         with self.transaction() as conn:
-            self._check_or_set(conn, "schema_version", str(SCHEMA_VERSION))
+            self._ensure_schema_version(conn)
             self._check_or_set(conn, "network", network)
             self._check_or_set(conn, "mode", "native-testnet")
+
+    # -- schema migration ---------------------------------------------------
+
+    @staticmethod
+    def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
+        return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+    @classmethod
+    def _add_pool_column(cls, conn: sqlite3.Connection, table: str) -> None:
+        """Add the pool discriminator to a table that predates two-pool settlement."""
+        if "pool" in cls._column_names(conn, table):
+            return
+        conn.execute(
+            f"ALTER TABLE {table} ADD COLUMN pool TEXT NOT NULL DEFAULT 'training'"
+        )
+
+    @classmethod
+    def _migrate_to_2(cls, conn: sqlite3.Connection) -> None:
+        """Version 2: record which pool a sealed window or treasury payout belongs to.
+
+        Everything written before this version belonged to the training pool, so a
+        default of ``training`` is the only correct backfill.
+        """
+        cls._add_pool_column(conn, "sealed_windows")
+        cls._add_pool_column(conn, "treasury_payouts")
+
+    @classmethod
+    def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
+        """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
+        steps = {2: cls._migrate_to_2}
+        version = from_version
+        while version < SCHEMA_VERSION:
+            next_version = version + 1
+            step = steps.get(next_version)
+            if step is None:
+                raise NodeStoreError(
+                    f"no migration registered for schema version {next_version}"
+                )
+            step(conn)
+            version = next_version
+        return version
+
+    def _ensure_schema_version(self, conn: sqlite3.Connection) -> None:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        stored = 0 if row is None else int(row["value"])
+        if stored > SCHEMA_VERSION:
+            raise NodeStoreError(
+                f"database schema version {stored} is newer than this build "
+                f"({SCHEMA_VERSION}); upgrade the code instead of downgrading the data"
+            )
+        if stored == SCHEMA_VERSION:
+            return
+        if stored == 0:
+            # A file without a version row is new: the base schema is already
+            # current, so there is nothing to migrate, only to stamp.
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+            return
+        version = self.migrate(conn, stored)
+        conn.execute(
+            "UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(version),)
+        )
 
     # -- metadata ----------------------------------------------------------
 
