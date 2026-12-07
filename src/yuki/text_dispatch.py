@@ -328,7 +328,13 @@ class TextCoordinator:
         self.runtime = validate_database_path(Path(runtime_dir) / "location").parent.resolve()
         self.objects = self.runtime / "objects"
         self.objects.mkdir(parents=True, exist_ok=True)
-        self._audit_lock = threading.Lock()
+        # Auditor concurrency.  The replay is CPU bound and was deliberately
+        # serialised, which meant a 72-core host audited on one core.  The gate
+        # stays bounded so a burst of submissions cannot oversubscribe the host;
+        # default 1 keeps the old behaviour for existing callers.
+        default_parallel = int(os.environ.get("YUKI_AUDIT_PARALLEL", "1") or 1)
+        self.audit_parallel = max(1, min(32, default_parallel))
+        self._audit_gate = threading.BoundedSemaphore(self.audit_parallel)
         self.result_slots = threading.BoundedSemaphore(MAX_CONCURRENT_RESULTS)
         with node.store.transaction() as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS text_dispatch_tasks(
@@ -525,7 +531,7 @@ class TextCoordinator:
         if not isinstance(payload, dict) or set(payload) != {"assignment_digest", "evidence", "checkpoint", "signature"}:
             raise DispatchError("result fields must be assignment_digest, evidence, checkpoint, signature")
         key = checked_digest(payload["assignment_digest"])
-        with self._audit_lock:  # bounded single CPU replay at a time
+        with self._audit_gate:  # bounded concurrent CPU replays
             with self.node.store.read() as conn:
                 row = conn.execute("SELECT * FROM text_dispatch_tasks WHERE assignment_digest=?", (key,)).fetchone()
                 if row is None:

@@ -876,3 +876,31 @@ def test_audit_stats_logging_never_raises(tmp_path):
     _log_audit_stats(tmp_path, {"work": {"work_id": "x"}})          # no audit key
     _log_audit_stats(tmp_path, {"audit": {"passed": False}})        # no work key
     assert not (tmp_path / "audit-stats.jsonl").exists() or True
+
+
+def test_audit_concurrency_defaults_to_one_and_follows_the_environment(tmp_path, fixture, monkeypatch):
+    """A 72-core host should not be limited to one replay, but the default stays 1."""
+    monkeypatch.delenv("YUKI_AUDIT_PARALLEL", raising=False)
+    context = setup(tmp_path, fixture)
+    try:
+        assert context.coordinator.audit_parallel == 1
+    finally:
+        stop(context)
+
+    monkeypatch.setenv("YUKI_AUDIT_PARALLEL", "4")
+    second = setup(tmp_path / "four", fixture)
+    try:
+        assert second.coordinator.audit_parallel == 4
+        # The gate has exactly that many permits and is not a plain lock.
+        assert second.coordinator._audit_gate._value == 4
+    finally:
+        stop(second)
+
+
+def test_audit_parallel_env_is_clamped(tmp_path, fixture, monkeypatch):
+    monkeypatch.setenv("YUKI_AUDIT_PARALLEL", "999")
+    context = setup(tmp_path, fixture)
+    try:
+        assert context.coordinator.audit_parallel == 32
+    finally:
+        stop(context)
