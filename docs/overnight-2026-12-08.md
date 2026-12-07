@@ -62,3 +62,15 @@ Two failures worth keeping:
 Claude's quota ran out during the night and a replacement key did not restore
 service, so the remaining fixes were implemented here and reviewed by Gemini,
 which accepted all three of the items it had raised.
+
+## The concurrency gate could not be measured by this harness
+
+Two six-minute dual-machine runs, one at `YUKI_AUDIT_PARALLEL=1` and one at four
+with four result slots: 10 rounds in 6.20 minutes versus 11 rounds in 6.52
+minutes, roughly five percent apart. That is not evidence the gate is useless, it
+is evidence the harness is sequential: the driver submits one task, waits for its
+receipt, then starts the next round, so audit concurrency never has a queue to
+work through. Measuring the real gain needs several miners submitting at once,
+which this driver does not do.
+
+Recorded as a harness gap rather than a performance claim.
