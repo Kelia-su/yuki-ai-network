@@ -60,7 +60,7 @@ def register(node, wallet):
     assert node.register(key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP)) == wallet.address()
 
 
-def setup(root, fixture, producer=None, fresh=True):
+def setup(root, fixture, producer=None, fresh=True, **server_options):
     producer = producer or HybridKeyPair.generate()
     node = NativeNode(root / "node.db", network="yuki-testnet", producer_key=producer,
                       treasury_account=fixture.treasury.address())
@@ -70,7 +70,7 @@ def setup(root, fixture, producer=None, fresh=True):
     coordinator = TextCoordinator(node, root / "coordinator")
     coordinator.register_task(fixture.assignment, baseline_path=fixture.baseline,
         corpus_path=fixture.corpus, settlement_day=0, window_id="window-0") if fresh else None
-    server = make_server(coordinator)
+    server = make_server(coordinator, **server_options)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return SimpleNamespace(node=node, producer=producer, coordinator=coordinator, server=server, thread=thread,
@@ -599,3 +599,246 @@ def test_lan_token_gates_native_routes_but_not_signed_text_routes(tmp_path):
         server.server_close()
         thread.join(10)
         node.store.close()
+
+
+# --- coordinator hardening: pre-auth before body, rate limits, lock scope ---
+
+from yuki import text_dispatch as dispatch_module
+from yuki.text_dispatch import (MAX_RESULT_BODY, RESULT_CONTEXT, RateLimiter, RequestLimits,
+                                TextDispatchHandler, result_message)
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _result_headers(key_pair, digest, length, stamp=None):
+    stamp = int(time.time()) if stamp is None else stamp
+    signature = key_pair.sign(result_message(digest, stamp, length), ctx=RESULT_CONTEXT)
+    return {"Content-Type": "application/json", "X-Yuki-Assignment": digest,
+            "X-Yuki-Time": str(stamp), "X-Yuki-Signature": signature.to_bytes().hex()}
+
+
+def _raw_post_headers_only(port, headers, length):
+    """Send only the request head with a large Content-Length and no body.
+
+    A server that waits for the body would block until the socket timeout; a
+    server that authenticates from headers answers immediately."""
+    import socket
+    head = "POST /text-result HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n" % length
+    head += "".join("%s: %s\r\n" % item for item in headers.items()) + "\r\n"
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        sock.sendall(head.encode("ascii"))
+        status_line = sock.makefile("rb").readline().decode("ascii")
+    return int(status_line.split()[1])
+
+
+def _db_fingerprint(node):
+    with node.store.read() as conn:
+        return hashlib.sha256("\n".join(conn.iterdump()).encode("utf-8")).hexdigest()
+
+
+@pytest.fixture
+def body_reads(monkeypatch):
+    calls = []
+    original = TextDispatchHandler._read_body
+
+    def counted(self, length):
+        calls.append(length)
+        return original(self, length)
+    monkeypatch.setattr(TextDispatchHandler, "_read_body", counted)
+    return calls
+
+
+def test_unsigned_or_forged_result_is_refused_before_any_body_read(tmp_path, fixture, body_reads):
+    context = setup(tmp_path, fixture, require_result_auth=True)
+    port = context.server.server_port
+    digest = fixture.assignment.digest
+    try:
+        before = _db_fingerprint(context.node)
+        # No authorization at all, declared 64 MB: refused without reading.
+        assert _raw_post_headers_only(port, {"Content-Type": "application/json"}, MAX_RESULT_BODY) == 401
+        # Correct assignment, but signed by a key that is not the worker's.
+        forged = _result_headers(HybridKeyPair.generate(), digest, MAX_RESULT_BODY)
+        assert _raw_post_headers_only(port, forged, MAX_RESULT_BODY) == 401
+        # Worker's own signature, but stale.
+        stale = _result_headers(fixture.wallet.key_pair(), digest, MAX_RESULT_BODY, int(time.time()) - 3600)
+        assert _raw_post_headers_only(port, stale, MAX_RESULT_BODY) == 401
+        # Signature bound to a smaller length cannot be reused for a larger body.
+        small = _result_headers(fixture.wallet.key_pair(), digest, 100)
+        assert _raw_post_headers_only(port, small, MAX_RESULT_BODY) == 401
+        # Size cap applies before authentication and before reading.
+        valid_big = _result_headers(fixture.wallet.key_pair(), digest, MAX_RESULT_BODY + 1)
+        assert _raw_post_headers_only(port, valid_big, MAX_RESULT_BODY + 1) == 413
+        assert body_reads == []
+        assert _db_fingerprint(context.node) == before
+        assert context.node.status()["works"] == 0
+        # Every slot is still free afterwards.
+        slots = context.coordinator.result_slots
+        assert slots.acquire(blocking=False) and slots.acquire(blocking=False)
+        slots.release()
+        slots.release()
+    finally:
+        stop(context)
+
+
+def test_signed_result_upload_reads_body_once_and_must_match_header(tmp_path, fixture, body_reads):
+    context = setup(tmp_path, fixture, require_result_auth=True)
+    digest = fixture.assignment.digest
+    try:
+        other = dict(fixture.payload, assignment_digest="0" * 64)
+        body = json.dumps(other).encode()
+        before = _db_fingerprint(context.node)
+        with pytest.raises(HTTPError) as mismatch:
+            urlopen(Request(context.url + "/text-result", data=body,
+                            headers=_result_headers(fixture.wallet.key_pair(), digest, len(body))), timeout=60)
+        assert mismatch.value.code == 400
+        assert _db_fingerprint(context.node) == before
+        body = json.dumps(fixture.payload).encode()
+        with urlopen(Request(context.url + "/text-result", data=body,
+                             headers=_result_headers(fixture.wallet.key_pair(), digest, len(body))),
+                     timeout=60) as response:
+            assert json.load(response)["status"] == "audited_pass"
+        assert body_reads == [len(json.dumps(other).encode()), len(body)]
+        assert context.node.status()["works"] == 1
+    finally:
+        stop(context)
+
+
+def test_failed_result_signature_leaves_database_unchanged(tmp_path, fixture):
+    context = setup(tmp_path, fixture)  # loopback legacy: body signature checked in submit
+    try:
+        stranger = HybridKeyPair.generate()
+        signed = text_work.build_signed_share(fixture.assignment, evidence_digest=hashlib.sha256(
+            base64.b64decode(fixture.payload["evidence"])).hexdigest(), key_pair=stranger)
+        forged = dict(fixture.payload, signature=signed.signature.to_bytes().hex())
+        before = _db_fingerprint(context.node)
+        with pytest.raises(HTTPError) as rejected:
+            post(context.url, forged)
+        assert rejected.value.code == 403
+        assert _db_fingerprint(context.node) == before
+        assert context.node.status()["works"] == 0
+        # Nothing about the failure blocks the honest result.
+        assert post(context.url, fixture.payload)["status"] == "audited_pass"
+    finally:
+        stop(context)
+
+
+def test_one_result_upload_per_account_at_a_time(tmp_path, fixture, body_reads):
+    context = setup(tmp_path, fixture, require_result_auth=True)
+    limits = context.server.limits
+    try:
+        assert limits.claim_upload(fixture.wallet.address())
+        body = json.dumps(fixture.payload).encode()
+        with pytest.raises(HTTPError) as busy:
+            urlopen(Request(context.url + "/text-result", data=body, headers=_result_headers(
+                fixture.wallet.key_pair(), fixture.assignment.digest, len(body))), timeout=60)
+        assert busy.value.code == 429 and busy.value.headers.get("Retry-After") == "5"
+        assert body_reads == []
+    finally:
+        limits.release_upload(fixture.wallet.address())
+        stop(context)
+
+
+def test_token_bucket_refills_and_reports_wait():
+    clock = FakeClock()
+    bucket = RateLimiter(2.0, 3, clock=clock)
+    assert [bucket.check("a") for _ in range(3)] == [0.0, 0.0, 0.0]
+    assert bucket.check("a") == pytest.approx(0.5)
+    assert bucket.check("b") == 0.0  # keys are independent
+    clock.now += 0.5
+    assert bucket.check("a") == 0.0
+    assert bucket.check("a") > 0
+
+
+def test_ip_rate_limit_returns_429_with_retry_after(tmp_path, fixture):
+    clock = FakeClock()
+    limits = RequestLimits(ip=RateLimiter(1.0, 2, clock=clock))
+    context = setup(tmp_path, fixture, limits=limits)
+    try:
+        assert _status_of(context.url + "/health") == 200
+        assert _status_of(context.url + "/health") == 200
+        with pytest.raises(HTTPError) as limited:
+            urlopen(context.url + "/health", timeout=10)
+        assert limited.value.code == 429 and limited.value.headers.get("Retry-After") == "1"
+        # Unauthenticated result uploads are charged to the IP before anything else.
+        assert _status_of(context.url + "/text-result", {"Content-Type": "application/json"}, b"{}") == 429
+        clock.now += 1.0
+        assert _status_of(context.url + "/health") == 200
+    finally:
+        stop(context)
+
+
+def test_register_has_its_own_tight_per_ip_limit(tmp_path, fixture):
+    clock = FakeClock()
+    limits = RequestLimits(register=RateLimiter(0.2, 1, clock=clock))
+    context = setup(tmp_path, fixture, limits=limits)
+    headers = {"Content-Type": "application/json"}
+    try:
+        before = _db_fingerprint(context.node)
+        assert _status_of(context.url + "/register", headers, b"{}") == 400
+        assert _status_of(context.url + "/register", headers, b"{}") == 429
+        assert _db_fingerprint(context.node) == before
+        assert _status_of(context.url + "/health") == 200  # other routes unaffected
+        clock.now += 5.0
+        assert _status_of(context.url + "/register", headers, b"{}") == 400
+    finally:
+        stop(context)
+
+
+def test_account_rate_limit_on_mining_job_after_authentication(tmp_path, fixture):
+    clock = FakeClock()
+    limits = RequestLimits(account=RateLimiter(1.0, 1, clock=clock))
+    context = setup(tmp_path, fixture, limits=limits)
+
+    def poll(key_pair):
+        stamp = int(time.time())
+        signature = key_pair.sign(mining_message("/mining/job", fixture.wallet.address(), stamp), ctx=MINING_CONTEXT)
+        return _status_of(context.url + "/mining/job", {"X-Yuki-Account": fixture.wallet.address().hex(),
+            "X-Yuki-Time": str(stamp), "X-Yuki-Signature": signature.to_bytes().hex()})
+    try:
+        # Forged polls cannot drain the victim's account bucket.
+        assert poll(HybridKeyPair.generate()) == 400
+        assert poll(HybridKeyPair.generate()) == 400
+        assert poll(fixture.wallet.key_pair()) == 200
+        assert poll(fixture.wallet.key_pair()) == 429
+        clock.now += 1.0
+        assert poll(fixture.wallet.key_pair()) == 200
+    finally:
+        stop(context)
+
+
+def test_mining_job_signature_is_verified_outside_the_store_lock(tmp_path, fixture, monkeypatch):
+    from yuki.crypto import hybrid
+    context = setup(tmp_path, fixture)
+    held = []
+    original = hybrid.verify
+
+    def watched(*args, **kwargs):
+        held.append(context.node.store._lock._is_owned())
+        return original(*args, **kwargs)
+    monkeypatch.setattr(hybrid, "verify", watched)
+    try:
+        stamp = int(time.time())
+        account = fixture.wallet.address()
+        signature = fixture.wallet.key_pair().sign(mining_message("/mining/job", account, stamp), ctx=MINING_CONTEXT)
+        job = context.coordinator.mining_job({"X-Yuki-Account": account.hex(), "X-Yuki-Time": str(stamp),
+                                              "X-Yuki-Signature": signature.to_bytes().hex()})
+        assert job["job"]["assignment_digest"] == fixture.assignment.digest
+        assert held == [False]
+    finally:
+        stop(context)
+
+
+def test_worker_once_sends_result_preauthorization(tmp_path, fixture):
+    context = setup(tmp_path, fixture, require_result_auth=True)
+    try:
+        receipt = dispatch_module.worker_once(context.url, fixture.assignment.digest, fixture.wallet,
+                                              tmp_path / "worker-out")
+        assert receipt["status"] == "audited_pass"
+    finally:
+        stop(context)

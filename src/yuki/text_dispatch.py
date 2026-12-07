@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import os
 import shutil
 import sys
@@ -38,8 +39,28 @@ MAX_INPUT_BYTES = 64 * 1024 * 1024
 # Result bodies are buffered before the single CPU replay lock. Bound how many
 # may be held in memory at once; excess submitters get a retryable 429.
 MAX_CONCURRENT_RESULTS = 2
+# Whole-body read budget for one /text-result upload. 64 MB at 20 Mbit/s is
+# about 27 s; a sender that drips slower than this loses its slot.
+RESULT_READ_DEADLINE = 180.0
+# Signed request timestamps must be within this many seconds of server time.
+MAX_CLOCK_SKEW = 120
 READ_CONTEXT = b"YUKI/v1/text-dispatch-read"
 MINING_CONTEXT = b"YUKI/v1/mining-job"
+# Header-only pre-authorization of a result upload, checked before any body
+# byte is read.  It binds the declared Content-Length, so a captured header
+# cannot be replayed with a larger body.
+RESULT_CONTEXT = b"YUKI/v1/text-result"
+# Token buckets (requests per second, burst).  A miner needs well under 1 req/s
+# in steady state (job poll, task, two inputs, one result per segment); the
+# account limit is ~100x that so a restart burst or several miners sharing one
+# wallet never trip it.  One IP may host several miner processes, so the IP
+# limit is twice the account limit.  The 2026-12-07 LAN attack load (32
+# threads, ~53 req/s from one host) stays under the IP limit; /register writes
+# a permanent row, so it gets its own much tighter per-IP bucket.
+IP_RATE, IP_BURST = 60.0, 60
+ACCOUNT_RATE, ACCOUNT_BURST = 30.0, 30
+REGISTER_RATE, REGISTER_BURST = 0.2, 5
+MAX_TRACKED_BUCKETS = 4096
 LAN_NETWORKS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 # LAN mode puts the unsigned native RPC routes (/health, /network, /head,
 # /block, /account, /transaction, /register, /transfer) behind this shared
@@ -66,6 +87,70 @@ class DispatchAuthError(DispatchError):
     """
 
 
+class RateLimited(DispatchError):
+    """Served as HTTP 429 with ``Retry-After``; the miner treats it as transient."""
+
+    def __init__(self, retry_after, message="rate limit exceeded"):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class RateLimiter:
+    """Thread-safe token bucket per key (IP string or account hex)."""
+
+    def __init__(self, rate, burst, *, clock=time.monotonic):
+        if rate <= 0 or burst < 1:
+            raise ValueError("rate must be positive and burst at least 1")
+        self.rate, self.burst, self.clock = float(rate), float(burst), clock
+        self._buckets = {}
+        self._lock = threading.Lock()
+
+    def check(self, key):
+        """Take one token; return 0.0 if admitted, else seconds until one is free."""
+        with self._lock:
+            now = self.clock()
+            tokens, last = self._buckets.get(key, (self.burst, now))
+            tokens = min(self.burst, tokens + (now - last) * self.rate)
+            if tokens >= 1.0:
+                self._buckets[key] = (tokens - 1.0, now)
+                wait = 0.0
+            else:
+                self._buckets[key] = (tokens, now)
+                wait = (1.0 - tokens) / self.rate
+            if len(self._buckets) > MAX_TRACKED_BUCKETS:
+                # A bucket that has refilled is indistinguishable from a new one.
+                for stale in [k for k, (t, s) in self._buckets.items()
+                              if t + (now - s) * self.rate >= self.burst]:
+                    del self._buckets[stale]
+            return wait
+
+
+class RequestLimits:
+    def __init__(self, *, ip=None, account=None, register=None):
+        self.ip = ip or RateLimiter(IP_RATE, IP_BURST)
+        self.account = account or RateLimiter(ACCOUNT_RATE, ACCOUNT_BURST)
+        self.register = register or RateLimiter(REGISTER_RATE, REGISTER_BURST)
+        self._inflight = set()
+        self._inflight_lock = threading.Lock()
+
+    def admit_account(self, account):
+        wait = self.account.check(bytes(account).hex())
+        if wait > 0:
+            raise RateLimited(wait)
+
+    def claim_upload(self, account):
+        """At most one result upload per account at a time."""
+        with self._inflight_lock:
+            if account in self._inflight:
+                return False
+            self._inflight.add(account)
+            return True
+
+    def release_upload(self, account):
+        with self._inflight_lock:
+            self._inflight.discard(account)
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -84,6 +169,12 @@ def read_message(path, assignment_digest, timestamp):
 def mining_message(path, account, timestamp):
     return canonical.tagged(MINING_CONTEXT, canonical.canonical_json({
         "path": path, "account": bytes(account).hex(), "timestamp": timestamp}))
+
+
+def result_message(assignment_digest, timestamp, content_length):
+    return canonical.tagged(RESULT_CONTEXT, canonical.canonical_json({
+        "path": "/text-result", "assignment_digest": assignment_digest,
+        "timestamp": timestamp, "content_length": content_length}))
 
 
 def validate_endpoint(url, allow_lan=False):
@@ -288,7 +379,7 @@ class TextCoordinator:
     def authorize_read(self, path, headers):
         key = checked_digest(headers.get("X-Yuki-Assignment"))
         stamp = int(headers.get("X-Yuki-Time", "0"))
-        if abs(int(time.time()) - stamp) > 120:
+        if abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
             raise DispatchError("expired read authorization")
         with self.node.store.read() as conn:
             row = conn.execute("SELECT * FROM text_dispatch_tasks WHERE assignment_digest=?", (key,)).fetchone()
@@ -298,21 +389,28 @@ class TextCoordinator:
             if path not in allowed:
                 raise DispatchError("input is not assigned to this worker")
             _, registry = self.node._load(conn)
-            account = registry.account(bytes.fromhex(json.loads(row["descriptor"])["account"]))
+            address = bytes.fromhex(json.loads(row["descriptor"])["account"])
+            account = registry.account(address)
             if account.revoked:
                 raise DispatchError("worker account is revoked")
             public = account.public_key
         from .crypto.hybrid import verify
         verify(public, read_message(path, key, stamp),
                HybridSignature.from_bytes(bytes.fromhex(headers.get("X-Yuki-Signature", ""))), ctx=READ_CONTEXT)
+        return address
 
-    def mining_job(self, headers):
+    def mining_job(self, headers, admit=None):
+        """Signed job poll.  The store lock covers only the key lookup and the
+        task query; signature verification runs outside it.  A rotation or
+        revocation committed between the two reads is ordered after this
+        request, exactly as if the request had arrived a moment earlier."""
         try:
             account = bytes.fromhex(headers.get("X-Yuki-Account", ""))
             stamp = int(headers.get("X-Yuki-Time", "0"))
+            signature = HybridSignature.from_bytes(bytes.fromhex(headers.get("X-Yuki-Signature", "")))
         except (ValueError, TypeError) as exc:
             raise DispatchError("invalid mining authorization") from exc
-        if len(account) != 32 or abs(int(time.time()) - stamp) > 120:
+        if len(account) != 32 or abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
             raise DispatchError("invalid or expired mining authorization")
         from .crypto.hybrid import verify
         with self.node.store.read() as conn:
@@ -320,14 +418,49 @@ class TextCoordinator:
             current = registry.account(account)
             if current.revoked:
                 raise DispatchError("worker account is revoked")
-            verify(current.public_key, mining_message("/mining/job", account, stamp),
-                HybridSignature.from_bytes(bytes.fromhex(headers.get("X-Yuki-Signature", ""))), ctx=MINING_CONTEXT)
+            public = current.public_key
+        verify(public, mining_message("/mining/job", account, stamp), signature, ctx=MINING_CONTEXT)
+        if admit is not None:
+            admit(account)
+        with self.node.store.read() as conn:
             row = claimable_task(conn, account)
-            if row is not None:
-                assignment = assignment_from_dict(json.loads(row["descriptor"]))
-                return {"job": {"assignment_digest": row["assignment_digest"],
-                                "work_units": assignment.work_units, "task_id": assignment.task_id}}
+        if row is not None:
+            assignment = assignment_from_dict(json.loads(row["descriptor"]))
+            return {"job": {"assignment_digest": row["assignment_digest"],
+                            "work_units": assignment.work_units, "task_id": assignment.task_id}}
         return {"job": None}
+
+    def authorize_result(self, headers, content_length):
+        """Header-only authentication of a result upload, before its body.
+
+        Returns ``(assignment_digest, account)``.  Raises DispatchAuthError on
+        any failure; the caller must not read the body in that case.
+        """
+        try:
+            key = checked_digest(headers.get("X-Yuki-Assignment"))
+            stamp = int(headers.get("X-Yuki-Time", ""))
+            signature = HybridSignature.from_bytes(bytes.fromhex(headers.get("X-Yuki-Signature", "")))
+        except (ValueError, TypeError) as exc:
+            raise DispatchAuthError("missing or invalid result authorization headers") from exc
+        if abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
+            raise DispatchAuthError("expired result authorization")
+        with self.node.store.read() as conn:
+            row = conn.execute("SELECT descriptor FROM text_dispatch_tasks WHERE assignment_digest=?",
+                               (key,)).fetchone()
+            if row is None:
+                raise DispatchAuthError("unknown result authorization")
+            address = bytes.fromhex(json.loads(row["descriptor"])["account"])
+            _, registry = self.node._load(conn)
+            account = registry.account(address)
+            if account.revoked:
+                raise DispatchAuthError("worker account is revoked")
+            public = account.public_key
+        from .crypto.hybrid import verify
+        try:
+            verify(public, result_message(key, stamp, content_length), signature, ctx=RESULT_CONTEXT)
+        except ValueError as exc:
+            raise DispatchAuthError("result authorization does not match the registered worker key") from exc
+        return key, address
 
     def submit(self, payload):
         if not isinstance(payload, dict) or set(payload) != {"assignment_digest", "evidence", "checkpoint", "signature"}:
@@ -431,10 +564,39 @@ class TextDispatchHandler(NativeRequestHandler):
         self.reply({"error": "missing or invalid LAN token"}, 401)
         return False
 
+    def _too_many(self, retry_after, message):
+        """429 without reading any request body; the connection is closed."""
+        self.close_connection = True
+        data = json.dumps({"error": message}).encode()
+        self.send_response(429)
+        self.send_header("Retry-After", str(max(1, math.ceil(retry_after))))
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _admit(self, limiter, key):
+        wait = limiter.check(key)
+        if wait <= 0:
+            return True
+        self._too_many(wait, "rate limit exceeded")
+        return False
+
+    def _reject_unread(self, code, message):
+        """Reply while the request body is still unread: never keep-alive."""
+        self.close_connection = True
+        self.reply({"error": message}, code)
+
     def do_GET(self):
+        limits = self.server.limits
+        if not self._admit(limits.ip, self.client_address[0]):
+            return
+        coordinator = self.server.coordinator
         if self.path == "/mining/job":
             try:
-                return self.reply(self.server.coordinator.mining_job(self.headers))
+                return self.reply(coordinator.mining_job(self.headers, admit=limits.admit_account))
+            except RateLimited as exc:
+                return self._too_many(exc.retry_after, str(exc))
             except (ValueError, LookupError, TypeError) as exc:
                 return self.reply({"error": str(exc)}, 400)
         parts = urlsplit(self.path).path.strip("/").split("/")
@@ -443,8 +605,8 @@ class TextDispatchHandler(NativeRequestHandler):
                 super().do_GET()
             return
         try:
-            coordinator = self.server.coordinator
-            coordinator.authorize_read(urlsplit(self.path).path, self.headers)
+            account = coordinator.authorize_read(urlsplit(self.path).path, self.headers)
+            limits.admit_account(account)
             if parts[0] == "text-task":
                 return self.reply(coordinator.task(parts[1]))
             data = coordinator.input_blob(parts[1])
@@ -453,45 +615,94 @@ class TextDispatchHandler(NativeRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        except RateLimited as exc:
+            self._too_many(exc.retry_after, str(exc))
         except (LookupError, FileNotFoundError):
             self.reply({"error": "not found"}, 404)
         except ValueError as exc:
             self.reply({"error": str(exc)}, 400)
 
     def do_POST(self):
+        limits = self.server.limits
+        client = self.client_address[0]
+        if not self._admit(limits.ip, client):
+            return
         if self.path != "/text-result":
             if self._lan_token_ok():
+                if self.path == "/register" and not self._admit(limits.register, client):
+                    return
                 super().do_POST()
             return
-        slots = self.server.coordinator.result_slots
-        if not slots.acquire(blocking=False):
-            # Refuse before reading the body; the client may retry later.
-            self.close_connection = True
-            self.send_response(429)
-            self.send_header("Retry-After", "5")
-            data = json.dumps({"error": "too many concurrent result submissions"}).encode()
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            return
-        try:
-            self._handle_result()
-        finally:
-            slots.release()
+        self._post_result()
 
-    def _handle_result(self):
+    def _post_result(self):
+        """Authenticate from headers, then bound, then (only then) read the body.
+
+        Order: size/encoding sanity -> signed header pre-authorization ->
+        per-account rate and one-upload-per-account -> global result slots ->
+        deadline-bounded body read -> full audit in ``submit``.
+        """
+        if self.headers.get("Transfer-Encoding"):
+            return self._reject_unread(400, "transfer encoding not supported")
         try:
-            if self.headers.get("Transfer-Encoding"):
-                raise DispatchError("transfer encoding not supported")
             length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0 or length > MAX_RESULT_BODY:
-                return self.reply({"error": "invalid result size"}, 413)
-            self.connection.settimeout(60)
-            raw = self.rfile.read(length)
-            if len(raw) != length:
+        except ValueError:
+            length = -1
+        if length <= 0 or length > MAX_RESULT_BODY:
+            return self._reject_unread(413, "invalid result size")
+        limits, coordinator = self.server.limits, self.server.coordinator
+        key = account = None
+        if self.headers.get("X-Yuki-Signature") is not None or self.server.require_result_auth:
+            try:
+                key, account = coordinator.authorize_result(self.headers, length)
+                limits.admit_account(account)
+            except RateLimited as exc:
+                return self._too_many(exc.retry_after, str(exc))
+            except DispatchAuthError as exc:
+                return self._reject_unread(401, str(exc))
+            except (ValueError, LookupError, TypeError) as exc:
+                return self._reject_unread(401, "invalid result authorization: " + str(exc))
+            if not limits.claim_upload(account):
+                return self._too_many(5, "a result upload for this account is already in progress")
+        try:
+            slots = coordinator.result_slots
+            if not slots.acquire(blocking=False):
+                return self._too_many(5, "too many concurrent result submissions")
+            try:
+                self._handle_result(length, key)
+            finally:
+                slots.release()
+        finally:
+            if account is not None:
+                limits.release_upload(account)
+
+    def _read_body(self, length):
+        """Read exactly ``length`` bytes or fail by RESULT_READ_DEADLINE."""
+        deadline = time.monotonic() + RESULT_READ_DEADLINE
+        chunks, remaining = [], length
+        while remaining:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise DispatchError("request body deadline exceeded")
+            self.connection.settimeout(min(60.0, left))
+            chunk = self.rfile.read1(min(remaining, 1 << 20))
+            if not chunk:
                 raise DispatchError("incomplete request body")
-            self.reply(self.server.coordinator.submit(json.loads(raw)))
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def _handle_result(self, length, key):
+        try:
+            try:
+                raw = self._read_body(length)
+            except (DispatchError, OSError) as exc:
+                self.close_connection = True
+                raise DispatchError(str(exc) or "request body read failed") from exc
+            payload = json.loads(raw)
+            if key is not None and (not isinstance(payload, dict) or payload.get("assignment_digest") != key):
+                raise DispatchError("result body does not match the authorized assignment")
+            self.reply(self.server.coordinator.submit(payload))
         except DispatchAuthError as exc:
             self.reply({"error": str(exc)}, 403)
         except DispatchConflict as exc:
@@ -502,9 +713,16 @@ class TextDispatchHandler(NativeRequestHandler):
             self.reply({"error": str(exc)}, 400)
 
 
-def make_server(coordinator, host="127.0.0.1", port=0, *, allow_lan=False, lan_token=None):
+def make_server(coordinator, host="127.0.0.1", port=0, *, allow_lan=False, lan_token=None,
+                limits=None, require_result_auth=None):
     """Loopback by default.  ``allow_lan`` permits one RFC1918 IPv4 bind (never
-    0.0.0.0) and then requires ``lan_token``; startup is refused without it."""
+    0.0.0.0) and then requires ``lan_token``; startup is refused without it.
+
+    ``require_result_auth`` (default: same as ``allow_lan``) refuses any
+    /text-result upload without signed pre-authorization headers.  On loopback
+    the default still accepts header-less legacy uploads, which are then only
+    bounded by size, slots and rate; uploads that do carry headers are always
+    authenticated before their body is read."""
     validate_endpoint("http://" + host + ":" + str(port or 1), allow_lan=allow_lan)
     if allow_lan:
         token = check_lan_token(lan_token)
@@ -520,6 +738,8 @@ def make_server(coordinator, host="127.0.0.1", port=0, *, allow_lan=False, lan_t
         server.lan_token = None
     server.RequestHandlerClass = TextDispatchHandler
     server.coordinator = coordinator
+    server.limits = limits or RequestLimits()
+    server.require_result_auth = allow_lan if require_result_auth is None else bool(require_result_auth)
     return server
 
 
@@ -554,13 +774,18 @@ def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_
 
     def call(path, payload=None):
         headers = {"Content-Type": "application/json"}
+        data = None if payload is None else json.dumps(payload).encode()
+        stamp = int(time.time())
         if payload is None:
-            stamp = int(time.time())
             signature = wallet.key_pair(key_version).sign(read_message(path, assignment_digest, stamp), ctx=READ_CONTEXT)
-            headers.update({"X-Yuki-Assignment": assignment_digest, "X-Yuki-Time": str(stamp),
-                            "X-Yuki-Signature": signature.to_bytes().hex()})
-        request = Request(base + path, data=None if payload is None else json.dumps(payload).encode(),
-                          headers=headers)
+        else:
+            # Header-only pre-authorization so the coordinator can refuse
+            # before reading the multi-megabyte body.
+            signature = wallet.key_pair(key_version).sign(
+                result_message(assignment_digest, stamp, len(data)), ctx=RESULT_CONTEXT)
+        headers.update({"X-Yuki-Assignment": assignment_digest, "X-Yuki-Time": str(stamp),
+                        "X-Yuki-Signature": signature.to_bytes().hex()})
+        request = Request(base + path, data=data, headers=headers)
         with urlopen(request, timeout=timeout) as response:
             data = response.read(MAX_RESULT_BODY + 1)
         if len(data) > MAX_RESULT_BODY:
