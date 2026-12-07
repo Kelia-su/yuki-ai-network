@@ -628,6 +628,31 @@ class NativeNode:
                     "account": account.hex(), "amount": units.format_amount(value),
                     "status": "locked", "height": int(state["height"])}
 
+    def revert_pending_reward(self, work_id: str, *, reason: str = "challenge upheld") -> dict:
+        """Withdraw a reward that has not been frozen yet.
+
+        Before a day is frozen the reward is not supply and no balance was minted, so
+        reverting it changes no committed amount.  After the freeze the sealed
+        manifest already commits to the payout, and after confirmation the coins are
+        in the worker's balance; neither can be undone without breaking the block
+        state, so both are refused here rather than half-applied.
+        """
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            row = conn.execute("SELECT * FROM rewards WHERE work_id = ?", (work_id,)).fetchone()
+            if row is None:
+                raise NativeNodeError("this work has no reward")
+            if row["status"] != "pending":
+                raise NativeNodeError(
+                    f"reward is {row['status']}; only a pending reward can be reverted")
+            if conn.execute("SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
+                            (int(row["day"]), str(row["window_id"]))).fetchone():
+                raise NativeNodeError("settlement window is already sealed")
+            conn.execute("UPDATE rewards SET status = 'reverted' WHERE id = ?", (int(row["id"]),))
+            return {"work_id": work_id, "reward_id": int(row["id"]),
+                    "amount": str(row["amount"]), "status": "reverted",
+                    "reason": reason, "height": int(state["height"])}
+
     def record_work_share(self, work_id: str, share_digest: str) -> None:
         """Record where a work's signed share lives, for a later challenge replay."""
         if not isinstance(share_digest, str) or len(share_digest) != 64 or any(

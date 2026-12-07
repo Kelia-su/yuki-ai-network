@@ -1115,3 +1115,81 @@ def test_challenge_route_requires_a_signature(tmp_path, fixture):
         assert refused.value.code == 401
     finally:
         stop(context)
+
+
+def _register_challenger(context, name="route-challenger", faucet="20"):
+    challenger = Wallet.generate(account=name, network="yuki-testnet")
+    key = challenger.key_pair()
+    message = registration_message(key.public_key, network="yuki-testnet",
+                                   suite=SIGNATURE_SUITE, activation_height=0)
+    context.node.register(key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP))
+    context.node.testnet_faucet(challenger.address(), Decimal(faucet))
+    return challenger
+
+
+def test_failed_challenge_reverts_a_pending_reward(tmp_path, fixture, monkeypatch):
+    """A replay that disagrees must withdraw the reward while it is still pending."""
+    from types import SimpleNamespace
+
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        work_id = receipt["work_id"]
+        context.node.claim_reward(work_id, Decimal("5"))
+        challenger = _register_challenger(context)
+
+        def disagreeing_audit(*args, **kwargs):
+            return SimpleNamespace(passed=False, reason="element outside tolerance",
+                                   stats={"max_abs": "1.0", "elements": 1})
+
+        import yuki.text_dispatch as dispatch_module
+        monkeypatch.setattr(dispatch_module.text_work, "audit_worker_result", disagreeing_audit)
+        result = _post_challenge(context.url, challenger, work_id)
+        assert result["status"] == "mismatch"
+        assert result["punished"] is True
+        with context.node.store.read() as conn:
+            row = conn.execute("SELECT status FROM rewards WHERE work_id = ?", (work_id,)).fetchone()
+        assert row["status"] == "reverted"
+        assert context.node.bond(result["bond_id"])["status"] == "released"
+    finally:
+        stop(context)
+
+
+def test_a_corrupt_accepted_object_refuses_the_challenge(tmp_path, fixture):
+    """Storage damage is an error, not a verdict: the bond must not be taken."""
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        accepted = context.coordinator.runtime / "accepted"
+        evidence = accepted / receipt["evidence_digest"]
+        original = evidence.read_bytes()
+        evidence.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
+        challenger = _register_challenger(context)
+        try:
+            with pytest.raises(HTTPError) as refused:
+                _post_challenge(context.url, challenger, receipt["work_id"])
+        finally:
+            evidence.write_bytes(original)
+        assert refused.value.code == 400
+        assert context.node.bonds(status="locked") == []
+    finally:
+        stop(context)
+
+
+def test_a_failed_challenge_cannot_take_a_frozen_reward(tmp_path, fixture):
+    """After the window is sealed the committed amount cannot be withdrawn."""
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        work_id = receipt["work_id"]
+        # Sealing creates the frozen reward; claiming first would be a double claim.
+        context.node.advance_test_clock(8)
+        context.node.resolve_disputes(0)
+        context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"))
+        with pytest.raises(Exception):
+            context.node.revert_pending_reward(work_id)
+        with context.node.store.read() as conn:
+            row = conn.execute("SELECT status FROM rewards WHERE work_id = ?", (work_id,)).fetchone()
+        assert row["status"] != "reverted"
+    finally:
+        stop(context)

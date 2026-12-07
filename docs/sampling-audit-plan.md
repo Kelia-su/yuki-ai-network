@@ -139,3 +139,33 @@ have to remember the extra term.
 
 The next piece of work is therefore a design for locked balances in the registry
 with an explicit answer for state roots, not a bonds table bolted onto the side.
+
+## Where a penalty can actually land
+
+Following the reward machinery to its end produced a constraint the earlier plan did
+not account for.
+
+| Reward state | Created by | Withdrawable? |
+| --- | --- | --- |
+| `pending` | `claim_reward`, before the day is frozen | **yes** - not supply, no balance minted |
+| `frozen` | sealing a window; the manifest already commits the amount | no |
+| `confirmed` | four blocks after freezing; the coins are minted into the balance | no |
+
+So a failed challenge can only be punished while the reward is pending, which means
+**before its settlement window is sealed**. The route now does exactly that: on a
+mismatch it releases the challenger's bond and reverts the pending reward, and when
+the reward is already frozen or confirmed it reports `punished: false` with the
+reason instead of pretending.
+
+This conflicts with the seven-day appeal window in Section 16A.5. An appeal after
+sealing can still be *heard* - the replay works, the verdict is honest - but it
+cannot be *punished*, because the sealed manifest and the confirmed balance are
+committed facts. Two ways forward, neither free:
+
+1. Shorten the challenge deadline to the freeze boundary and accept that late
+   evidence cannot revoke a payout.
+2. Make sealing reversible by re-deriving the manifest, which means the sealed digest
+   stops being final and every confirmation must re-check it - a protocol change.
+
+Until one of those is chosen, **sampling cannot become safe** and `YUKI_AUDIT_RATE`
+stays at 1. This table is the reason, not a preference.

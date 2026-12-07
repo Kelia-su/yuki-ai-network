@@ -931,9 +931,17 @@ class TextDispatchHandler(NativeRequestHandler):
             coordinator.node.release_bond(bond["bond_id"])
             return self.reply({"status": "upheld", "bond_id": bond["bond_id"], "bond": "released",
                                "verdict": verdict})
-        return self.reply({"status": "mismatch", "bond_id": bond["bond_id"], "bond": "locked",
-                           "note": "settlement of a failed challenge is not implemented",
-                           "verdict": verdict})
+        # The work failed replay: withdraw the reward while it is still pending.  A
+        # sealed or confirmed reward cannot be clawed back without breaking the
+        # committed state, so it is reported instead of half-undone.
+        coordinator.node.release_bond(bond["bond_id"])
+        try:
+            penalty = coordinator.node.revert_pending_reward(work_id)
+            punished, detail = True, penalty
+        except Exception as exc:  # noqa: BLE001 - report why no penalty was applied
+            punished, detail = False, str(exc)
+        return self.reply({"status": "mismatch", "bond_id": bond["bond_id"], "bond": "released",
+                           "punished": punished, "penalty": detail, "verdict": verdict})
 
     def _post_result(self):
         """Authenticate from headers, then bound, then (only then) read the body.
