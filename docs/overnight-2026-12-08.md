@@ -213,3 +213,18 @@ lock set - the common case - without changing block production.
 The remaining gap is the challenge route itself. Bonds can be locked, released,
 slashed and inspected, but nothing creates one from an HTTP request yet, which is why
 `YUKI_AUDIT_RATE` must stay at 1.
+
+## Schema 5 on the real link, and the sync mistake that found it
+
+The first schema-5 dual-machine attempt timed out on round one. The coordinator was
+fine: its database had migrated to 5. The miner kept seeing the connection close
+because the remote copy of `shares.py` was the previous version, so `SignedShare`
+had no `to_bytes` and every submission raised inside the handler.
+
+The sync had copied a hand-written list of files (`text_dispatch`, `node_store`,
+`native_node`, `node_cli`) and missed the one the change actually introduced. Copying
+the whole `src/yuki` tree fixed it, and the rerun passed: **11 rounds in 6.42
+minutes**, TLS and schema 5 together.
+
+Lesson recorded in the runbook: sync the tree, not a file list; a whitelist fails
+exactly when a change adds a file.

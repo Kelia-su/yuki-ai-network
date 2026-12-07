@@ -173,6 +173,18 @@ like `hourly-2026120801.db` prune together. `--verify` restores into a temporary
 directory, runs the integrity check and prints the captured height; it exits
 non-zero on a broken archive.
 
+## Deploying a change to a remote node
+
+Copy the whole `src/yuki` tree, not a list of the files you think changed:
+
+```
+tar -czf yuki-src.tgz -C src yuki
+scp yuki-src.tgz host:/tmp/ && ssh host 'tar xzf /tmp/yuki-src.tgz -C /srv/yuki/src'
+```
+
+A whitelist fails exactly when a change adds a file - which is when it matters
+most.
+
 ## Backups and migration
 
 1. Pre-copy `text-dispatch/objects/` and `text-dispatch/accepted/` while serving.
