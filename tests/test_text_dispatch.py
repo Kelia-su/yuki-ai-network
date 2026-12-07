@@ -1219,3 +1219,20 @@ def test_a_failed_challenge_cannot_take_a_frozen_reward(tmp_path, fixture):
         assert row["status"] != "reverted"
     finally:
         stop(context)
+
+
+def test_sealing_respects_a_minimum_age(tmp_path, fixture):
+    """Sealing too early would commit a payout before challenges can be answered."""
+    context = setup(tmp_path, fixture)
+    try:
+        post(context.url, fixture.payload)
+        with pytest.raises(Exception):
+            context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"),
+                                              min_age_days=8)
+        context.node.advance_test_clock(8)
+        context.node.resolve_disputes(0)
+        sealed = context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"),
+                                                   min_age_days=8)
+        assert sealed["window_id"] == "window-0"
+    finally:
+        stop(context)

@@ -121,6 +121,18 @@ same auditor used at submission:
 * replay fails → the bond stays locked (`status: mismatch`) and **nothing is paid
   out**, because paying a challenger from a confirmed reward is not implemented
 * any error releases the bond rather than leaving it stuck
+* a failed work is set to `reverted` and sealing only pays works that are still
+  `audited`, so the worker loses exactly the reward it failed to earn
+
+Sealing can also require a minimum age:
+
+```
+yuki-node seal-window --day 0 --window-id w0 --window-cap 10 --min-age-days 7
+```
+
+With `--min-age-days 7` a day cannot be sealed until the test clock is seven days
+past it, which keeps its rewards pending - and therefore challengeable - for the
+whole appeal window. Default is 0, which seals immediately.
 
 ## Schema
 

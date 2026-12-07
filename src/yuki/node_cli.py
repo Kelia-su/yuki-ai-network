@@ -921,6 +921,7 @@ def cmd_seal_window(args) -> int:
             window_id,
             window_cap=cap,
             manifest_version=args.manifest_version,
+            min_age_days=getattr(args, "min_age_days", 0),
         )
 
     return _management(args, action)
@@ -1056,6 +1057,8 @@ def build_parser() -> argparse.ArgumentParser:
     seal.add_argument("--window-id", required=True)
     seal.add_argument("--window-cap", default=None)
     seal.add_argument("--manifest-version", type=int, default=1)
+    seal.add_argument("--min-age-days", type=int, default=0,
+                      help="refuse to seal a day younger than this many test days")
     _add_password_option(seal)
     seal.set_defaults(func=cmd_seal_window)
 

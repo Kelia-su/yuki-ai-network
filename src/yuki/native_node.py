@@ -1305,6 +1305,7 @@ class NativeNode:
         *,
         window_cap: Decimal,
         manifest_version: int = 1,
+        min_age_days: int = 0,
     ) -> dict:
         """Seal one training window from stored weights and the 99%/1% rules.
 
@@ -1407,6 +1408,15 @@ class NativeNode:
                     f"{units.format_amount(day_cap)}"
                 )
 
+            if min_age_days:
+                # Sealing is the moment a payout becomes committed and no longer
+                # reversible, so an operator can require the day to be old enough
+                # that challenges had their window.
+                if int(state["current_day"]) - day < int(min_age_days):
+                    raise NativeNodeError(
+                        f"day {day} cannot be sealed before test day "
+                        f"{day + int(min_age_days)} (current manual day "
+                        f"{int(state['current_day'])})")
             rows = conn.execute(
                 "SELECT w.*, t.kind AS task_kind FROM works w "
                 "JOIN tasks t ON t.task_id = w.task_id "
