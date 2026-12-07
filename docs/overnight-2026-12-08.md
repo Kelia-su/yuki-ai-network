@@ -107,3 +107,13 @@ answer to the question the cross-device probe raised earlier.
 
 This is the regression evidence that the body-hash binding, the rate limits, the
 tunable slots and the audit gate did not break the real submission path.
+
+## Final cross-machine check with every change
+
+Six-minute dual-machine run after the last commit: 11 rounds accepted in 6.46
+minutes, no failure. The eleven audit records measured `max_abs` between 3.80e-13
+and 4.71e-12 - the cross-CPU figure, three orders inside the 1e-9 floor.
+
+So the two numbers to keep: same host replays bitwise (0.0 over 368 audits), a
+different CPU replays within 5e-12. Both are far below the tolerance, and the
+tolerance therefore has real headroom rather than just an assumed one.
