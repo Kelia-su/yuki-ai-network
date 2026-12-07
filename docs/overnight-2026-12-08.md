@@ -147,3 +147,16 @@ each other. Every call into it is now serialised by a module-level lock in
 This matters beyond the benchmark: the coordinator serves requests from threads,
 so any two requests that signed at the same moment could have failed the same way,
 intermittently and without a useful error.
+
+## After the lock
+
+Eight miners submitting at once, three runs: 8/8 each time, no failures (previously
+two of three runs lost a submission). Throughput varied between 26 and 51
+submissions per minute on a laptop, which is noise from sharing cores rather than a
+property of the coordinator.
+
+A longer check with concurrent audits: eight miners at 256 steps with a gate of
+eight, 8/8 accepted, 37.2 s wall, median 36.5 s per submission. Concurrent replays
+therefore still produce identical results - the audit compares each worker's delta
+against its own replay, so a shared-seed leak between threads would have shown up
+as failed audits rather than as slowness.
