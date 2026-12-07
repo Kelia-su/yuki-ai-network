@@ -454,7 +454,7 @@ def configure_cpu_backend(threads: int) -> BackendInfo:
     apply_thread_environment(threads)
     try:
         import torch
-    except ImportError as exc:
+    except ImportError:
         raise MinerError(
             "PyTorch is required for the CPU training backend; install the project's "
             "torch dependency (there is no standalone EXE build in this phase)") from None

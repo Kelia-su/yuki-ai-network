@@ -3,7 +3,6 @@ import errno
 import json
 import os
 import threading
-import time
 
 import pytest
 

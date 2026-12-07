@@ -262,7 +262,6 @@ def test_independent_http_client_triggers_audit(tmp_path):
             info = json.loads(response.read())
         assert info["spec_digest"] == SPEC.digest
         assert info["assignment"]["weight"] == "6.000000000000"
-        unit = info["assignment"]["work_unit_id"]
 
         for name, key, address, value, expected in (
             ("honest", key_a, a, 1.0, AUDITED_PASS),

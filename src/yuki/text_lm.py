@@ -799,7 +799,7 @@ def _validate_corpus_against_checkpoint(
 
 
 def model_from_checkpoint(loaded: LoadedCheckpoint, *, device: str | None = "auto"):
-    torch = _torch()
+    _torch()
     resolved = resolve_device(device)
     model = build_model(loaded.config).to(resolved)
     try:

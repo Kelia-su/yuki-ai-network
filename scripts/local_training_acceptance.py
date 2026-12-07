@@ -251,7 +251,7 @@ def run_acceptance(args) -> dict:
         WORKER_PASSWORD_ENV: secrets.token_urlsafe(24),
     })
 
-    baseline_train = _run(
+    _run(
         "01-text-lm-train",
         [
             "-m", "yuki.text_lm", "train",

@@ -422,7 +422,7 @@ def test_rollback_reverts_reward_and_dependent_transfer_then_replays(tmp_path):
     alice, bob = register(node, alice_key), register(node, bob_key)
     task = add_task(node, "rollback-task", alice, step_start=0)
     work = audited_work(node, task["task_id"], alice)
-    reward = node.claim_reward(work["work_id"], Decimal("5"))
+    node.claim_reward(work["work_id"], Decimal("5"))
     node.advance_test_clock(8)
     node.resolve_disputes(0)
     node.freeze_day(0)

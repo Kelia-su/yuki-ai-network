@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Iterable
 
-from . import CHAIN_ID, SIGNATURE_SUITE, canonical, issuance, units
+from . import CHAIN_ID, canonical, issuance, units
 from .accounts import AccountRegistry, BadNonce, TransferEnvelope
 from .chain import BLOCKS_PER_DAY
 from .credits import CONFIRMATIONS
@@ -653,7 +653,7 @@ class NativeNode:
             state, registry = self._load(conn)
             height = int(state["height"])
             try:
-                receipt = registry.transfer(envelope, signature, height=height)
+                registry.transfer(envelope, signature, height=height)
             except BadNonce as exc:
                 raise NonceConflict(str(exc)) from exc
             receipt_json = canonical.canonical_json(
