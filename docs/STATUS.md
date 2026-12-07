@@ -4,21 +4,37 @@ Three categories, kept separate on purpose.  A feature that exists but has not
 been exercised end to end does not belong in the first category, and a research
 question does not belong in the second.
 
-Historical baseline: commit `a66afdd`, with the test evidence recorded below.
-The earlier 2026-12-06 training implementation was committed as `8546d07` and
-the local baseline subsequently advanced to `b329b8b`. The current node-launcher
-and independent-worker changes are uncommitted. See the acceptance notes in
-[IMPLEMENTATION section 12](../IMPLEMENTATION.md#12-native-testnet-and-measured-text-training-2026-12-06)
-for real text-model measurements and native testnet/RPC integration scope.
-Historical test totals below are not the current working-tree test total.
+Current baseline: commit `f7db68a`. The working tree is clean and
+`pyflakes src scripts tests` reports nothing.
 
-Earlier local acceptance (2026-12-06): **264 passed in 36.05 seconds**, using
-the project CPU environment with PyTorch installed and test temporary files on
-local D:. This includes real text-segment replay, forged model/optimizer
-rejection, persistent reward budgets, RPC restart and reorg observations.
-The separate GPU learning experiment is recorded in IMPLEMENTATION section 12.
+Current suite (2026-12-07): **322 passed in 128 seconds**, single-host CPU,
+temporary files on local D:. The 2026-12-06 training work was committed as
+`8546d07`; the node launcher, miner, dispatch and file-retry layer followed in
+`3735777` and later commits.
 
-Stage 5 (2026-12-06): **275 passed in 110.49 seconds**. After the final CLI
+Soak status, stated precisely because it is easy to overclaim:
+
+| Run | Length | Works | Outcome |
+| --- | --- | --- | --- |
+| `smoke-20261207-1015` | 90 s | 6 | passed |
+| `local-2h-20261207-103115` | 7200 s | 584 | **failed** the old `worker + treasury == cap` check |
+| `local-2h-20261207-145207` | 900 s | 204 | failed the same check in the final-checks block |
+| `local-2h-20261207-171027` | 180 s | 31 | passed, unpaid 2.2e-11 |
+
+The failure was not an accounting error. Each reward floors to 10^-12 and the
+remainder is unissued (Section 16.4(4)), so the paid total is short of the cap
+by roughly half a quantum per reward. Exact equality only held while the reward
+count divided evenly, which is why six works passed and 584 did not. The check
+is now a per-row recomputation plus a bound of `(n + 2) x 10^-12`, and a treasury
+comparison against `floor12(sum / 99)`. The 180 s run is the smallest case that
+still crosses the boundary: its unpaid allowance is non-zero, so it would have
+failed the old check.
+
+**No two-hour run has passed since the fix.** The 584-work database was replayed
+offline against the new check and passes, but a full re-run is still owed before
+this can be called a stable long run.
+
+Stage 5 (2026-12-06, superseded by the current total above): **275 passed in 110.49 seconds**. After the final CLI
 auto-budget convenience correction, its three real-process tests passed again
 in 50.50 seconds. A separate complete CLI acceptance continued the existing
 Alice checkpoint from step 500 to 502 with 4,096 additional targets, independent
