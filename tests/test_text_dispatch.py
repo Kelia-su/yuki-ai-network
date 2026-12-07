@@ -1029,3 +1029,42 @@ def test_an_accepted_result_records_its_signed_share(tmp_path, fixture):
         assert context.node.work_share(work_id) == "0" * 64
     finally:
         stop(context)
+
+
+def test_challenge_replays_an_accepted_work_from_stored_state(tmp_path, fixture):
+    """The dispute path must be answerable without the worker being present."""
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        verdict = context.coordinator.challenge(receipt["work_id"], fixture.wallet.address())
+        assert verdict["passed"] is True
+        assert verdict["work_id"] == receipt["work_id"]
+        assert verdict["stats"]["elements"] > 0
+    finally:
+        stop(context)
+
+
+def test_challenge_detects_a_tampered_accepted_evidence(tmp_path, fixture):
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        accepted = context.coordinator.runtime / "accepted"
+        evidence_sha = receipt["evidence_digest"]
+        path = accepted / evidence_sha
+        original = path.read_bytes()
+        path.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
+        with pytest.raises(Exception):
+            context.coordinator.challenge(receipt["work_id"], fixture.wallet.address())
+        path.write_bytes(original)
+        assert context.coordinator.challenge(receipt["work_id"], fixture.wallet.address())["passed"]
+    finally:
+        stop(context)
+
+
+def test_challenge_of_unknown_work_is_refused(tmp_path, fixture):
+    context = setup(tmp_path, fixture)
+    try:
+        with pytest.raises(Exception):
+            context.coordinator.challenge("wu-does-not-exist", fixture.wallet.address())
+    finally:
+        stop(context)

@@ -660,6 +660,76 @@ class TextCoordinator:
                     raise DispatchError("unexpected cleanup path")
                 shutil.rmtree(target)
 
+
+    def _accepted_blob(self, sha):
+        """Read one accepted object and verify it, independent of the input cache."""
+        checked_digest(sha)
+        path = self.runtime / "accepted" / sha
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise DispatchError(f"accepted object {sha[:12]}... is unavailable") from exc
+        if digest(data) != sha:
+            raise DispatchError("accepted object failed integrity check")
+        return data
+
+    def challenge(self, work_id, challenger, *, rtol=1e-7, atol=1e-9):
+        """Replay an accepted work from stored state and report whether it holds.
+
+        This is the read side of a dispute: it needs the signed share that settled
+        the work, the evidence and the checkpoint, all of which are now persisted.
+        It deliberately does not move money - the bond is taken and settled by the
+        caller - so a challenge can be verified without entangling settlement.
+        """
+        if not isinstance(work_id, str) or not work_id.strip():
+            raise DispatchError("challenge requires a work id")
+        with self.node.store.read() as conn:
+            work = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
+            if work is None:
+                raise DispatchError("unknown work")
+            task = conn.execute(
+                "SELECT * FROM text_dispatch_tasks WHERE task_id = ?", (str(work["task_id"]),)
+            ).fetchone()
+            if task is None:
+                raise DispatchError("work has no registered assignment")
+            assignment = assignment_from_dict(json.loads(task["descriptor"]))
+            _, registry = self.node._load(conn)
+            public = registry.account(bytes(work["account"])).public_key
+            share_row = conn.execute(
+                "SELECT share_digest FROM work_shares WHERE work_id = ?", (work_id,)
+            ).fetchone()
+        if share_row is None:
+            raise DispatchError("this work has no recorded share and cannot be replayed")
+        signed = SignedShare.from_bytes(self._accepted_blob(str(share_row["share_digest"])))
+        evidence = self._accepted_blob(str(work["result_digest"]))
+        header, _ = text_work.parse_evidence(evidence)
+        checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
+        checkpoint = self._accepted_blob(checkpoint_sha)
+        baseline = self.input_blob(str(task["baseline_sha"]))
+        corpus = self.input_blob(str(task["corpus_sha"]))
+
+        run = self.runtime / "submissions" / uuid.uuid4().hex
+        run.mkdir(parents=True)
+        try:
+            checkpoint_path = run / "worker.pt"
+            atomic_blob(checkpoint_path, checkpoint)
+            baseline_path = run / "baseline.pt"
+            atomic_blob(baseline_path, baseline)
+            corpus_path = run / "corpus.txt"
+            atomic_blob(corpus_path, corpus)
+            verdict = text_work.audit_worker_result(
+                assignment, evidence_bytes=evidence, signed_share=signed, public_key=public,
+                baseline_path=baseline_path, corpus_path=corpus_path,
+                auditor_dir=run / "auditor", result_checkpoint_path=checkpoint_path,
+                rtol=rtol, atol=atol)
+            return {"work_id": work_id, "challenger": bytes(challenger).hex(),
+                    "passed": bool(verdict.passed), "reason": verdict.reason,
+                    "stats": verdict.stats}
+        finally:
+            target = run.resolve()
+            if target.parent == (self.runtime / "submissions").resolve() and len(target.name) == 32:
+                shutil.rmtree(target)
+
     @staticmethod
     def _receipt(work, assignment_digest, checkpoint_sha):
         return {"status": "audited_pass", "work_id": work["work_id"], "weight": str(work["weight"]),
