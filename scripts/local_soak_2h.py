@@ -19,7 +19,7 @@ from __future__ import annotations
 import argparse
 import base64
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import hashlib
 import json
 import os
@@ -1216,24 +1216,42 @@ def _settle(run_dir: Path, config: dict, password: str) -> dict:
         # Verify every row against an independent recomputation instead, then
         # bound the total.
         quanta = Decimal(1).scaleb(-units.DECIMALS)
-        rows = list(
-            sqlite3.connect(str(database)).execute(
-                "SELECT r.amount AS amount, w.weight AS weight "
-                "FROM rewards r JOIN works w ON w.work_id = r.work_id "
-                "WHERE r.day = 0 AND r.window_id = ?",
-                (str(config["window_id"]),),
-            ).fetchall()
-        )
+        # Read-only, closed explicitly: this check must not be able to alter
+        # the database it is judging.
+        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        try:
+            rows = list(
+                connection.execute(
+                    "SELECT r.amount AS amount, w.weight AS weight "
+                    "FROM rewards r JOIN works w ON w.work_id = r.work_id "
+                    "WHERE r.day = 0 AND r.window_id = ?",
+                    (str(config["window_id"]),),
+                ).fetchall()
+            )
+        finally:
+            connection.close()
         total_weight = sum(int(row[1]) for row in rows)
         if not rows or total_weight <= 0:
             raise SoakError("sealed window has no rewards or no weight")
-        user_budget = units.floor8(cap * Decimal("0.99"))
-        for amount, weight in rows:
-            expected = units.floor8(user_budget * Decimal(int(weight)) / Decimal(total_weight))
-            if Decimal(str(amount)) != expected:
-                raise SoakError(
-                    f"reward for weight {weight} is {amount}, expected {expected}"
+        with localcontext() as context:
+            # units floors with the module exponent; do the division with enough
+            # precision that a 12-decimal comparison cannot fail on rounding.
+            context.prec = 60
+            user_budget = units.floor8(cap * Decimal("0.99"))
+            for amount, weight in rows:
+                expected = units.floor8(
+                    user_budget * Decimal(int(weight)) / Decimal(total_weight)
                 )
+                if Decimal(str(amount)) != expected:
+                    raise SoakError(
+                        f"reward for weight {weight} is {amount}, expected {expected}"
+                    )
+            reward_total = sum(Decimal(str(amount)) for amount, _ in rows)
+            expected_treasury = units.floor8(reward_total / 99)
+        if Decimal(treasury_balance) != expected_treasury:
+            raise SoakError(
+                f"treasury is {treasury_balance}, expected floor12(sum/99) = {expected_treasury}"
+            )
         unissued = cap - paid
         bound = (len(rows) + 2) * quanta
         if not (Decimal(0) <= unissued < bound):
