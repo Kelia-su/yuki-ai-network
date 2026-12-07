@@ -87,6 +87,23 @@ the seven-day appeal window, never touches a digest the database still reference
 (baselines, corpora, evidence, audit records), and always keeps the newest two
 files per directory so a checkpoint that is about to be submitted is safe.
 
+## Bonds
+
+Challenge bonds restrict spending without moving coins: `lock_bond` inserts a row and
+the transfer path subtracts open bonds before it accepts a spend, so the balance
+itself stays untouched. That is deliberate - block validation rebuilds supply from
+the block's state, which has no bonds table, so a debit at lock time would make every
+later block fail `check_supply`.
+
+* `slash_bond` moves the amount from the worker to the beneficiary in one registry
+  call and mints nothing; `reconcile()` still balances and `total_supply` is
+  unchanged.
+* `reconcile()` reports `locked_bonds` on the side; the supply identity itself is
+  unchanged, because locks are a restriction, not a bucket.
+* Locks are local accounting, not consensus state: two nodes agree on balances but
+  not on who has bonds locked. One coordinator is fine; a second independent node
+  makes that a real divergence (see `bond-locked-balances-design.md`).
+
 ## Schema
 
 The database carries `schema_version` in `meta` and migrates forward on open:
@@ -96,6 +113,7 @@ The database carries `schema_version` in `meta` and migrates forward on open:
 | 1 | baseline |
 | 2 | `pool` column on `sealed_windows` and `treasury_payouts` |
 | 3 | `pool` joins the primary and unique keys |
+| 4 | `bonds` table for challenge bonds |
 
 A database newer than the build is refused rather than downgraded. A file whose
 shape is older than its version row claims is migrated from the shape, not the

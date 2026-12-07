@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -158,6 +158,20 @@ CREATE TABLE IF NOT EXISTS sealed_windows (
     status TEXT NOT NULL CHECK (status IN ('sealed', 'reverted')),
     PRIMARY KEY (day, window_id, pool)
 );
+
+CREATE TABLE IF NOT EXISTS bonds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account BLOB NOT NULL,
+    work_id TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('locked', 'released', 'slashed')),
+    created_height INTEGER NOT NULL,
+    resolved_height INTEGER,
+    beneficiary BLOB
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS bonds_open_per_work
+    ON bonds(work_id, account) WHERE status = 'locked';
 
 CREATE TABLE IF NOT EXISTS treasury_payouts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -326,9 +340,25 @@ class NodeStore:
             conn.execute("ALTER TABLE treasury_payouts_v3 RENAME TO treasury_payouts")
 
     @classmethod
+    def _migrate_to_4(cls, conn: sqlite3.Connection) -> None:
+        """Version 4: challenge bonds.
+
+        An open bond is unique per (work_id, account); resolved rows stay for the
+        audit trail.  ``status = 'locked'`` rows are the ones that restrict spending.
+        """
+        conn.execute("""CREATE TABLE IF NOT EXISTS bonds (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account BLOB NOT NULL, work_id TEXT NOT NULL, amount TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('locked', 'released', 'slashed')),
+            created_height INTEGER NOT NULL, resolved_height INTEGER,
+            beneficiary BLOB)""")
+        conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS bonds_open_per_work
+            ON bonds(work_id, account) WHERE status = 'locked'""")
+
+    @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
-        steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3}
+        steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1

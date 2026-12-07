@@ -571,6 +571,99 @@ class NativeNode:
                 "height": int(state["height"]),
             }
 
+
+    # -- challenge bonds ---------------------------------------------------
+
+    @classmethod
+    def _locked_map(cls, conn) -> dict[bytes, Decimal]:
+        """Per-account open bond totals, for spend admission."""
+        locked: dict[bytes, Decimal] = {}
+        for row in conn.execute(
+            "SELECT account, amount FROM bonds WHERE status = 'locked'"
+        ).fetchall():
+            account = bytes(row["account"])
+            locked[account] = locked.get(account, units.ZERO) + Decimal(str(row["amount"]))
+        return locked
+
+    @staticmethod
+    def _open_bond_total(conn, account: bytes):
+        total = units.ZERO
+        for row in conn.execute(
+            "SELECT amount FROM bonds WHERE status = 'locked' AND account = ?", (bytes(account),)
+        ):
+            total += Decimal(str(row["amount"]))
+        return total
+
+    def lock_bond(self, account: bytes, work_id: str, amount) -> dict:
+        """Restrict spendable balance without moving coins.
+
+        The balance is untouched because block validation recomputes supply from the
+        block's state, which has no bonds table; a debit here would make every later
+        block fail that check.  Instead the open bonds are subtracted when a spend is
+        admitted, and coins move only when the bond resolves.
+        """
+        value = units.floor8(units.parse(amount, field="bond amount"))
+        if value <= units.ZERO:
+            raise NativeNodeError("bond amount must be positive")
+        if not isinstance(work_id, str) or not work_id.strip():
+            raise NativeNodeError("bond requires a work id")
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            account = bytes(account)
+            if not registry.exists(account):
+                raise NativeNodeError("bond account is not registered")
+            available = registry.account(account).balance - self._open_bond_total(conn, account)
+            if available < value:
+                raise NativeNodeError(
+                    f"available balance {units.format_amount(available)} < bond "
+                    f"{units.format_amount(value)}")
+            try:
+                cursor = conn.execute(
+                    "INSERT INTO bonds(account, work_id, amount, status, created_height) "
+                    "VALUES(?, ?, ?, 'locked', ?)",
+                    (account, work_id.strip(), units.format_amount(value), int(state["height"])))
+            except sqlite3.IntegrityError as exc:
+                raise NativeNodeError("this work already has an open bond") from exc
+            return {"bond_id": int(cursor.lastrowid), "work_id": work_id.strip(),
+                    "account": account.hex(), "amount": units.format_amount(value),
+                    "status": "locked", "height": int(state["height"])}
+
+    def release_bond(self, bond_id: int) -> dict:
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            row = conn.execute("SELECT * FROM bonds WHERE id = ?", (int(bond_id),)).fetchone()
+            if row is None:
+                raise NativeNodeError("unknown bond")
+            if row["status"] != "locked":
+                raise NativeNodeError("bond is not open")
+            conn.execute("UPDATE bonds SET status = 'released', resolved_height = ? WHERE id = ?",
+                         (int(state["height"]), int(bond_id)))
+            return {"bond_id": int(bond_id), "status": "released",
+                    "amount": str(row["amount"]), "height": int(state["height"])}
+
+    def slash_bond(self, bond_id: int, beneficiary: bytes) -> dict:
+        """Pay a slashed bond to the challenger.  Nothing is minted."""
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            row = conn.execute("SELECT * FROM bonds WHERE id = ?", (int(bond_id),)).fetchone()
+            if row is None:
+                raise NativeNodeError("unknown bond")
+            if row["status"] != "locked":
+                raise NativeNodeError("bond is not open")
+            beneficiary = bytes(beneficiary)
+            if not registry.exists(beneficiary):
+                raise NativeNodeError("bond beneficiary is not registered")
+            value = Decimal(str(row["amount"]))
+            registry.move(bytes(row["account"]), beneficiary, value)
+            conn.execute(
+                "UPDATE bonds SET status = 'slashed', resolved_height = ?, beneficiary = ? "
+                "WHERE id = ?", (int(state["height"]), beneficiary, int(bond_id)))
+            self._save_state(conn, registry, height=int(state["height"]),
+                             day=int(state["current_day"]))
+            return {"bond_id": int(bond_id), "status": "slashed",
+                    "amount": units.format_amount(value), "beneficiary": beneficiary.hex(),
+                    "height": int(state["height"])}
+
     def rotate(self, envelope, signature, possession_proof) -> dict:
         """Persist an immediate key rotation authorized by the old key.
 
@@ -652,6 +745,9 @@ class NativeNode:
                 )
             state, registry = self._load(conn)
             height = int(state["height"])
+            # Bonded coins are not spendable: without this a worker could
+            # move a bond away and leave nothing to slash.
+            registry.set_locked(self._locked_map(conn))
             try:
                 registry.transfer(envelope, signature, height=height)
             except BadNonce as exc:
@@ -1754,9 +1850,13 @@ class NativeNode:
             ).fetchone()
             complete = ledger is not None and str(ledger["value"]) == "complete"
             attributed = faucet + confirmed + confirmed_treasury
+            locked_bonds = units.ZERO
+            for row in conn.execute("SELECT amount FROM bonds WHERE status = 'locked'").fetchall():
+                locked_bonds += Decimal(str(row["amount"]))
             return {
                 "network": self.network,
                 "clock_mode": self.clock_mode,
+                "locked_bonds": units.format_amount(locked_bonds),
                 "pending_rewards": units.format_amount(pending),
                 "frozen_rewards": units.format_amount(frozen),
                 "confirmed_rewards": units.format_amount(confirmed),

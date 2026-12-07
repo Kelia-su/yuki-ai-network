@@ -47,6 +47,16 @@ available_balances + locked_bonds + fees_collected == total_supply
 
 The state root does **not** commit to locked amounts.
 
+**A trap found while implementing it.** Debiting the balance at lock time does not
+work even under Option B. Block validation rebuilds the registry from the block's
+state and runs `check_supply`; the bonds table is not part of that state, so a
+debit with no matching entry makes every subsequent block fail the supply check.
+The lock therefore **must not move balance**: it is an admission-time restriction
+(available = balance - open bonds) enforced when a transfer is accepted, and coins
+move only when the bond resolves. That also means a block produced by another node
+could spend coins this node considers bonded, which is the same local-vs-consensus
+caveat below, now with a concrete example.
+
 **Consequence, stated plainly.** Two nodes replaying the same blocks agree on
 balances, fees, minted and burned, but not on who has bonds locked. A transfer that
 spends coins which a *different* node considers bonded would be valid under Option B
@@ -67,10 +77,10 @@ Option B needs, in order:
 1. Migration 4: `bonds(id, account, work_id, amount, status, created_height,
    resolved_height)` with `status in ('locked','released','slashed')` and a unique
    index on an open bond per `(work_id, account)`.
-2. `lock_bond`: verify the work exists and has no open bond, debit the account
-   through the registry, insert the row, all in one transaction.
-3. `release_bond` and `slash_bond`: credit the account or the beneficiary, mark the
-   row, never mint.
+2. `lock_bond`: require an open bond to be unique, require
+   `balance - open bonds >= amount`, insert the row. **No balance change.**
+3. `release_bond` (nothing to move) and `slash_bond` (move the amount from the
+   worker to the beneficiary at resolution, through one registry call, never mint).
 4. `reconcile()` reports `locked_bonds` and the widened identity; a test asserts the
    identity holds after lock, release and slash.
 5. Only then a challenge route, and only after that may `YUKI_AUDIT_RATE` drop below

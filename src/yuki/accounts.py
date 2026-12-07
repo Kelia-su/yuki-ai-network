@@ -437,6 +437,10 @@ class AccountRegistry:
         self.fees_collected: Decimal = units.ZERO
         self.minted: Decimal = units.ZERO
         self.burned: Decimal = units.ZERO
+        # Locked amounts are local accounting for challenge bonds.  They are
+        # deliberately not serialized: the state root commits to balances, fees and
+        # supply only (see docs/bond-locked-balances-design.md for the trade-off).
+        self._locked: dict[bytes, Decimal] = {}
 
     # -- height ------------------------------------------------------------
 
@@ -565,6 +569,30 @@ class AccountRegistry:
     def balances(self) -> dict[bytes, Decimal]:
         return {address: account.balance for address, account in self._accounts.items()}
 
+    def set_locked(self, locked: dict[bytes, Decimal]) -> None:
+        """Install the locked-per-account view, typically from the bonds table."""
+        cleaned: dict[bytes, Decimal] = {}
+        for address, amount in locked.items():
+            value = Decimal(amount)
+            if value < units.ZERO:
+                raise AccountError("locked amount must not be negative")
+            if value:
+                cleaned[bytes(address)] = value
+        self._locked = cleaned
+
+    def locked_of(self, address: bytes) -> Decimal:
+        return self._locked.get(bytes(address), units.ZERO)
+
+    def locked_total(self) -> Decimal:
+        return sum(self._locked.values(), units.ZERO)
+
+    def available_of(self, address: bytes) -> Decimal:
+        """Balance a transfer may actually spend."""
+        account = self._accounts.get(bytes(address))
+        if account is None:
+            raise LookupError("unknown account")
+        return account.balance - self.locked_of(address)
+
     def supply(self) -> Decimal:
         """Sum of account balances; fees sit in ``fees_collected``."""
         total = units.ZERO
@@ -575,7 +603,7 @@ class AccountRegistry:
     def check_supply(self) -> None:
         """``sum(balances) + fees == minted - burned`` must hold exactly."""
         expected = self.minted - self.burned
-        actual = self.supply() + self.fees_collected
+        actual = self.supply() + self.fees_collected + self.locked_total()
         if actual != expected:
             raise AccountError(
                 f"supply reconciliation failed: balances+fees={actual}, minted-burned={expected}"
@@ -619,10 +647,13 @@ class AccountRegistry:
             raise InvalidSignature(str(exc)) from exc
 
         total = envelope.total_debit
-        if sender.balance < total:
-            raise InsufficientBalance(
-                f"balance {units.format_amount(sender.balance)} < {units.format_amount(total)}"
-            )
+        locked = self.locked_of(envelope.sender)
+        spendable = sender.balance - locked
+        if spendable < total:
+            detail = f"balance {units.format_amount(sender.balance)}"
+            if locked:
+                detail += f" of which {units.format_amount(locked)} is bonded"
+            raise InsufficientBalance(f"{detail} < {units.format_amount(total)}")
 
         # Apply atomically: nothing above mutated state.
         sender.balance -= total
@@ -713,6 +744,26 @@ class AccountRegistry:
         )
 
     # -- issuance / burn hooks (settlement uses these) ---------------------
+
+    def move(self, sender: bytes, recipient: bytes, amount: Decimal) -> None:
+        """Move value between accounts with no envelope and no fee.
+
+        Used only for bond settlement (a slashed bond paid to the challenger).  It
+        does not touch nonces, fees or supply, and it respects nothing but the raw
+        balance: the caller has already established that the amount is bonded.
+        """
+        value = units.parse(amount, field="move amount")
+        if value <= units.ZERO:
+            raise AccountError("move amount must be positive")
+        source = self._accounts.get(bytes(sender))
+        target = self._accounts.get(bytes(recipient))
+        if source is None or target is None:
+            raise LookupError("unknown account")
+        if source.balance < value:
+            raise InsufficientBalance(
+                f"balance {units.format_amount(source.balance)} < {units.format_amount(value)}")
+        source.balance -= value
+        target.balance += value
 
     def mint(self, address: bytes, amount: Decimal, *, reason: str = "") -> None:
         value = units.parse(amount, field="mint amount")
