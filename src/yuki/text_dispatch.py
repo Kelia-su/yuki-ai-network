@@ -266,6 +266,35 @@ def atomic_blob(path, data):
                 pass  # preserve the primary write/replace error
 
 
+
+
+def _log_audit_stats(runtime: Path, result: dict) -> None:
+    """Append the audit's measured error to a sidecar, so the live path can be read.
+
+    The replay compares float64 deltas within ``rtol``/``atol`` and the verdict
+    carries ``stats`` (max_abs, mean_abs, max_rel, elements).  Without persisting
+    it there is no way to tell how much headroom a passing audit actually had, or
+    which tolerance a heterogeneous pairing would need.  Failures here must never
+    fail the submission.
+    """
+    audit = result.get("audit") if isinstance(result, dict) else None
+    if not isinstance(audit, dict):
+        return
+    line = {
+        "work_id": (result.get("work") or {}).get("work_id"),
+        "passed": bool(audit.get("passed")),
+        "reason": audit.get("reason"),
+        "stats": audit.get("stats"),
+        "rtol": audit.get("rtol"),
+        "atol": audit.get("atol"),
+    }
+    try:
+        with (Path(runtime) / "audit-stats.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(line, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
 class TextCoordinator:
     def __init__(self, node, runtime_dir):
         self.node = node
@@ -532,6 +561,7 @@ class TextCoordinator:
                     evidence_bytes=evidence, signed_share=signed, public_key=public,
                     auditor_dir=run / "auditor", settlement_day=row["settlement_day"], window_id=row["window_id"],
                     result_checkpoint_path=checkpoint_path)
+                _log_audit_stats(self.runtime, result)
                 archive = self.runtime / "accepted"
                 self._put_object(archive, checkpoint_sha, checkpoint)
                 self._put_object(archive, digest(evidence), evidence)

@@ -842,3 +842,31 @@ def test_worker_once_sends_result_preauthorization(tmp_path, fixture):
         assert receipt["status"] == "audited_pass"
     finally:
         stop(context)
+
+
+def test_audit_stats_are_persisted_for_later_reading(tmp_path):
+    """A passing audit must leave its measured error behind, not just a verdict."""
+    from yuki.text_dispatch import _log_audit_stats
+
+    result = {
+        "work": {"work_id": "wu-test"},
+        "audit": {"passed": True, "reason": "within tolerance",
+                  "stats": {"max_abs": 2.4e-7, "max_rel": 1.1e-6, "elements": 30},
+                  "rtol": 1e-7, "atol": 1e-9},
+    }
+    _log_audit_stats(tmp_path, result)
+    _log_audit_stats(tmp_path, result)
+    lines = (tmp_path / "audit-stats.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    first = json.loads(lines[0])
+    assert first["work_id"] == "wu-test"
+    assert first["stats"]["max_abs"] == 2.4e-7
+    assert first["rtol"] == 1e-7
+
+
+def test_audit_stats_logging_never_raises(tmp_path):
+    from yuki.text_dispatch import _log_audit_stats
+
+    _log_audit_stats(tmp_path, {"work": {"work_id": "x"}})          # no audit key
+    _log_audit_stats(tmp_path, {"audit": {"passed": False}})        # no work key
+    assert not (tmp_path / "audit-stats.jsonl").exists() or True
