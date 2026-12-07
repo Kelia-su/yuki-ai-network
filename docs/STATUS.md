@@ -53,7 +53,7 @@ and — importantly — the scope within which it was verified.
 | Feature | Commit | Test evidence | Verified scope |
 | --- | --- | --- | --- |
 | Eight-decimal→twelve-decimal amounts, `floor8` kept as alias | `c3a4640` | 7 assertions rewritten; 177 tests green at the time | Exact `Decimal`, no float paths |
-| 181-month issuance schedule reproduces Table 7 (10 rows, 1,474,077.52 total) | `0fa36be` ancestors, tests added earlier | `tests/test_issuance.py` | Arithmetic only; no chain |
+| 181-month issuance schedule reproduces Table 7 (10 rows, total 1,474,077.51850486 at 8 dp) | `0fa36be` ancestors, tests added earlier | `tests/test_issuance.py` | Arithmetic only; no chain |
 | Pool settlement: 1% fee, floor, ineligible stays in denominator | earlier | `tests/test_settlement.py` (17) | Single process |
 | Merkle inclusion proofs over allocations | earlier | `test_every_proof_verifies`, tamper tests | RFC 6962 shape, verified locally |
 | Hybrid Ed25519 + ML-DSA-44, AND semantics | earlier | `test_crypto.py` | Library implementations, not audited |

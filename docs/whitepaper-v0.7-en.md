@@ -323,9 +323,9 @@ The following is a reproducible parameter proposal, not evidence of issuance or 
 | Initial daily gross cap | 1,000 YUKI | Includes treasury; not net user rewards |
 | Monthly decay / tail cap | 2% / 50 YUKI/day | First reaches 50 in protocol month 150; not calendar-month extrapolation |
 | 181 months | 5,430 days | About 14.88 years of 365 days |
-| Contribution upper bound | 1,474,077.52 | Full pools, all eligible, before rounding |
+| Contribution upper bound | 1,474,077.51850486 | Full pools, all eligible, before rounding |
 | Genesis allocation | 306,300.00 | Separate from contribution schedule; pending review |
-| Total supply upper bound | 1,780,377.52 | No burns; actual issuance may be lower |
+| Total supply upper bound | 1,780,377.51850486 | No burns; actual issuance may be lower |
 | Maximum supply | None | Tail: ≤18,250 per 365 days; 18,300 per leap year |
 | Protocol fee | 1% within actual gross contribution issuance | Users 99%, treasury 1%; rounding in 16.5 |
 
@@ -341,16 +341,16 @@ Figure 1. Daily Cap over 181 Protocol Months (30 Days per Month)
 
 | Protocol Month | Daily Gross Cap (YUKI) | Monthly Cap (YUKI) | Cumulative Contribution Cap (YUKI) |
 | --- | --- | --- | --- |
-| 1 | 1,000.00 | 30,000.00 | 30,000.00 |
-| 3 | 960.40 | 28,812.00 | 88,212.00 |
-| 6 | 903.92 | 27,117.62 | 171,236.43 |
-| 12 | 800.73 | 24,021.94 | 322,924.91 |
-| 24 | 628.35 | 18,850.42 | 576,329.50 |
-| 36 | 493.07 | 14,792.24 | 775,180.31 |
-| 60 | 303.63 | 9,108.77 | 1,053,670.29 |
-| 120 | 90.34 | 2,710.34 | 1,367,193.19 |
-| 150 | 50.00 | 1,500.00 | 1,427,577.52 |
-| 181 | 50.00 | 1,500.00 | 1,474,077.52 |
+| 1 | 1,000.00000000 | 30,000.00000000 | 30,000.00000000 |
+| 3 | 960.40000000 | 28,812.00000000 | 88,212.00000000 |
+| 6 | 903.92079680 | 27,117.62390400 | 171,236.42870400 |
+| 12 | 800.73135075 | 24,021.94052249 | 322,924.91439780 |
+| 24 | 628.34728215 | 18,850.41846456 | 576,329.49523638 |
+| 36 | 493.07462062 | 14,792.23861854 | 775,180.30769142 |
+| 60 | 303.62565581 | 9,108.76967425 | 1,053,670.28596182 |
+| 120 | 90.34476809 | 2,710.34304263 | 1,367,193.19091106 |
+| 150 | 50.00000000 | 1,500.00000000 | 1,427,577.51850486 |
+| 181 | 50.00000000 | 1,500.00000000 | 1,474,077.51850486 |
 
 Table 7. Schedule Milestones (Theoretical Full Issuance, Including Fees)
 
@@ -360,12 +360,12 @@ Genesis allocations total 306,300 YUKI and are accounted for separately from con
 
 | Category | Theoretical Quantity (YUKI) | Reference Share | Release / Purpose |
 | --- | --- | --- | --- |
-| Contribution issuance incl. treasury | 1,474,077.52 | 82.80% | Upper bound over 181 protocol months; user rewards 99%, treasury 1% |
+| Contribution issuance incl. treasury | 1,474,077.51850486 | 82.80% | Upper bound over 181 protocol months; user rewards 99%, treasury 1% |
 | Team and advisers | 120,000.00 | 6.74% | Lock for 12×30 days from genesis, then linear release over 48×30 days |
 | Ecosystem/community | 120,000.00 | 6.74% | Approved grants with disclosure; not funded cash |
 | Proposed liquidity | 40,000.00 | 2.25% | Locked until arrangements are established; no listing promise |
 | Compliance/emergency reserve | 26,300.00 | 1.48% | Audits, legal and emergencies; no retroactive test rewards |
-| 181-month reference total | 1,780,377.52 | 100% (rounded components) | Theoretical upper bound, not maximum supply |
+| 181-month reference total | 1,780,377.51850486 | 100% (rounded components) | Theoretical upper bound, not maximum supply |
 
 Table 8. YUKI Allocation
 
@@ -444,7 +444,7 @@ With full issuance and no burns, the supply upper bound is genesis allocation pl
 
 | Time | Total Supply Upper Bound (YUKI) | Next 365-Day Gross Issuance / Opening Supply |
 | --- | --- | --- |
-| End of protocol month 181 | 1,780,377.52 | 1.03% |
+| End of protocol month 181 | 1,780,377.51850486 | 1.03% |
 | 5 further 365-day years | 1,871,627.52 | 0.98% |
 | 15 further 365-day years | 2,054,127.52 | 0.89% |
 | 35 further 365-day years | 2,419,127.52 | 0.75% |
