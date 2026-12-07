@@ -19,6 +19,8 @@ after the fact.
 
 from __future__ import annotations
 
+import json
+
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,6 +126,32 @@ class Share:
 class SignedShare:
     share: Share
     signature: HybridSignature
+
+    def to_bytes(self) -> bytes:
+        """Stable encoding, so the digest of a stored share is reproducible.
+
+        A challenge replay needs the signature that settled a work; nothing else in
+        the system can reconstruct it, so it is stored and referenced by this digest.
+        """
+        return canonical.canonical_json({
+            "share": self.share.payload(),
+            "signature": self.signature.to_bytes().hex(),
+        })
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "SignedShare":
+        obj = json.loads(data.decode("utf-8"))
+        payload = obj["share"]
+        share = Share(
+            account=bytes.fromhex(payload["account"]),
+            work_unit_id=str(payload["work_unit_id"]),
+            tokens=int(payload["tokens"]),
+            evidence_digest=bytes.fromhex(payload["evidence_digest"]),
+            device=str(payload.get("device", "")),
+            task_id=str(payload.get("task_id", "")),
+            spec_digest=str(payload.get("spec_digest", "")),
+        )
+        return cls(share, HybridSignature.from_bytes(bytes.fromhex(obj["signature"])))
 
     def verify(self, public_key: HybridPublicKey) -> None:
         hybrid_verify(

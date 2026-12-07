@@ -628,6 +628,38 @@ class NativeNode:
                     "account": account.hex(), "amount": units.format_amount(value),
                     "status": "locked", "height": int(state["height"])}
 
+    def record_work_share(self, work_id: str, share_digest: str) -> None:
+        """Record where a work's signed share lives, for a later challenge replay."""
+        if not isinstance(share_digest, str) or len(share_digest) != 64 or any(
+            c not in "0123456789abcdef" for c in share_digest
+        ):
+            raise NativeNodeError("share digest must be a lowercase SHA-256")
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            row = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
+            if row is None:
+                raise NativeNodeError("unknown work")
+            existing = conn.execute(
+                "SELECT share_digest FROM work_shares WHERE work_id = ?", (work_id,)
+            ).fetchone()
+            if existing is not None:
+                if str(existing["share_digest"]) != share_digest:
+                    raise NativeNodeError("this work already recorded a different share")
+                return
+            conn.execute(
+                "INSERT INTO work_shares(work_id, share_digest, height) VALUES(?, ?, ?)",
+                (work_id, share_digest, int(state["height"])),
+            )
+
+    def work_share(self, work_id: str) -> str:
+        with self.store.read() as conn:
+            row = conn.execute(
+                "SELECT share_digest FROM work_shares WHERE work_id = ?", (work_id,)
+            ).fetchone()
+        if row is None:
+            raise LookupError("no recorded share for this work")
+        return str(row["share_digest"])
+
     def bond(self, bond_id: int) -> dict:
         with self.store.read() as conn:
             row = conn.execute("SELECT * FROM bonds WHERE id = ?", (int(bond_id),)).fetchone()

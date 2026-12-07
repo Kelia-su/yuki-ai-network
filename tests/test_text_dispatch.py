@@ -1004,3 +1004,26 @@ def test_bonds_endpoint_reports_locked_total(tmp_path, fixture):
             assert json.load(response)["bonds"] == []
     finally:
         stop(context)
+
+
+def test_an_accepted_result_records_its_signed_share(tmp_path, fixture):
+    """A challenge replay needs the worker's signature, so it must be stored."""
+    context = setup(tmp_path, fixture)
+    try:
+        body = json.dumps(fixture.payload).encode()
+        with urlopen(Request(context.url + "/text-result", data=body,
+                             headers=_result_headers(fixture.wallet.key_pair(),
+                                                     fixture.assignment.digest, len(body),
+                                                     body=body)), timeout=60) as response:
+            receipt = json.load(response)
+        work_id = receipt["work_id"]
+        share_sha = context.node.work_share(work_id)
+        assert len(share_sha) == 64
+        stored = context.coordinator.runtime / "accepted" / share_sha
+        assert stored.is_file(), "the share bytes must be in the accepted store"
+        # Recording twice with the same digest is a no-op; a different one conflicts.
+        context.node.record_work_share(work_id, share_sha)
+        with pytest.raises(Exception):
+            context.node.record_work_share(work_id, "0" * 64)
+    finally:
+        stop(context)

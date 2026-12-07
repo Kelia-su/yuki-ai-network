@@ -313,3 +313,17 @@ def test_independent_http_client_triggers_audit(tmp_path):
 
     assert len(pool.settleable()) == 1
     assert len(pool.contribution_events(day=0)) == 1
+
+
+def test_signed_share_round_trips_through_bytes():
+    """The stored form must verify the same way the original did."""
+    share = Share(account=bytes(range(32)), work_unit_id="unit-1", tokens=8,
+                  evidence_digest=b"\x11" * 32, device="cpu",
+                  task_id="task-1", spec_digest="ab" * 32)
+    wallet = HybridKeyPair.generate()
+    signed = share.sign(wallet)
+    blob = signed.to_bytes()
+    restored = SignedShare.from_bytes(blob)
+    assert restored.share == share
+    assert restored.to_bytes() == blob, "encoding must be stable"
+    restored.verify(wallet.public_key)

@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -157,6 +157,12 @@ CREATE TABLE IF NOT EXISTS sealed_windows (
     sealed_height INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('sealed', 'reverted')),
     PRIMARY KEY (day, window_id, pool)
+);
+
+CREATE TABLE IF NOT EXISTS work_shares (
+    work_id TEXT PRIMARY KEY,
+    share_digest TEXT NOT NULL,
+    height INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS bonds (
@@ -356,9 +362,20 @@ class NodeStore:
             ON bonds(work_id, account) WHERE status = 'locked'""")
 
     @classmethod
+    def _migrate_to_5(cls, conn: sqlite3.Connection) -> None:
+        """Version 5: remember which signed share settled each work.
+
+        A challenge replay needs the worker's signed share, and it was never
+        persisted; without this a dispute could not be re-derived from stored state.
+        """
+        conn.execute("""CREATE TABLE IF NOT EXISTS work_shares (
+            work_id TEXT PRIMARY KEY, share_digest TEXT NOT NULL, height INTEGER NOT NULL)""")
+
+    @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
-        steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4}
+        steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4,
+                 5: cls._migrate_to_5}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
