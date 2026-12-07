@@ -483,6 +483,15 @@ inference or availability reward before a separately accepted inference module
 takes effect, so nothing in this section is active. It is written down so the
 parameters can be reviewed before any code exists.
 
+What does exist is the part settlement needs from the database. Schema version 3
+keys `sealed_windows` by `(day, window_id, pool)` and gives `treasury_payouts` the
+same unique key, so two pools can seal the same window without colliding; earlier
+rows backfill to the `training` pool. The migration runs on open inside one
+transaction and refuses a database newer than the build. Whether a rollback or a
+freeze should act per pool or per day is still an open decision, and no sealing
+code takes a pool argument yet, which is why this section remains proposed rather
+than partially active.
+
 ### 16A.1 Solo assignment
 
 Serving is assigned *solo*: one request belongs to exactly one node, and that
