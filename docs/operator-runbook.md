@@ -101,6 +101,17 @@ A database newer than the build is refused rather than downgraded. A file whose
 shape is older than its version row claims is migrated from the shape, not the
 row.
 
+## Backups
+
+```
+python scripts/backup_node.py --data-dir /srv/yuki --out /backup/yuki-$(date +%F).db
+```
+
+Reads a consistent snapshot through SQLite's online backup API rather than copying
+the file, refuses to call it a success unless `PRAGMA integrity_check` returns `ok`,
+gzips the result and prints its SHA-256 and the block height it captured. Safe to run
+while the node is serving; a test exercises exactly that with a writer running.
+
 ## Backups and migration
 
 1. Pre-copy `text-dispatch/objects/` and `text-dispatch/accepted/` while serving.
