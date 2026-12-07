@@ -93,6 +93,27 @@ def validate_endpoint(url, allow_lan=False):
     return url.rstrip("/")
 
 
+CLAIMABLE_TASK_SQL = (
+    "SELECT d.* FROM text_dispatch_tasks d "
+    "LEFT JOIN works w ON w.task_id = d.task_id "
+    "LEFT JOIN sealed_windows s ON s.day = d.settlement_day AND s.window_id = d.window_id "
+    "WHERE w.work_id IS NULL AND s.day IS NULL "
+    "AND json_extract(d.descriptor, '$.account') = ? "
+    "ORDER BY d.rowid LIMIT 1"
+)
+
+
+def claimable_task(conn, account: bytes):
+    """Oldest unclaimed, unsealed task for one account.
+
+    The account lives inside the canonical descriptor, so the filter is pushed
+    into SQL with json_extract instead of loading every pending row and decoding
+    it in Python.  The matching expression index makes this a lookup rather than
+    a scan once a backlog exists.
+    """
+    return conn.execute(CLAIMABLE_TASK_SQL, (account.hex(),)).fetchone()
+
+
 def assignment_from_dict(data):
     """Reject altered derived counts and ambiguous noncanonical descriptors."""
     if not isinstance(data, dict):
@@ -141,6 +162,8 @@ class TextCoordinator:
                 task_id TEXT UNIQUE NOT NULL, descriptor TEXT NOT NULL,
                 public_key TEXT NOT NULL, baseline_sha TEXT NOT NULL, corpus_sha TEXT NOT NULL,
                 settlement_day INTEGER NOT NULL, window_id TEXT NOT NULL)""")
+            conn.execute("CREATE INDEX IF NOT EXISTS text_dispatch_tasks_account "
+                         "ON text_dispatch_tasks(json_extract(descriptor, '$.account'))")
             node._check_or_set(conn, "text_dispatch_runtime", str(self.runtime))
 
     def register_task(self, assignment, *, baseline_path, corpus_path, settlement_day, window_id):
@@ -272,14 +295,11 @@ class TextCoordinator:
                 raise DispatchError("worker account is revoked")
             verify(current.public_key, mining_message("/mining/job", account, stamp),
                 HybridSignature.from_bytes(bytes.fromhex(headers.get("X-Yuki-Signature", ""))), ctx=MINING_CONTEXT)
-            rows = conn.execute("SELECT d.* FROM text_dispatch_tasks d LEFT JOIN works w ON w.task_id=d.task_id "
-                "LEFT JOIN sealed_windows s ON s.day=d.settlement_day AND s.window_id=d.window_id "
-                "WHERE w.work_id IS NULL AND s.day IS NULL ORDER BY d.rowid").fetchall()
-            for row in rows:
+            row = claimable_task(conn, account)
+            if row is not None:
                 assignment = assignment_from_dict(json.loads(row["descriptor"]))
-                if assignment.account == account:
-                    return {"job": {"assignment_digest": row["assignment_digest"],
-                                    "work_units": assignment.work_units, "task_id": assignment.task_id}}
+                return {"job": {"assignment_digest": row["assignment_digest"],
+                                "work_units": assignment.work_units, "task_id": assignment.task_id}}
         return {"job": None}
 
     def submit(self, payload):

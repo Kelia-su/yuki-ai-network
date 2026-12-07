@@ -1208,10 +1208,39 @@ def _settle(run_dir: Path, config: dict, password: str) -> dict:
         worker_balance = units.format_amount(worker_account.balance)
         treasury_balance = units.format_amount(treasury_account.balance)
         cap = Decimal(str(config["window_cap"]))
-        if Decimal(worker_balance) + Decimal(treasury_balance) != cap:
+        paid = Decimal(worker_balance) + Decimal(treasury_balance)
+        # Rounding is legitimate: each reward floors to 10^-12 and the remainder
+        # is unissued, never carried (whitepaper 16.4(4)).  Demanding exact
+        # equality with the cap only passed while the reward count happened to
+        # divide evenly (n=6); with 584 rewards the drift is real but benign.
+        # Verify every row against an independent recomputation instead, then
+        # bound the total.
+        quanta = Decimal(1).scaleb(-units.DECIMALS)
+        rows = list(
+            sqlite3.connect(str(database)).execute(
+                "SELECT r.amount AS amount, w.weight AS weight "
+                "FROM rewards r JOIN works w ON w.work_id = r.work_id "
+                "WHERE r.day = 0 AND r.window_id = ?",
+                (str(config["window_id"]),),
+            ).fetchall()
+        )
+        total_weight = sum(int(row[1]) for row in rows)
+        if not rows or total_weight <= 0:
+            raise SoakError("sealed window has no rewards or no weight")
+        user_budget = units.floor8(cap * Decimal("0.99"))
+        for amount, weight in rows:
+            expected = units.floor8(user_budget * Decimal(int(weight)) / Decimal(total_weight))
+            if Decimal(str(amount)) != expected:
+                raise SoakError(
+                    f"reward for weight {weight} is {amount}, expected {expected}"
+                )
+        unissued = cap - paid
+        bound = (len(rows) + 2) * quanta
+        if not (Decimal(0) <= unissued < bound):
             raise SoakError(
-                "worker + treasury balance does not equal the sealed window cap"
+                f"unpaid allowance {unissued} is outside [0, {bound}) for {len(rows)} rewards"
             )
+
         if reconcile.get("reconciled") is not True:
             raise SoakError("node reconcile() is false after settlement")
         if reconcile.get("mint_sources_reconciled") is not True:
@@ -1224,6 +1253,9 @@ def _settle(run_dir: Path, config: dict, password: str) -> dict:
         return {
             "window_id": str(config["window_id"]),
             "window_cap": str(config["window_cap"]),
+            "unpaid_allowance": str(unissued),
+            "unpaid_bound": str(bound),
+            "reward_rows": len(rows),
             "advance": advance,
             "sealed": {
                 "manifest_digest": str(sealed.get("manifest_digest", "")),
@@ -1571,10 +1603,13 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
             "network_error_observed": int(miner_state["network_errors"]) >= 1,
             "settlement_reconciled": settlement["reconcile"]["reconciled"] is True,
             "mint_sources_reconciled": settlement["reconcile"]["mint_sources_reconciled"] is True,
-            "worker_treasury_equal_cap": (
-                Decimal(settlement["worker_balance"])
-                + Decimal(settlement["treasury_balance"])
-                == Decimal(WINDOW_CAP)
+            # Each reward floors to 10^-12 and the remainder is unissued, so the
+            # paid total is below the cap by design.  The bound is one quantum
+            # per reward: an accounting error that drops or duplicates a reward
+            # is far larger than that.
+            "cap_accounted_within_rounding": (
+                Decimal(settlement["unpaid_allowance"]) >= 0
+                and Decimal(settlement["unpaid_allowance"]) < Decimal(settlement["unpaid_bound"])
             ),
             "final_val_loss_below_baseline": final_val < baseline_val,
             "password_not_leaked": True,

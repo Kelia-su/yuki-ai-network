@@ -1,4 +1,4 @@
-"""Real worker subprocess -> HTTP -> independent replay -> durable settlement."""
+﻿"""Real worker subprocess -> HTTP -> independent replay -> durable settlement."""
 import base64
 import concurrent.futures
 from dataclasses import replace
@@ -429,3 +429,57 @@ def test_worker_once_removes_crash_and_completed_training_dirs_only(tmp_path, fi
         assert context.node.status()["works"] == 1
     finally:
         stop(context)
+
+
+def _dispatch_db():
+    import sqlite3
+
+    from yuki.text_dispatch import CLAIMABLE_TASK_SQL
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE text_dispatch_tasks("
+               "assignment_digest TEXT PRIMARY KEY, coordinate TEXT UNIQUE NOT NULL,"
+               "task_id TEXT UNIQUE NOT NULL, descriptor TEXT NOT NULL,"
+               "public_key TEXT NOT NULL, baseline_sha TEXT NOT NULL, corpus_sha TEXT NOT NULL,"
+               "settlement_day INTEGER NOT NULL, window_id TEXT NOT NULL)")
+    db.execute("CREATE TABLE works(work_id TEXT, task_id TEXT)")
+    db.execute("CREATE TABLE sealed_windows(day INTEGER, window_id TEXT)")
+    db.execute("CREATE INDEX text_dispatch_tasks_account "
+               "ON text_dispatch_tasks(json_extract(descriptor, '$.account'))")
+    return db, CLAIMABLE_TASK_SQL
+
+
+def _insert(db, digest_value, task_id, account, day=0, window="w"):
+    db.execute("INSERT INTO text_dispatch_tasks VALUES(?,?,?,?,?,?,?,?,?)",
+               (digest_value, "c-" + digest_value, task_id,
+                json.dumps({"account": account.hex(), "task_id": task_id}),
+                "pk", "b", "c", day, window))
+
+
+def test_claimable_task_returns_oldest_task_for_that_account(tmp_path):
+    """The scan moved into SQL: only the oldest matching row comes back."""
+    from yuki.text_dispatch import claimable_task
+
+    db, _sql = _dispatch_db()
+    mine, theirs = bytes([0x11]) * 32, bytes([0x22]) * 32
+    _insert(db, "d1", "mine-1", mine)
+    _insert(db, "d2", "theirs-1", theirs, day=1, window="w2")
+    _insert(db, "d3", "mine-2", mine)
+
+    row = claimable_task(db, mine)
+    assert row["task_id"] == "mine-1", "must return the earliest task of this account"
+
+    db.execute("INSERT INTO works VALUES('w1', 'mine-1')")
+    assert claimable_task(db, mine)["task_id"] == "mine-2"
+
+    db.execute("INSERT INTO sealed_windows VALUES(0, 'w')")
+    assert claimable_task(db, mine) is None, "sealed windows are not claimable"
+    assert claimable_task(db, theirs)["task_id"] == "theirs-1", "other accounts unaffected"
+
+
+def test_claimable_task_query_uses_the_account_index(tmp_path):
+    db, sql = _dispatch_db()
+    param = ((bytes([0x11]) * 32).hex(),)
+    plan = " ".join(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql, param))
+    assert "text_dispatch_tasks_account" in plan, plan
