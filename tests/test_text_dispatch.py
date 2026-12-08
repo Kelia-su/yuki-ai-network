@@ -1196,7 +1196,9 @@ def test_a_corrupt_accepted_object_refuses_the_challenge(tmp_path, fixture):
                 _post_challenge(context.url, challenger, receipt["work_id"])
         finally:
             evidence.write_bytes(original)
-        assert refused.value.code == 400
+        # Storage corruption is a server error (500), not client error (400)
+        assert refused.value.code == 500
+        # Bond must not be locked (should have been released)
         assert context.node.bonds(status="locked") == []
     finally:
         stop(context)
@@ -1309,5 +1311,314 @@ def test_challenge_still_works_after_the_worker_rotates_its_key(tmp_path, fixtur
         context.node.rotate(rotation, authorization, possession)
         verdict = context.coordinator.challenge(receipt["work_id"], fixture.wallet.address())
         assert verdict["passed"] is True
+    finally:
+        stop(context)
+
+
+def test_duplicate_challenge_by_same_challenger_is_refused(tmp_path, fixture):
+    """Same challenger cannot challenge the same work twice (DoS prevention)."""
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        challenger = _register_challenger(context)
+
+        # First challenge should succeed
+        result1 = _post_challenge(context.url, challenger, receipt["work_id"])
+        assert result1["status"] == "upheld"
+
+        # Second challenge by same challenger should be refused with 409 (conflict)
+        with pytest.raises(HTTPError) as refused:
+            _post_challenge(context.url, challenger, receipt["work_id"])
+        assert refused.value.code == 409
+
+        # Verify challenge record exists with final verdict
+        with context.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM challenges WHERE work_id = ? AND challenger = ?",
+                (receipt["work_id"], challenger.address())
+            ).fetchone()
+        assert row is not None
+        assert row["verdict"] == "upheld"
+        assert row["verdict"] != "pending"
+    finally:
+        stop(context)
+
+
+def test_concurrent_duplicate_challenges_only_one_succeeds(tmp_path, fixture):
+    """Concurrent challenges by same challenger: UNIQUE constraint ensures only one succeeds."""
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        challenger = _register_challenger(context)
+
+        # Simulate concurrent challenge attempts by directly calling coordinator
+        from concurrent.futures import ThreadPoolExecutor
+        results = []
+        errors = []
+
+        def attempt_challenge():
+            try:
+                result = context.coordinator.challenge(receipt["work_id"], challenger.address())
+                results.append(result)
+            except Exception as exc:
+                errors.append(str(exc))
+
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            futures = [executor.submit(attempt_challenge) for _ in range(3)]
+            for future in futures:
+                future.result()
+
+        # Exactly one should succeed
+        assert len(results) == 1
+        assert results[0]["passed"] is True
+        assert len(errors) == 2
+        # Both errors should indicate duplicate challenge (either from UNIQUE constraint or check)
+        for err in errors:
+            assert "already challenged" in err or "UNIQUE constraint failed" in err
+
+        # Verify only one challenge record exists
+        with context.node.store.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM challenges WHERE work_id = ? AND challenger = ?",
+                (receipt["work_id"], challenger.address())
+            ).fetchall()
+        assert len(rows) == 1
+        assert rows[0]["verdict"] in ("upheld", "mismatch")
+    finally:
+        stop(context)
+
+
+def test_challenge_of_sealed_window_is_refused_before_replay(tmp_path, fixture, monkeypatch):
+    """Challenge of sealed work should be rejected before replay happens."""
+    # Track whether audit was called
+    audit_called = []
+    original_audit = text_work.audit_worker_result
+    def tracking_audit(*args, **kwargs):
+        audit_called.append(True)
+        return original_audit(*args, **kwargs)
+    monkeypatch.setattr(text_work, "audit_worker_result", tracking_audit)
+
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+
+        # Seal the window
+        context.node.advance_test_clock(8)
+        context.node.resolve_disputes(0)
+        context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"))
+
+        # Challenge should be refused before replay
+        challenger = _register_challenger(context)
+        with pytest.raises(HTTPError) as refused:
+            _post_challenge(context.url, challenger, receipt["work_id"])
+        assert refused.value.code == 409
+
+        # Verify audit was NOT called
+        assert len(audit_called) == 1  # Only the initial submission audit
+    finally:
+        stop(context)
+
+
+def test_challenge_with_existing_reward_is_refused_before_replay(tmp_path, fixture, monkeypatch):
+    """Challenge of work with reward should be rejected before replay."""
+    # Track whether audit was called
+    audit_called = []
+    original_audit = text_work.audit_worker_result
+    def tracking_audit(*args, **kwargs):
+        audit_called.append(True)
+        return original_audit(*args, **kwargs)
+    monkeypatch.setattr(text_work, "audit_worker_result", tracking_audit)
+
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+
+        # Create a pending reward (before sealing)
+        context.node.advance_test_clock(1)
+        with context.node.store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO rewards(work_id, account, day, window_id, amount, status) "
+                "VALUES(?, ?, 0, 'window-0', '1.0', 'pending')",
+                (receipt["work_id"], fixture.wallet.address())
+            )
+
+        # Challenge should be refused before replay
+        challenger = _register_challenger(context)
+        with pytest.raises(HTTPError) as refused:
+            _post_challenge(context.url, challenger, receipt["work_id"])
+        assert refused.value.code == 409
+
+        # Verify audit was NOT called for challenge (only initial submission)
+        assert len(audit_called) == 1
+    finally:
+        stop(context)
+
+
+def test_challenge_records_verdict_in_challenges_table(tmp_path, fixture):
+    """Successful challenge should record verdict in challenges table."""
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        challenger = _register_challenger(context, "challenger-1")
+
+        result = _post_challenge(context.url, challenger, receipt["work_id"])
+        assert result["status"] == "upheld"
+
+        # Verify challenge record
+        with context.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM challenges WHERE work_id = ? AND challenger = ?",
+                (receipt["work_id"], challenger.address())
+            ).fetchone()
+        assert row is not None
+        assert row["verdict"] == "upheld"
+        assert row["created_height"] >= 0
+        # No pending rows should remain
+        pending = conn.execute(
+            "SELECT COUNT(*) FROM challenges WHERE verdict = 'pending'"
+        ).fetchone()[0]
+        assert pending == 0
+    finally:
+        stop(context)
+
+
+def test_failed_challenge_replay_cleans_up_pending_row(tmp_path, fixture, monkeypatch):
+    """If replay throws, the pending row is deleted to allow retry."""
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        challenger = _register_challenger(context)
+
+        # Make audit throw an error
+        def failing_audit(*args, **kwargs):
+            raise RuntimeError("simulated audit failure")
+
+        monkeypatch.setattr(text_work, "audit_worker_result", failing_audit)
+
+        # Challenge should fail with 500 (internal error, not client's fault)
+        with pytest.raises(HTTPError) as refused:
+            _post_challenge(context.url, challenger, receipt["work_id"])
+        assert refused.value.code == 500
+
+        # Verify no pending row remains
+        with context.node.store.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM challenges WHERE work_id = ? AND challenger = ?",
+                (receipt["work_id"], challenger.address())
+            ).fetchall()
+        assert len(rows) == 0, "pending row should be cleaned up after failure"
+
+        # Verify bond was released
+        assert context.node.bonds(status="locked") == []
+
+        # After fixing the issue, challenge should be retryable
+        monkeypatch.undo()
+        result = _post_challenge(context.url, challenger, receipt["work_id"])
+        assert result["status"] == "upheld"
+    finally:
+        stop(context)
+
+
+def test_startup_cleans_residual_pending_challenges(tmp_path, fixture):
+    """Coordinator startup cleans up pending rows left by crashed processes."""
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        challenger = _register_challenger(context)
+
+        # Simulate a crash: insert pending row directly without completing challenge
+        with context.node.store.transaction() as conn:
+            state = conn.execute("SELECT height FROM node_state WHERE id = 1").fetchone()
+            conn.execute(
+                "INSERT INTO challenges(work_id, challenger, verdict, created_height) "
+                "VALUES(?, ?, 'pending', ?)",
+                (receipt["work_id"], challenger.address(), int(state["height"]))
+            )
+
+        # Verify pending row exists
+        with context.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM challenges WHERE work_id = ? AND challenger = ?",
+                (receipt["work_id"], challenger.address())
+            ).fetchone()
+        assert row is not None
+        assert row["verdict"] == "pending"
+
+        # Restart just the coordinator (not the whole node)
+        old_coordinator = context.coordinator
+        context.coordinator = TextCoordinator(context.node, old_coordinator.runtime)
+
+        # Verify pending row was cleaned up
+        with context.node.store.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM challenges WHERE verdict = 'pending'"
+            ).fetchall()
+        assert len(rows) == 0, "startup should clean up all pending rows"
+
+        # Verify challenger can now challenge (no longer blocked)
+        result = _post_challenge(context.url, challenger, receipt["work_id"])
+        assert result["status"] == "upheld"
+    finally:
+        stop(context)
+
+
+def test_concurrent_unique_conflict_returns_409_and_releases_bond(tmp_path, fixture):
+    """Concurrent duplicate challenge gets 409 and bond is released."""
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        challenger = _register_challenger(context)
+
+        # First challenge succeeds
+        result1 = _post_challenge(context.url, challenger, receipt["work_id"])
+        assert result1["status"] == "upheld"
+
+        # Second challenge by same challenger gets 409 (not 400)
+        with pytest.raises(HTTPError) as refused:
+            _post_challenge(context.url, challenger, receipt["work_id"])
+        assert refused.value.code == 409
+
+        # Verify no bonds are locked (all released)
+        assert context.node.bonds(status="locked") == []
+    finally:
+        stop(context)
+
+
+def test_sealed_between_precheck_and_insert_returns_409_no_replay(tmp_path, fixture, monkeypatch):
+    """Work sealed between pre-check and INSERT: 409, no replay."""
+    # Track whether audit was called
+    audit_called = []
+    original_audit = text_work.audit_worker_result
+    def tracking_audit(*args, **kwargs):
+        audit_called.append(True)
+        return original_audit(*args, **kwargs)
+    monkeypatch.setattr(text_work, "audit_worker_result", tracking_audit)
+
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        challenger = _register_challenger(context)
+
+        # Monkeypatch challenge_allowed to pass, then seal before INSERT
+        original_allowed = context.coordinator.challenge_allowed
+        def seal_then_pass(work_id, challenger):
+            original_allowed(work_id, challenger)
+            # Seal the window right after pre-check passes
+            context.node.advance_test_clock(8)
+            context.node.resolve_disputes(0)
+            context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"))
+
+        monkeypatch.setattr(context.coordinator, "challenge_allowed", seal_then_pass)
+
+        # Challenge should be refused with 409 (conflict, not client error)
+        with pytest.raises(HTTPError) as refused:
+            _post_challenge(context.url, challenger, receipt["work_id"])
+        assert refused.value.code == 409
+
+        # Verify audit was NOT called (sealed check in transaction prevented replay)
+        assert len(audit_called) == 1  # Only the initial submission audit
+
+        # Verify bond was released
+        assert context.node.bonds(status="locked") == []
     finally:
         stop(context)

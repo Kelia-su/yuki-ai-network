@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -207,6 +207,15 @@ CREATE TABLE IF NOT EXISTS faucet_mints (
     amount TEXT NOT NULL,
     height INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS challenges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    work_id TEXT NOT NULL,
+    challenger BLOB NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('pending', 'upheld', 'mismatch')),
+    created_height INTEGER NOT NULL,
+    UNIQUE (work_id, challenger)
+);
 """
 
 
@@ -372,10 +381,26 @@ class NodeStore:
             work_id TEXT PRIMARY KEY, share_digest TEXT NOT NULL, height INTEGER NOT NULL)""")
 
     @classmethod
+    def _migrate_to_6(cls, conn: sqlite3.Connection) -> None:
+        """Version 6: prevent duplicate challenges on the same work by the same challenger.
+
+        Each (work_id, challenger) pair can only challenge once, preventing DoS via
+        repeated free replays with the same bond. Uses 'pending' to reserve the slot
+        before replay, preventing concurrent duplicate challenges.
+        """
+        conn.execute("""CREATE TABLE IF NOT EXISTS challenges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            work_id TEXT NOT NULL,
+            challenger BLOB NOT NULL,
+            verdict TEXT NOT NULL CHECK (verdict IN ('pending', 'upheld', 'mismatch')),
+            created_height INTEGER NOT NULL,
+            UNIQUE (work_id, challenger))""")
+
+    @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
         steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4,
-                 5: cls._migrate_to_5}
+                 5: cls._migrate_to_5, 6: cls._migrate_to_6}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1

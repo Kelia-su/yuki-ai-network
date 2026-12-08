@@ -17,6 +17,7 @@ import json
 import math
 import os
 import shutil
+import sqlite3
 import ssl
 import sys
 from pathlib import Path
@@ -397,6 +398,10 @@ class TextCoordinator:
             conn.execute("CREATE INDEX IF NOT EXISTS text_dispatch_tasks_account "
                          "ON text_dispatch_tasks(json_extract(descriptor, '$.account'))")
             node._check_or_set(conn, "text_dispatch_runtime", str(self.runtime))
+            # Clean up any pending challenges left by crashed processes.
+            # At startup there cannot be any in-flight challenges, so all pending rows
+            # are stale and would permanently block those challengers.
+            conn.execute("DELETE FROM challenges WHERE verdict = 'pending'")
 
     def register_task(self, assignment, *, baseline_path, corpus_path, settlement_day, window_id):
         """Trusted administrative action. Persist one beneficiary per coordinate."""
@@ -695,6 +700,39 @@ class TextCoordinator:
             raise DispatchError("accepted object failed integrity check")
         return data
 
+    def challenge_allowed(self, work_id, challenger):
+        """Check if a challenge is allowed before locking bond. Read-only checks.
+
+        Raises DispatchError if challenge should be refused.
+        """
+        if not isinstance(work_id, str) or not work_id.strip():
+            raise DispatchError("challenge requires a work id")
+        with self.node.store.read() as conn:
+            # Check if this challenger already challenged this work
+            existing = conn.execute(
+                "SELECT 1 FROM challenges WHERE work_id = ? AND challenger = ?",
+                (work_id, bytes(challenger))
+            ).fetchone()
+            if existing is not None:
+                raise DispatchConflict("this challenger already challenged this work")
+
+            work = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
+            if work is None:
+                raise DispatchError("unknown work")
+
+            # Check if work already has a reward (sealed or confirmed)
+            reward = conn.execute("SELECT 1 FROM rewards WHERE work_id = ?", (work_id,)).fetchone()
+            if reward is not None:
+                raise DispatchConflict("work already has a reward; too late to challenge")
+
+            # Check if work's settlement window is already sealed
+            sealed = conn.execute(
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ? AND status = 'sealed'",
+                (int(work["settlement_day"]), str(work["window_id"]))
+            ).fetchone()
+            if sealed is not None:
+                raise DispatchConflict("work's settlement window is already sealed; too late to challenge")
+
     def challenge(self, work_id, challenger, *, rtol=1e-7, atol=1e-9):
         """Replay an accepted work from stored state and report whether it holds.
 
@@ -702,58 +740,121 @@ class TextCoordinator:
         the work, the evidence and the checkpoint, all of which are now persisted.
         It deliberately does not move money - the bond is taken and settled by the
         caller - so a challenge can be verified without entangling settlement.
+
+        Uses a 'pending' row to reserve the challenge slot before replay, preventing
+        concurrent duplicate challenges. The pending row is updated to the final
+        verdict, or deleted if replay fails.
         """
         if not isinstance(work_id, str) or not work_id.strip():
             raise DispatchError("challenge requires a work id")
-        with self.node.store.read() as conn:
-            work = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
-            if work is None:
-                raise DispatchError("unknown work")
-            task = conn.execute(
-                "SELECT * FROM text_dispatch_tasks WHERE task_id = ?", (str(work["task_id"]),)
-            ).fetchone()
-            if task is None:
-                raise DispatchError("work has no registered assignment")
-            assignment = assignment_from_dict(json.loads(task["descriptor"]))
-            # Verify with the key the task was registered under, not the account's
-            # current key: rotating after submission must not make a challenge
-            # impossible (and thereby let a worker escape one).
-            public = HybridPublicKey.from_bytes(bytes.fromhex(str(task["public_key"])))
-            share_row = conn.execute(
-                "SELECT share_digest FROM work_shares WHERE work_id = ?", (work_id,)
-            ).fetchone()
-        if share_row is None:
-            raise DispatchError("this work has no recorded share and cannot be replayed")
-        signed = SignedShare.from_bytes(self._accepted_blob(str(share_row["share_digest"])))
-        evidence = self._accepted_blob(str(work["result_digest"]))
-        header, _ = text_work.parse_evidence(evidence)
-        checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
-        checkpoint = self._accepted_blob(checkpoint_sha)
-        baseline = self.input_blob(str(task["baseline_sha"]))
-        corpus = self.input_blob(str(task["corpus_sha"]))
 
-        run = self.runtime / "submissions" / uuid.uuid4().hex
-        run.mkdir(parents=True)
+        # Reserve the challenge slot with a pending row, and re-check sealed/reward
+        # status in the same transaction to close the TOCTOU window
         try:
-            checkpoint_path = run / "worker.pt"
-            atomic_blob(checkpoint_path, checkpoint)
-            baseline_path = run / "baseline.pt"
-            atomic_blob(baseline_path, baseline)
-            corpus_path = run / "corpus.txt"
-            atomic_blob(corpus_path, corpus)
-            verdict = text_work.audit_worker_result(
-                assignment, evidence_bytes=evidence, signed_share=signed, public_key=public,
-                baseline_path=baseline_path, corpus_path=corpus_path,
-                auditor_dir=run / "auditor", result_checkpoint_path=checkpoint_path,
-                rtol=rtol, atol=atol)
-            return {"work_id": work_id, "challenger": bytes(challenger).hex(),
-                    "weight": str(work["weight"]),
-                    "passed": bool(verdict.passed), "reason": verdict.reason,
-                    "stats": verdict.stats}
-        finally:
-            target = run.resolve()
-            if target.parent == (self.runtime / "submissions").resolve() and len(target.name) == 32:
-                shutil.rmtree(target)
+            with self.node.store.transaction() as conn:
+                state = conn.execute("SELECT height FROM node_state WHERE id = 1").fetchone()
+
+                # Re-check in transaction: work may have been sealed or rewarded
+                # between challenge_allowed() pre-check and this INSERT
+                work = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
+                if work is None:
+                    raise DispatchError("unknown work")
+
+                reward = conn.execute("SELECT 1 FROM rewards WHERE work_id = ?", (work_id,)).fetchone()
+                if reward is not None:
+                    raise DispatchConflict("work already has a reward; too late to challenge")
+
+                sealed = conn.execute(
+                    "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ? AND status = 'sealed'",
+                    (int(work["settlement_day"]), str(work["window_id"]))
+                ).fetchone()
+                if sealed is not None:
+                    raise DispatchConflict("work's settlement window is already sealed; too late to challenge")
+
+                # Now insert pending - UNIQUE constraint enforces no concurrent duplicates
+                conn.execute(
+                    "INSERT INTO challenges(work_id, challenger, verdict, created_height) "
+                    "VALUES(?, ?, 'pending', ?)",
+                    (work_id, bytes(challenger), int(state["height"]))
+                )
+        except sqlite3.IntegrityError as exc:
+            raise DispatchConflict("this challenger already challenged this work") from exc
+
+        try:
+            # Load work metadata and replay inputs
+            with self.node.store.read() as conn:
+                work = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
+                if work is None:
+                    raise DispatchError("unknown work")
+
+                task = conn.execute(
+                    "SELECT * FROM text_dispatch_tasks WHERE task_id = ?", (str(work["task_id"]),)
+                ).fetchone()
+                if task is None:
+                    raise DispatchError("work has no registered assignment")
+                assignment = assignment_from_dict(json.loads(task["descriptor"]))
+                # Verify with the key the task was registered under, not the account's
+                # current key: rotating after submission must not make a challenge
+                # impossible (and thereby let a worker escape one).
+                public = HybridPublicKey.from_bytes(bytes.fromhex(str(task["public_key"])))
+                share_row = conn.execute(
+                    "SELECT share_digest FROM work_shares WHERE work_id = ?", (work_id,)
+                ).fetchone()
+            if share_row is None:
+                raise DispatchError("this work has no recorded share and cannot be replayed")
+            signed = SignedShare.from_bytes(self._accepted_blob(str(share_row["share_digest"])))
+            evidence = self._accepted_blob(str(work["result_digest"]))
+            header, _ = text_work.parse_evidence(evidence)
+            checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
+            checkpoint = self._accepted_blob(checkpoint_sha)
+            baseline = self.input_blob(str(task["baseline_sha"]))
+            corpus = self.input_blob(str(task["corpus_sha"]))
+
+            run = self.runtime / "submissions" / uuid.uuid4().hex
+            run.mkdir(parents=True)
+            try:
+                checkpoint_path = run / "worker.pt"
+                atomic_blob(checkpoint_path, checkpoint)
+                baseline_path = run / "baseline.pt"
+                atomic_blob(baseline_path, baseline)
+                corpus_path = run / "corpus.txt"
+                atomic_blob(corpus_path, corpus)
+                verdict = text_work.audit_worker_result(
+                    assignment, evidence_bytes=evidence, signed_share=signed, public_key=public,
+                    baseline_path=baseline_path, corpus_path=corpus_path,
+                    auditor_dir=run / "auditor", result_checkpoint_path=checkpoint_path,
+                    rtol=rtol, atol=atol)
+
+                # Update pending to final verdict
+                verdict_status = "upheld" if verdict.passed else "mismatch"
+                with self.node.store.transaction() as conn:
+                    conn.execute(
+                        "UPDATE challenges SET verdict = ? WHERE work_id = ? AND challenger = ?",
+                        (verdict_status, work_id, bytes(challenger))
+                    )
+
+                return {"work_id": work_id, "challenger": bytes(challenger).hex(),
+                        "weight": str(work["weight"]),
+                        "passed": bool(verdict.passed), "reason": verdict.reason,
+                        "stats": verdict.stats}
+            finally:
+                target = run.resolve()
+                if target.parent == (self.runtime / "submissions").resolve() and len(target.name) == 32:
+                    shutil.rmtree(target)
+        except Exception:
+            # Replay failed: delete the pending row to allow retry
+            try:
+                with self.node.store.transaction() as conn:
+                    conn.execute(
+                        "DELETE FROM challenges WHERE work_id = ? AND challenger = ? AND verdict = 'pending'",
+                        (work_id, bytes(challenger))
+                    )
+            except Exception as cleanup_exc:
+                # Deletion failed: log to stderr but don't mask the original error
+                import sys
+                print(f"CRITICAL: failed to clean up pending challenge row for {work_id}: {cleanup_exc}",
+                      file=sys.stderr, flush=True)
+            raise
 
     @staticmethod
     def _receipt(work, assignment_digest, checkpoint_sha):
@@ -942,23 +1043,50 @@ class TextDispatchHandler(NativeRequestHandler):
             slots.release()
 
     def _challenge_locked(self, coordinator, account, work_id, weight):
+        # Pre-check before locking bond: cheap read-only validations
+        try:
+            coordinator.challenge_allowed(work_id, account)
+        except DispatchConflict as exc:
+            # Duplicate challenge detected in pre-check: 409
+            return self.reply({"error": str(exc)}, 409)
+        except Exception as exc:  # noqa: BLE001 - other pre-check failures are client errors
+            return self.reply({"error": str(exc)}, 400)
+
+        # Lock bond only after pre-check passes
         try:
             bond = coordinator.node.lock_bond(account, f"challenge:{work_id}", weight)
         except Exception as exc:  # noqa: BLE001 - bond refusal is a client error
             return self.reply({"error": str(exc)}, 400)
+
+        bond_id = bond["bond_id"]
         try:
+            # Attempt challenge - may raise DispatchConflict if concurrent or sealed
             verdict = coordinator.challenge(work_id, account)
+        except DispatchConflict as exc:
+            # Concurrent duplicate or became sealed between pre-check and INSERT: 409
+            coordinator.node.release_bond(bond_id)
+            return self.reply({"error": str(exc)}, 409)
         except Exception as exc:  # noqa: BLE001 - never leave a bond locked on error
-            coordinator.node.release_bond(bond["bond_id"])
-            return self.reply({"error": str(exc)}, 400)
+            # Cleanup failed: best-effort bond release, then report internal error
+            try:
+                coordinator.node.release_bond(bond_id)
+            except Exception as release_exc:
+                import sys
+                print(f"CRITICAL: failed to release bond {bond_id} after challenge error: {release_exc}",
+                      file=sys.stderr, flush=True)
+            # If pending row cleanup also failed, coordinator.challenge already logged it
+            # Return 500 for database/replay failures (not client's fault)
+            return self.reply({"error": str(exc)}, 500)
+
+        # Challenge completed successfully, release bond and return verdict
+        coordinator.node.release_bond(bond_id)
         if verdict["passed"]:
-            coordinator.node.release_bond(bond["bond_id"])
-            return self.reply({"status": "upheld", "bond_id": bond["bond_id"], "bond": "released",
+            return self.reply({"status": "upheld", "bond_id": bond_id, "bond": "released",
                                "verdict": verdict})
+
         # The work failed replay: withdraw the reward while it is still pending.  A
         # sealed or confirmed reward cannot be clawed back without breaking the
         # committed state, so it is reported instead of half-undone.
-        coordinator.node.release_bond(bond["bond_id"])
         # Before any reward exists the work can simply be excluded from settlement;
         # once one exists only a still-pending reward can be withdrawn, and a sealed
         # or confirmed one cannot be touched at all.
@@ -970,7 +1098,7 @@ class TextDispatchHandler(NativeRequestHandler):
                 break
             except Exception as exc:  # noqa: BLE001 - report why no penalty was applied
                 detail = str(exc)
-        return self.reply({"status": "mismatch", "bond_id": bond["bond_id"], "bond": "released",
+        return self.reply({"status": "mismatch", "bond_id": bond_id, "bond": "released",
                            "punished": punished, "penalty": detail, "verdict": verdict})
 
     def _post_result(self):
