@@ -401,7 +401,17 @@ class TextCoordinator:
             # Clean up any pending challenges left by crashed processes.
             # At startup there cannot be any in-flight challenges, so all pending rows
             # are stale and would permanently block those challengers.
-            conn.execute("DELETE FROM challenges WHERE verdict = 'pending'")
+            state = conn.execute("SELECT height FROM node_state WHERE id = 1").fetchone()
+        height = None if state is None else int(state["height"])
+        conn.execute("DELETE FROM challenges WHERE verdict = 'pending'")
+        # A crash between locking the bond and recording the challenge leaves the
+        # challenger's coins locked with nothing to resolve them, so any challenge
+        # bond without a challenge row is released at startup as well.
+        conn.execute(
+            "UPDATE bonds SET status = 'released', resolved_height = ? "
+            "WHERE status = 'locked' AND work_id LIKE 'challenge:%' AND NOT EXISTS ("
+            "SELECT 1 FROM challenges c WHERE c.work_id = substr(bonds.work_id, 11))",
+            (height,))
 
     def register_task(self, assignment, *, baseline_path, corpus_path, settlement_day, window_id):
         """Trusted administrative action. Persist one beneficiary per coordinate."""

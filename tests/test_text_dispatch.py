@@ -1622,3 +1622,18 @@ def test_sealed_between_precheck_and_insert_returns_409_no_replay(tmp_path, fixt
         assert context.node.bonds(status="locked") == []
     finally:
         stop(context)
+
+
+def test_startup_releases_a_challenge_bond_without_a_record(tmp_path, fixture):
+    """A crash between locking and recording must not lock the challenger forever."""
+    context = setup(tmp_path, fixture)
+    try:
+        context.node.testnet_faucet(fixture.wallet.address(), Decimal("5"))
+        bond = context.node.lock_bond(fixture.wallet.address(), "challenge:wu-orphan", "1")
+        # No challenges row exists for that work, so a restart must release it.
+        from yuki.text_dispatch import TextCoordinator
+        TextCoordinator(context.node, context.coordinator.runtime)
+        assert context.node.bond(bond["bond_id"])["status"] == "released"
+        assert context.node.bonds(status="locked") == []
+    finally:
+        stop(context)

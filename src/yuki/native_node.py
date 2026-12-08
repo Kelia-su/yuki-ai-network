@@ -1925,6 +1925,9 @@ class NativeNode:
             conn.execute(
                 "UPDATE bonds SET status = 'released', resolved_height = ? "
                 "WHERE status = 'locked' AND created_height > ?", (height, height))
+            # A challenge recorded above the target disputes a work that the rollback
+            # may remove; drop it so the work can be challenged again.
+            conn.execute("DELETE FROM challenges WHERE created_height > ?", (height,))
             self._save_state(
                 conn,
                 registry,

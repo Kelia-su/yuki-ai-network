@@ -183,3 +183,20 @@ def test_rollback_undoes_a_slash_above_the_target(tmp_path):
         assert node.reconcile()["reconciled"] is True
     finally:
         node.store.close()
+
+
+def test_rollback_removes_challenges_recorded_above_the_target(tmp_path):
+    node, worker, challenger = setup(tmp_path)
+    try:
+        node.produce_block()
+        node.produce_block()
+        node.produce_block()
+        with node.store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO challenges(work_id, challenger, verdict, created_height) "
+                "VALUES('wu-late', ?, 'upheld', 3)", (challenger.address(),))
+        node.rollback_to(1)
+        with node.store.read() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM challenges").fetchone()[0] == 0
+    finally:
+        node.store.close()
