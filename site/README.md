@@ -12,11 +12,17 @@ python -m http.server 8080
 
 ## GitHub Pages
 
+GitHub Pages branch deployment can only serve `/` or `/docs`, not `/site`. This
+repository uses a small Actions workflow instead:
+
 1. Push `site/index.html` to `main`.
 2. Repository **Settings → Pages**.
-3. Source: **Deploy from a branch**.
-4. Branch: `main`, folder: `/site`.
-5. Save; the page appears at `https://<user>.github.io/<repo>/`.
+3. Source: **GitHub Actions** (not "Deploy from a branch").
+4. Run the `pages` workflow, or push a change under `site/`.
+5. The URL is the `page_url` shown by the deploy job,
+   normally `https://<user>.github.io/<repo>/`.
+
+Workflow: [`.github/workflows/pages.yml`](../.github/workflows/pages.yml).
 
 ## VPS
 
