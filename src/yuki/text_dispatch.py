@@ -376,6 +376,8 @@ class TextCoordinator:
             raise DispatchError("YUKI_BOND_AMOUNT must be a decimal amount") from None
         if self.challenge_bond <= 0:
             raise DispatchError("YUKI_BOND_AMOUNT must be positive")
+        per_day = int(os.environ.get("YUKI_CHALLENGES_PER_DAY", "8") or 8)
+        self.challenges_per_day = max(1, min(1000, per_day))
         challenge_slots = int(os.environ.get("YUKI_CHALLENGE_SLOTS", "2") or 2)
         self.challenge_slot_count = max(1, min(16, challenge_slots))
         self.challenge_slots = threading.BoundedSemaphore(self.challenge_slot_count)
@@ -743,6 +745,21 @@ class TextCoordinator:
             work = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
             if work is None:
                 raise DispatchError("unknown work")
+            # Each challenge buys a full replay.  The per-(work, challenger) unique
+            # row stops repeats on one work, but an account could walk through new
+            # work ids; cap how many it may buy per day.
+            from .chain import BLOCKS_PER_DAY
+
+            height_row = conn.execute(
+                "SELECT height FROM node_state WHERE id = 1").fetchone()
+            height = 0 if height_row is None else int(height_row["height"])
+            day_start = (height // BLOCKS_PER_DAY) * BLOCKS_PER_DAY
+            used = conn.execute(
+                "SELECT COUNT(*) FROM challenges WHERE challenger = ? AND created_height >= ?",
+                (bytes(challenger), day_start)).fetchone()[0]
+            if used >= self.challenges_per_day:
+                raise DispatchConflict(
+                    f"daily challenge limit reached ({self.challenges_per_day} per day)")
             if str(work["status"]) == "pending_review":
                 raise DispatchConflict(
                     "work is pending review: this coordinator cannot replay its backend, "
