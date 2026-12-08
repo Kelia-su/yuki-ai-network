@@ -119,3 +119,33 @@ that the hashes coincide.
   normal GPU efficiency.
 * The audit consequence is unchanged and now stronger: for canonical work the verifier
   compares a hash, not a tolerance.
+
+## Real configuration: 2 layers, width 128, context 128, batch 16
+
+`scripts/canonical_scale.py` runs one step at the `text_lm` default architecture:
+478,976 parameters, 2,048 predicted tokens, byte vocabulary 256.  The weight hash is
+the same everywhere, so the property is not an artefact of the toy sizes:
+
+| Environment | Forward | Backward | Total | Hash |
+| --- | --- | --- | --- | --- |
+| CPU (Windows) | 1.51 s | 2.81 s | **4.31 s** | `ba7767dd…` |
+| RTX 3070 (Windows) | 2.87 s | 8.78 s | 11.65 s | `ba7767dd…` |
+| RTX 5060 (Linux) | 3.09 s | 10.26 s | 13.35 s | `ba7767dd…` |
+| RTX 5060 (Windows) | 12.89 s | 48.66 s | 61.54 s | `ba7767dd…` |
+
+Peak GPU memory is 141.5 MB, allocated 10.4 MB, so memory is not the constraint.
+
+Two things stand out:
+
+* **The CPU is faster than the GPU.**  The reference implementation launches one kernel
+  per inner-dimension step, so it is dominated by launch overhead, and a CPU has less of
+  it.  On the Windows 5060 the machine was also busy with other work, which inflated the
+  number; the Linux 5060 is the clean GPU figure.
+* A 32-step segment therefore costs roughly 2.3 minutes on CPU, 6.2 minutes on the 3070
+  and 7.1 minutes on the Linux 5060.  That is acceptable for **verification of a
+  segment** and far too slow for **production training**, where the same step takes tens
+  of milliseconds with vendor kernels.
+
+So the economics are clear: workers train with normal fast kernels, and the canonical
+implementation is the auditor's reference.  The gap to close next is a fast kernel that
+keeps this exact order, or a sampling policy that only replays a fraction of segments.
