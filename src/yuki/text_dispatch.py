@@ -378,6 +378,12 @@ class TextCoordinator:
         self.challenges_per_day = max(1, min(1000, per_day))
         ban_after = int(os.environ.get("YUKI_CHALLENGE_BAN_AFTER", "5") or 5)
         self.challenge_ban_after = max(0, min(1000, ban_after))
+        new_limit = int(os.environ.get("YUKI_NEW_CHALLENGES_PER_DAY", "1") or 1)
+        self.new_challenges_per_day = max(0, min(1000, new_limit))
+        budget = float(os.environ.get("YUKI_AUDIT_BUDGET_SECONDS", "3600") or 0)
+        if budget < 0:
+            raise DispatchError("YUKI_AUDIT_BUDGET_SECONDS must not be negative")
+        self.audit_budget_seconds = budget
         challenge_slots = int(os.environ.get("YUKI_CHALLENGE_SLOTS", "2") or 2)
         self.challenge_slot_count = max(1, min(16, challenge_slots))
         self.challenge_slots = threading.BoundedSemaphore(self.challenge_slot_count)
@@ -614,6 +620,36 @@ class TextCoordinator:
             raise DispatchAuthError("result authorization does not match the registered worker key") from exc
         return key, address, body_sha, signature
 
+    def _audit_epoch(self) -> int:
+        from .chain import BLOCKS_PER_DAY
+        with self.node.store.read() as conn:
+            row = conn.execute("SELECT height FROM node_state WHERE id = 1").fetchone()
+        height = 0 if row is None else int(row["height"])
+        return height // BLOCKS_PER_DAY
+
+    def audit_seconds_used(self, account: bytes, epoch: int | None = None) -> float:
+        current = self._audit_epoch() if epoch is None else int(epoch)
+        with self.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT seconds FROM audit_usage WHERE account = ? AND epoch = ?",
+                (bytes(account), current)).fetchone()
+        return 0.0 if row is None else float(row["seconds"])
+
+    def audit_budget_remaining(self, account: bytes) -> float | None:
+        if not self.audit_budget_seconds:
+            return None
+        return max(0.0, self.audit_budget_seconds - self.audit_seconds_used(account))
+
+    def charge_audit(self, account: bytes, seconds: float) -> None:
+        if seconds <= 0:
+            return
+        epoch = self._audit_epoch()
+        with self.node.store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO audit_usage(account, epoch, seconds) VALUES(?, ?, ?) "
+                "ON CONFLICT(account, epoch) DO UPDATE SET seconds = seconds + excluded.seconds",
+                (bytes(account), epoch, float(seconds)))
+
     def submit(self, payload):
         if not isinstance(payload, dict) or set(payload) != {"assignment_digest", "evidence", "checkpoint", "signature"}:
             raise DispatchError("result fields must be assignment_digest, evidence, checkpoint, signature")
@@ -687,6 +723,13 @@ class TextCoordinator:
                 self._put_object(self.runtime / "accepted", share_sha, share_bytes)
                 self.node.record_work_share(work_id, share_sha)
                 return deferred_receipt
+            try:
+                text_work.precheck_evidence(assignment, evidence)
+            except text_work.TextWorkError as exc:
+                raise DispatchError(f"result failed cheap pre-check: {exc}") from exc
+            if self.audit_budget_seconds and not self.audit_budget_remaining(assignment.account):
+                raise DispatchConflict(
+                    "audit budget exhausted for this account in this epoch")
             run = self.runtime / "submissions" / uuid.uuid4().hex
             run.mkdir(parents=True)
             try:
@@ -696,6 +739,7 @@ class TextCoordinator:
                 # Cached inputs are rehashed after any filesystem changes.
                 self.input_blob(row["baseline_sha"])
                 self.input_blob(row["corpus_sha"])
+                replay_started = time.monotonic()
                 try:
                     result = self.node.submit_text_work_result(assignment,
                         baseline_path=self.objects / row["baseline_sha"], corpus_path=self.objects / row["corpus_sha"],
@@ -726,6 +770,8 @@ class TextCoordinator:
                           else "audited_pass")
                 return self._receipt(result["work"], key, checkpoint_sha, status=status)
             finally:
+                if 'replay_started' in locals():
+                    self.charge_audit(assignment.account, time.monotonic() - replay_started)
                 target = run.resolve()
                 if target.parent != (self.runtime / "submissions").resolve() or len(target.name) != 32:
                     raise DispatchError("unexpected cleanup path")
@@ -780,6 +826,13 @@ class TextCoordinator:
             if used >= self.challenges_per_day:
                 raise DispatchConflict(
                     f"daily challenge limit reached ({self.challenges_per_day} per day)")
+            accepted = conn.execute(
+                "SELECT COUNT(*) FROM works WHERE account = ? "
+                "AND status IN ('audited', 'confirmed')", (bytes(challenger),)
+            ).fetchone()[0]
+            if int(accepted) < 20 and used >= self.new_challenges_per_day:
+                raise DispatchConflict(
+                    f"new accounts may file {self.new_challenges_per_day} challenge(s) per epoch")
             if self.challenge_ban_after:
                 false_challenges = conn.execute(
                     "SELECT COUNT(*) FROM challenges WHERE challenger = ? "
@@ -787,6 +840,8 @@ class TextCoordinator:
                 if false_challenges >= self.challenge_ban_after:
                     raise DispatchConflict(
                         f"challenger banned after {false_challenges} false challenges")
+            if self.audit_budget_seconds and not self.audit_budget_remaining(challenger):
+                raise DispatchConflict("audit budget exhausted for this account in this epoch")
             accepted_height = int(work["accepted_height"])
             deadline = accepted_height + CHALLENGE_WINDOW_BLOCKS
             if height > deadline:
@@ -1213,12 +1268,15 @@ class TextDispatchHandler(NativeRequestHandler):
         except Exception as exc:  # noqa: BLE001 - other pre-check failures are client errors
             return self.reply({"error": str(exc)}, 400)
 
+        challenge_started = time.monotonic()
         try:
             verdict = coordinator.challenge(work_id, account)
         except DispatchConflict as exc:
             return self.reply({"error": str(exc)}, 409)
         except Exception as exc:  # noqa: BLE001 - replay failure is not the caller's fault
             return self.reply({"error": str(exc)}, 500)
+        finally:
+            coordinator.charge_audit(account, time.monotonic() - challenge_started)
 
         if verdict["passed"]:
             self._record_false_challenge(coordinator, account)

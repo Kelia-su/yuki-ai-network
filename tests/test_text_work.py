@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
+
+import numpy as np
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -217,6 +219,18 @@ def test_assignment_enforces_the_256_step_recovery_limit(text_fixture):
     assert allowed.steps == 256
     with pytest.raises(text_work.TextWorkError, match="exceeds 256 steps"):
         replace(text_fixture.assignment, start_step=1, end_step=1 + 257)
+
+
+def test_precheck_rejects_zero_and_accepts_real_evidence(text_fixture):
+    header, delta = text_work.parse_evidence(text_fixture.evidence)
+    text_work.precheck_evidence(text_fixture.assignment, text_fixture.evidence)
+    zero = {name: np.zeros_like(array) for name, array in delta.items()}
+    zero_evidence = text_work.encode_evidence(
+        text_fixture.assignment, delta=zero,
+        result_checkpoint_sha256=header["result_checkpoint_sha256"],
+        losses=[0.0] * text_fixture.assignment.steps)
+    with pytest.raises(text_work.TextWorkError, match="all-zero"):
+        text_work.precheck_evidence(text_fixture.assignment, zero_evidence)
 
 
 def test_real_segment_audits_and_settles_with_treasury(tmp_path, text_fixture):

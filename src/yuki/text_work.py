@@ -462,6 +462,39 @@ def parse_evidence(raw: bytes) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     return header, delta
 
 
+def precheck_evidence(assignment: TextWorkAssignment, raw: bytes) -> None:
+    """Cheaply reject evidence that cannot be a real replay result.
+
+    This runs before the CPU replay: it parses the header, binds it to the assignment,
+    checks every tensor name and shape against the model, and rejects an all-zero or
+    non-finite delta.  It does not prove the work was done; it only denies a cheap
+    denial-of-service submission the expensive replay.
+    """
+    header, delta = parse_evidence(raw)
+    _check_header_assignment(header, assignment)
+    model = text_lm.build_model(assignment.config)
+    expected = {name: tuple(value.shape) for name, value in model.state_dict().items()}
+    if set(delta) != set(expected):
+        missing = sorted(set(expected) - set(delta))[:3]
+        extra = sorted(set(delta) - set(expected))[:3]
+        raise TextWorkError(
+            f"evidence tensors do not match the model (missing={missing}, extra={extra})")
+    any_nonzero = False
+    for name, array in delta.items():
+        if tuple(array.shape) != expected[name]:
+            raise TextWorkError(
+                f"{name}: shape {tuple(array.shape)} != {expected[name]}")
+        if not np.all(np.isfinite(array)):
+            raise TextWorkError(f"{name}: non-finite delta")
+        if float(np.max(np.abs(array))) > 0.0:
+            any_nonzero = True
+    if not any_nonzero:
+        raise TextWorkError("all-zero delta cannot be a training result")
+    losses = header.get("losses")
+    if not isinstance(losses, list) or len(losses) != assignment.steps:
+        raise TextWorkError("evidence loss trace does not match the step count")
+
+
 def _check_header_assignment(header: Mapping[str, Any], assignment: TextWorkAssignment) -> None:
     expected = {
         "assignment_digest": assignment.digest,

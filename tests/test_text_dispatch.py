@@ -1106,6 +1106,18 @@ def test_challenge_route_upholds_a_good_work_without_a_bond(tmp_path, fixture):
         stop(context)
 
 
+def test_audit_budget_is_per_account_and_epoch(tmp_path, fixture, monkeypatch):
+    monkeypatch.setenv("YUKI_AUDIT_BUDGET_SECONDS", "5")
+    context = setup(tmp_path, fixture)
+    try:
+        account = fixture.wallet.address()
+        assert context.coordinator.audit_budget_remaining(account) == 5
+        context.coordinator.charge_audit(account, 6)
+        assert context.coordinator.audit_budget_remaining(account) == 0
+    finally:
+        stop(context)
+
+
 def test_challenge_is_rejected_after_the_two_block_window(tmp_path, fixture):
     context = setup(tmp_path, fixture)
     try:
@@ -1265,6 +1277,7 @@ def test_sealing_respects_a_minimum_age(tmp_path, fixture):
 def test_false_challenges_ban_the_challenger(tmp_path, fixture, monkeypatch):
     """No bond is taken; repeated false challenges hit the ban threshold instead."""
     monkeypatch.setenv("YUKI_CHALLENGE_BAN_AFTER", "2")
+    monkeypatch.setenv("YUKI_NEW_CHALLENGES_PER_DAY", "100")
     context = setup(tmp_path, fixture)
     try:
         receipt = post(context.url, fixture.payload)

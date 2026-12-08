@@ -221,6 +221,13 @@ CREATE TABLE IF NOT EXISTS bans (
     until_height INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS audit_usage (
+    account BLOB NOT NULL,
+    epoch INTEGER NOT NULL,
+    seconds REAL NOT NULL,
+    PRIMARY KEY (account, epoch)
+);
+
 CREATE TABLE IF NOT EXISTS audit_payouts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     day INTEGER NOT NULL,
@@ -598,6 +605,9 @@ class NodeStore:
         conn.execute("""CREATE TABLE IF NOT EXISTS bans (
             account BLOB PRIMARY KEY, reason TEXT NOT NULL,
             created_height INTEGER NOT NULL, until_height INTEGER)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS audit_usage (
+            account BLOB NOT NULL, epoch INTEGER NOT NULL,
+            seconds REAL NOT NULL, PRIMARY KEY (account, epoch))""")
         conn.execute("""CREATE TABLE IF NOT EXISTS audit_payouts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             day INTEGER NOT NULL, window_id TEXT NOT NULL,

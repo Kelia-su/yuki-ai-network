@@ -1,226 +1,299 @@
-# Operator runbook
+# Audit economy and recovery: proposed rules
 
-What to check, what to run, and what each knob does. Written for one operator
-running a single-coordinator testnet.
+Status: **proposal with a partial implementation.**  The settlement split (1% protocol,
+1% audit, 4% new-account surcharge), audit-pool payouts, the 256-step limit, the
+challenge deadline, bans, device binding, cheap evidence pre-checks and a per-account
+audit CPU budget are implemented and tested.  Coordinator pairing, automatic audit
+assignment and the full timing state machine remain proposed.
 
-## Health
+## 1. Chain time
 
-| Question | Command |
+| Rule | Value |
 | --- | --- |
-| Is the coordinator serving? | `curl -s http://HOST:PORT/health` |
-| Is it on the expected chain? | the same response carries the height |
-| Is work being accepted? | `SELECT COUNT(*) FROM works` and `audit-stats.jsonl` line count should both grow |
-| How much headroom did audits have? | `tail -1 audit-stats.jsonl` |
+| Epoch (the unit called "day") | **exactly 100 blocks**: `epoch = floor((height - 1) / 100)` |
+| Target block interval | 864 seconds (14 min 24 s) |
+| Block interval range | dynamically adjusted, e.g. 600-1200 seconds |
+| Issuance cap | `D(m) = max(1000 × 0.98^(m-1), 50)` per **epoch** |
+| Month | 30 epochs = **3000 blocks** |
+| Enforcement | the sum of an epoch's sealed windows may not exceed `D(m)` |
 
-`audit-stats.jsonl` is appended once per accepted submission:
+An epoch is a block window, not a 24-hour interval.  The producer targets 864 seconds per
+block and may shorten or lengthen the interval inside the allowed range so that an epoch
+normally finishes near 24 hours, but the epoch ends after 100 blocks either way.  If the
+producer is offline, the epoch simply takes longer; blocks are never backfilled and the
+issuance of that epoch is not moved to another one.
 
-```json
-{"passed": true, "reason": "within tolerance",
- "stats": {"max_abs": "1.9e-12", "mean_abs": "3.0e-16", "max_rel": "1.99",
-           "elements": 87232, "tensors": 18},
- "work_id": "wu-..."}
-```
+Timestamps record real time, must increase monotonically and may not be far in the
+future, but the epoch is **not** derived from the timestamp.  This removes the 80-versus-
+130-block ambiguity and makes `D(m)/100` an exact per-block budget.
 
-Read `max_abs` against the tolerance (`atol=1e-9 + rtol=1e-7 x scale`). Ignore
-`max_rel`: its denominator is near-zero delta elements and it sits around 1.9 even
-on a perfectly good round.
+## 2. Recovery window: four blocks
 
-What to expect: a replay on the same host as the original returns exactly zero,
-because the same binaries compute the same operations in the same order; a replay
-on a different CPU returns about `1e-12` to `2e-12`. Both are far inside the
-tolerance, and a value near `1e-9` means something changed and deserves a look.
-
-```
-python scripts/audit_summary.py path/to/audit-stats.jsonl
-```
-
-## TLS
-
-The dispatch server can terminate TLS itself; the handshake happens before any
-HTTP byte is parsed, so a plaintext client cannot even send a request.
+This replaces the earlier 700-block idea.  Rewards are credited **pending** and become
+spendable after four blocks, which already matches `credits.CONFIRMATIONS = 4`.
 
 ```
-yuki-node serve --text-dispatch --allow-lan --lan-token-file /etc/yuki/token \
-    --host 192.0.2.10 --port 18472 \
-    --tls-cert /etc/yuki/server.pem --tls-key /etc/yuki/server.key
-yuki-miner --url https://192.0.2.10:18472 --wallet ... --cafile /etc/yuki/server.pem
+block B     result submitted, reward credited as pending
+block B+1   audit assignment and challenge window open
+block B+2   challenge deadline
+block B+3   audit / canonical replay deadline, verdict recorded
+block B+4   reward unlocks; a proven fraud is slashed before unlocking
 ```
 
-`--tls-cert` and `--tls-key` must be given together and are refused on the native
-RPC server (TLS applies to the dispatch server, so add `--text-dispatch`). The
-certificate may be self-signed; the miner trusts it explicitly through `--cafile`
-rather than a system bundle, and the endpoint validator still requires a literal
-IPv4 address. TLS wraps the listener, so it protects bodies, headers and the LAN
-token alike; the token check remains as a second factor.
+* the maximum segment for four-block recovery is **256 steps**. A 256-step replay costs
+  about 18.8 CPU-minutes, while B+1 to B+3 is 22.1 minutes at 130 blocks per day and 28.8
+  at 100. A 512-step task is split into two 256-step units, each with its own audit and
+  unlock; a 512-step replay would need 37.5 minutes and does not fit;
+* the audit deadline is `max(B+3, assignment + 25 minutes)` and the unlock is
+  `max(B+4, verdict)`. Four blocks is the target, but a fast producer must not truncate the
+  replay: at 300 blocks per day three blocks are only 17.3 minutes;
+* Fraud discovered **after** the unlock cannot claw the money back.  The account is still
+  banned and its unvested rewards forfeited.  This is the deliberate cost of the short
+  window and must be stated in the whitepaper.
+* The seven-epoch appeal remains a **hearing** window for disputes; it does not extend the
+  monetary recovery window.  A successful late appeal can punish the account but not
+  reverse a released payout.
 
-## Knobs
+## 3. Fee split and pools
 
-| Variable | Default | Meaning |
+Gross issuance is split before distribution:
+
+```
+1%  protocol fee      -> treasury
+1%  audit pool         -> auditors, per block, surplus pro rata at epoch end
+98% work pool         -> training and inference, split dynamically
+```
+
+The work pool is one pool, not a separate solo pool.  Its training/inference split is
+frozen at the start of each UTC day from the previous seven days:
+
+```
+inference_share = clamp(base + k1 × training_queue_pressure + k2 × inference_latency_pressure,
+                        min_share, max_share)
+training_share  = 1 - inference_share
+```
+
+* shares are frozen before the epoch and never changed retroactively;
+* bounds and coefficients are governance parameters (starting band 5%–20% inference);
+* metrics come from coordinator observations, never from miner self-reports;
+* a single inference request is still served by one node; "no solo" means there is no
+  separate solo pool or solo allocation, not that a request is split across nodes.
+
+### Per-block audit budget, carry and pro-rata distribution
+
+The audit pool is spent **per block**, not reconciled at the end of the day:
+
+```
+A_block = D(epoch) × 1% / 100
+        + unspent audit budget carried in from previous blocks
+
+P_unit(block) = A_block / audit_CU_assigned_to_that_block
+```
+
+* an audit task is attached to the block in which it is **assigned**, so the price is
+  known before the replay and an auditor cannot delay completion to a quieter block for
+  a better rate;
+* if a block has less audit demand than budget, the remainder is carried forward, never
+  returned to workers and never re-minted;
+* if demand exceeds the budget, every task in that block is paid pro rata at the lower
+  `P_unit`; nothing is minted to cover the shortfall;
+* unspent carry is a protocol reserve.  At the end of the epoch, remaining carry is
+  distributed pro rata to that epoch's work rewards and never re-minted;
+* only redemption burns under the whitepaper's Section 17.3 reduce total supply; the
+  audit pool itself is never burned.
+
+Because an epoch is exactly 100 blocks, `D(epoch)/100` is exact and the audit budget can
+no longer over- or under-allocate on long and short days.  A block whose issuance is zero
+still carries the per-block audit budget, so auditing does not depend on whether that
+block happened to settle work.
+
+## 4. Compute unit (CU)
+
+Training and auditing need one accounting unit:
+
+```
+1 CU = 1 reference GPU-second of canonical training
+training CU = measured GPU seconds
+audit CU    = measured audit CPU seconds / 63
+```
+
+The divisor 63 is the measured ratio for the Python reference implementation
+(141 CPU-seconds to replay a 32-step segment against 2.24 GPU-seconds to train it).  It is
+**versioned with the specification**; a faster canonical kernel changes the divisor and
+therefore a new spec version, never a silent retune.
+
+Reference capacity: one fully auditing 8-core CPU produces about 10,980 CU/day, roughly
+3.05 GPU-hours; one GPU-day is 24 GPU-hours.  Auditing cannot replace training at scale,
+which is why it is paid from a 1% pool rather than from the training pool.
+
+## 5. Audit demand and duty
+
+```
+W_mature, W_new : work CU accepted in the day
+q               : mature spot-check rate, 1%
+D_audit         = q × W_mature + 1.0 × W_new + dispute_replays
+```
+
+* every audit task is priced in CU, not in "one task";
+* a new account's work is fully replayed (`q = 1`) until it matures;
+* disputes add replay demand and are paid from the same pool at the same task price.
+
+### Duty by phase
+
+| Phase | Own results | Audit duty |
 | --- | --- | --- |
-| `YUKI_AUDIT_PARALLEL` | 1 | concurrent audit replays, clamped to 1..32 |
-| `YUKI_RESULT_SLOTS` | 2 | concurrent result uploads, clamped to 1..64 |
-| `YUKI_CHALLENGE_SLOTS` | 2 | concurrent challenge replays, clamped to 1..16 |
-| `YUKI_CHALLENGES_PER_DAY` | 8 | challenge replays one account may request per epoch |
-| `YUKI_CHALLENGE_BAN_AFTER` | 5 | false challenges before the account is banned (0 disables) |
-| `YUKI_LAN_TOKEN_FILE` | unset | required for LAN mode; the server refuses to start without it |
+| New (first 20 accepted works) | `q = 1` | 3 tasks/day fixed, concurrency 1 |
+| Growing (20–100 works) | `q = 10%` | `max(1, work_cu / 10)` tasks/day |
+| Mature | `q = 1%` | proportional share of `D_audit`, minimum 3/day |
 
-Raise the two concurrency knobs together. A single submission holds one result
-slot while it audits, so slots below the audit gate simply queue.
+Only mature accounts accrue proportional debt.  New-account demand is carried by mature
+accounts through the `D_audit` formula, which is why the audit fee for a new account is
+higher (5% instead of 1% for its first 20 works) until it matures.  The 5% is the base 1%
+plus a 4% surcharge; it is not a second charge on top of 1% and it is not extra issuance.
+For an accepted work with gross share `g`:
 
-## Throughput
+| Recipient | New account | Mature account |
+| --- | --- | --- |
+| Protocol fee | 0.01 g | 0.01 g |
+| Base audit pool | 0.01 g | 0.01 g |
+| New-account surcharge | 0.04 g | 0 |
+| Work reward | 0.94 g | 0.98 g |
 
-```
-python scripts/concurrent_bench.py --miners 4 --steps 128 --parallel 1 --slots 4
-python scripts/concurrent_bench.py --miners 4 --steps 128 --parallel 4 --slots 4
-```
+The surcharge is moved out of the work pool.  The epoch identity remains
+`D = work rewards + audit rewards + treasury + unissued`, with
+`audit rewards = 0.01 D + surcharges`.
 
-Four miners submitting at once: 16.8 s serial against 11.1 s with a gate of four,
-about 1.5x. Use the same `--miners` and `--steps` when comparing, and note the
-workers share the cores, so the gate is one constraint among several.
-
-## Housekeeping
-
-```
-python scripts/prune_objects.py --root /srv/yuki/text-dispatch --db /srv/yuki/testnet.db
-python scripts/prune_objects.py --root /srv/yuki/text-dispatch --db /srv/yuki/testnet.db --apply
-```
-
-The first run is a report; only `--apply` deletes. It refuses a threshold inside
-the seven-day appeal window, never touches a digest the database still references
-(baselines, corpora, evidence, audit records), and always keeps the newest two
-files per directory so a checkpoint that is about to be submitted is safe.
-
-## Bond ledger (not used by challenges)
-
-Challenges no longer take a bond.  The `bonds` table remains as a generic ledger for
-future mechanisms; it is not part of the challenge path.  A lock restricts spending
-without moving coins: `lock_bond` inserts a row and
-the transfer path subtracts open bonds before it accepts a spend, so the balance
-itself stays untouched. That is deliberate - block validation rebuilds supply from
-the block's state, which has no bonds table, so a debit at lock time would make every
-later block fail `check_supply`.
-
-* `slash_bond` moves the amount from the worker to the beneficiary in one registry
-  call and mints nothing; `reconcile()` still balances and `total_supply` is
-  unchanged.
-* `reconcile()` reports `locked_bonds` on the side; the supply identity itself is
-  unchanged, because locks are a restriction, not a bucket.
-* `GET /bonds` lists the ledger (`?status=locked|released|slashed`) with a
-  `locked_total`; it honours the LAN token like `/runtime`.
-* Locks are local accounting, not consensus state: two nodes agree on balances but
-  not on who has bonds locked. One coordinator is fine; a second independent node
-  makes that a real divergence (see `bond-locked-balances-design.md`).
-* The challenge route no longer calls `lock_bond` or `release_bond`.
-
-## Challenges
-
-`POST /challenge` with `{"work_id": "wu-..."}`, signed by a registered account over
-`/challenge`, the work id and a timestamp (`X-Yuki-Account`, `X-Yuki-Time`,
-`X-Yuki-Signature`). No deposit is taken. Abuse is bounded by
-`YUKI_CHALLENGES_PER_DAY`, and an account with `YUKI_CHALLENGE_BAN_AFTER` false
-challenges is refused.
-
-The coordinator reloads the recorded signed share, evidence and checkpoint from the
-accepted store, verifies each against its digest, and replays the segment with the
-same auditor used at submission:
-
-* replay passes → the work holds (`status: upheld`); the false challenge counts
-  toward the ban threshold
-* replay fails → `status: mismatch`; the work is set to `reverted` and **nothing is
-  paid out**, because paying a challenger from a confirmed reward is not implemented
-* an error is reported as an error; there is no bond to get stuck
-* a failed work is set to `reverted` and sealing only pays works that are still
-  `audited`, so the worker loses exactly the reward it failed to earn
-
-Sealing can also require a minimum age:
+### Duty ledger
 
 ```
-yuki-node seal-window --day 0 --window-id w0 --window-cap 10 --min-age-days 7
+audit_debt += accepted_work_cu × q_effective
+audit_debt -= audited_work_cu
 ```
 
-With `--min-age-days 7` a day cannot be sealed until the test clock is seven days
-past it, which keeps its rewards pending - and therefore challengeable - for the
-whole appeal window. Default is 0, which seals immediately.
+Debt carries across days, has a cap, and blocks new training assignments when exceeded.
+The per-day minimum (3 tasks) is a floor, not a ceiling: a miner producing 38,500 work
+units/day owes about 385 audit units/day even though that costs only 0.63 CPU-cores.
 
-## Schema
+## 6. Pairing model A: junior primary, mature reviewer
 
-The database carries `schema_version` in `meta` and migrates forward on open:
+Every audit task assigned to a new/growing account is paired with a mature reviewer.
 
-| Version | Change |
+```
+junior performs the replay
+senior reviews at least 20% of the junior's tasks and attests
+junior receives α × P
+senior receives (1 - α) × P
+```
+
+`P` is the task price in YUKI: `P = audit_pool / D_audit` (CU-normalised, with a floor and
+a cap).  A mature auditor working alone receives `P`.
+
+### Dynamic share α
+
+```
+α = clamp(0.2 + 0.6 × accuracy × min(1, audits / 50), 0.2, 0.8)
+```
+
+| Variable | Meaning |
 | --- | --- |
-| 1 | baseline |
-| 2 | `pool` column on `sealed_windows` and `treasury_payouts` |
-| 3 | `pool` joins the primary and unique keys |
-| 4 | `bonds` table (legacy challenge bonds; now a generic ledger) |
-| 5 | `work_shares` table: which signed share settled each work |
+| `accuracy` | correct verdicts in the last 50 reviewed audits |
+| `audits` | completed audits |
+| `0.2` / `0.8` | floor and ceiling |
+| `50` | audits needed to reach the ceiling at 100% accuracy |
 
-A database newer than the build is refused rather than downgraded. A file whose
-shape is older than its version row claims is migrated from the shape, not the
-row.
+Examples at `P = 0.5`:
 
-## Backups
+| Junior state | α | Junior gets | Reviewer gets |
+| --- | --- | --- | --- |
+| new | 0.20 | 0.10 | 0.40 |
+| 17 audits, 100% | 0.40 | 0.20 | 0.30 |
+| 25 audits, 100% | 0.50 | 0.25 | 0.25 |
+| 50 audits, 100% | 0.80 | 0.40 | 0.10 |
+| 50 audits, 90% | 0.74 | 0.37 | 0.13 |
 
-```
-python scripts/backup_node.py --data-dir /srv/yuki --out /backup/yuki-$(date +%F).db
-```
+The owner's example is reproduced at α = 0.4: a 1 YUKI pool, two tasks at `P = 0.5`,
+junior gets 0.2 and the senior gets 0.3 (review) + 0.5 (solo task) = 0.8.
 
-Reads a consistent snapshot through SQLite's online backup API rather than copying
-the file, refuses to call it a success unless `PRAGMA integrity_check` returns `ok`,
-gzips the result and prints its SHA-256 and the block height it captured. Safe to run
-while the node is serving; a test exercises exactly that with a writer running.
+### Identity and sybil resistance
 
-```
-# hourly, keeping the newest 24
-0 * * * * python scripts/backup_node.py --data-dir /srv/yuki \
-    --out /backup/hourly-$(date +%Y%m%d%H).db --keep 24
-# verify any archive without a node running
-python scripts/backup_node.py --verify /backup/hourly-2026120801.db.gz
-```
+Multiple wallets are not multiple miners, and replica count is not independence:
 
-Rotation groups archives by the part of the name before the first dash, so stems
-like `hourly-2026120801.db` prune together. `--verify` restores into a temporary
-directory, runs the integrity check and prints the captured height; it exits
-non-zero on a broken archive.
+* registration binds a device attestation (GPU UUID or TPM) or a short proof-of-work
+  challenge; there is no monetary deposit;
+* an account that cannot attest is capped to a small daily quota until its history is
+  established;
+* the coordinator caps accounts per device, IP and payout address and applies a velocity
+  limit to new accounts;
+* assignment seeds come from a future block hash, so a miner cannot grind addresses until
+  a task lands on its own cluster;
+* every new-account task needs a mature reviewer; the senior's liability is what prices
+  collusion, not the number of replicas;
+* deliberate collusion forfeits the senior's unvested rewards and bans both accounts.
 
-## Deploying a change to a remote node
+### Senior obligations
 
-Copy the whole `src/yuki` tree, not a list of the files you think changed:
-
-```
-tar -czf yuki-src.tgz -C src yuki
-scp yuki-src.tgz host:/tmp/ && ssh host 'tar xzf /tmp/yuki-src.tgz -C /srv/yuki/src'
-```
-
-A whitelist fails exactly when a change adds a file - which is when it matters
-most.
-
-## Backups and migration
-
-1. Pre-copy `text-dispatch/objects/` and `text-dispatch/accepted/` while serving.
-   They are content addressed and never rewritten.
-2. Stop and **disable** the unit, then rotate the token.
-3. `Connection.backup` (not `cp`), gzip, transfer, `sha256` both sides.
-4. Start the target and verify: `integrity_check`, height, tip hash, registry
-   hash, state root, `reconcile()`.
-5. Keep the old host disabled for 24 hours.
-
-Measured on 2026-12-07: 4.06 MB database, 646 KB after gzip, 0.94 s to transfer
-over a shaped 20 Mbps link, 19 ms to verify.
-
-## Two things that will bite
-
-* **`os.kill(pid, 0)` on Windows is not a liveness check.** It terminates the
-  process. Use `OpenProcess` with query rights; see `collaboration/worker_watchdog.py`.
-* **PowerShell piping to stdin adds a BOM.** A key stored that way is one byte
-  longer and fails authentication. Pass secrets through an environment variable and
-  strip `\ufeff`.
-
-## When something is wrong
-
-| Symptom | First check |
+| Obligation | Requirement |
 | --- | --- |
-| Miners get 401 | clock skew above 120 s, or token/keys changed |
-| Miners get 429 | `YUKI_RESULT_SLOTS` too low for the submission rate |
-| `audit-stats.jsonl` empty | no submission has passed, or the runtime path moved |
-| Coordinator refuses to open the database | schema newer than the build |
-| Worker silent for minutes | `collaboration/watchdog.log`, then restart the worker |
+| Review | at least 20% of the junior's tasks, random selection |
+| Liability | a junior error the senior attested costs the senior its share and doubles its `q` |
+| Deadline | review finished by block B+3 |
+| Pairing | random; no self-pairing, no same device or IP |
+
+### Penalties
+
+| Event | Junior | Senior |
+| --- | --- | --- |
+| audit verdict wrong | α reset to 0.2; second error bans | share forfeited; `q` doubled |
+| review rate below 20% | — | share forfeited; three misses suspend |
+| collusion | ban and forfeit unvested rewards | ban and forfeit unvested rewards |
+| task incomplete by B+3 | task reassigned, no pay | — |
+
+## 7. Reference code mapping
+
+| Rule | Existing code | Change needed |
+| --- | --- | --- |
+| four-block unlock | `credits.CONFIRMATIONS = 4` | keep; wire credits into node reconciliation |
+| day = timestamp // 864 | `chain.BLOCKS_PER_DAY`, `chain.SECONDS_PER_BLOCK` | already present |
+| fee split 1% + 1% | `issuance`, `settlement` | add audit-pool account and split |
+| audit units | `text_work` work units | add CU conversion and versioned divisor |
+| pairing / α | `replica_protocol`, new module | implement ledger and assignment |
+| duty ledger | new | implement debt accrual and cap |
+
+The earlier `reputation.py` (0.9^n strikes, 700-block recovery, 5-block escrow) is
+**superseded** by this document and should not be wired into settlement.
+
+## 8. Whitepaper changes required
+
+1. §14.5: fee becomes 1% protocol + 1% audit (98% work pool), with unused audit balance
+   returned.
+2. §16.4: add the audit-pool line, the per-block budget and the no-refund/carry rule to
+   the distribution and reconciliation formula.
+3. §16A: remove the solo deployment pool; replace with one work pool and a dynamic
+   training/inference share.
+4. §16A.5: state that monetary recovery is four blocks, while the seven-day appeal is a
+   hearing window that cannot reverse a released payout.
+5. Replace "UTC settlement day" with "100-block epoch" wherever it appears, and change
+   the protocol month from 30 wall-clock days to 30 epochs (3000 blocks); the theoretical
+   181-month schedule becomes 543,000 blocks.
+6. Add the CU definition and the versioned audit/GPU divisor.
+7. Add the junior/senior pairing, α formula and penalties.
+8. Remove any wording that returns unused audit fees to workers.
+
+## 9. Open parameters
+
+| Parameter | Starting value |
+| --- | --- |
+| `alpha_min` / `alpha_max` | 0.2 / 0.8 |
+| `ramp_audits` | 50 |
+| `accuracy_window` | 50 |
+| `senior_review_rate` | 0.2 |
+| minimum mature duty | 3 tasks/day |
+| new-account audit fee | 5% for first 20 works |
+| inference share band | 5%–20% |
+| max segment for four-block recovery | 256 steps |
+| target block interval | 864 seconds |
+| audit deadline floor | 25 minutes after assignment |
+| block interval bounds | 600-1200 seconds |
+| audit divisor (spec v1) | 63 |
+
+Every parameter above is a governance value, not a constant of the code.

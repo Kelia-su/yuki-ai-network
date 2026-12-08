@@ -53,8 +53,8 @@ ranked attacks, and the current state:
 
 | # | Attack | Current state |
 | --- | --- | --- |
-| 1 | Fill `/text-result` with well-formed but fake evidence to burn CPU audit time | Real. Rate limits and slots bound a single account, but there is no per-account total audit budget or checkpoint commitment before replay |
-| 2 | Challenge honest work to freeze its reward for two blocks | Real. No deposit; daily cap and ban after false challenges are the only cost |
+| 1 | Fill `/text-result` with well-formed but fake evidence to burn CPU audit time | Mitigated: cheap pre-check rejects wrong shapes, non-finite and all-zero deltas before replay; `YUKI_AUDIT_BUDGET_SECONDS` caps one account's replay CPU per epoch. A correct-shaped fake still costs the first replay up to the budget |
+| 2 | Challenge honest work to freeze its reward for two blocks | Mitigated: challenges also charge the audit budget, and accounts with fewer than 20 accepted works get one challenge per epoch. No deposit exists by design |
 | 3 | Race `/promote-pending` before the honest worker | LAN token required on LAN; loopback callers have full access. No signature on the sweep itself |
 | 4 | Exploit the 3070/5060 audit gap | Mitigated by `pending_review`; the 5060 result simply cannot be settled by a 3070 coordinator, and a bad 5060 result is not mis-audited |
 | 5 | Spoof the device fingerprint to bypass the per-device cap | Device binding is an admin-side record, not a client header, so there is nothing to spoof over HTTP - but there is also no cryptographic attestation |
