@@ -228,3 +228,30 @@ minutes**, TLS and schema 5 together.
 
 Lesson recorded in the runbook: sync the tree, not a file list; a whitelist fails
 exactly when a change adds a file.
+
+## Final regression: passed
+
+`run-20261208-072636`: 7,245 s, **358 works, status passed**, three injected
+faults (coordinator restart at 30 minutes, miner restart at 60, probe storm at 90),
+worker balance 9.899999999672, treasury 0.099999999996, validation loss 1.601. All
+358 audits measured `max_abs` exactly zero.
+
+That is the second full-length soak to pass tonight, this one on schema version 5
+with the bond, share and challenge code in place.
+
+## Provider configuration, for the record
+
+The team uses an OpenAI/Anthropic-compatible gateway at `api-x.uk` (not the
+`code.anyxml.com` host that the first bridge build assumed). Two things were needed
+to make the Claude bridge work:
+
+* the base URL must be the provider's own domain - pointing at the wrong one returns
+  `401 Invalid token` from the gateway, which looks exactly like a bad key;
+* the gateway sits behind Cloudflare, which answers plain script user agents with
+  `403 error code: 1010`, so the CLI is given a browser user agent through
+  `ANTHROPIC_CUSTOM_HEADERS`.
+
+And one operational mistake: the worker process was started before the base URL
+changed, and a long-lived Python worker keeps the module-level constant it imported.
+The pings kept failing with 401 until the worker was restarted, even though the CLI
+worked when run by hand. Restart the worker after changing provider settings.
