@@ -648,7 +648,10 @@ class TextCoordinator:
                     # Recording opens its own transaction, so it cannot run inside
                     # the read block; defer it until the read is closed.
                     deferred_share = (signed.to_bytes(), existing["work_id"])
-                    deferred_receipt = self._receipt(existing, key, checkpoint_sha)
+                    status = ("pending_review"
+                              if str(existing["status"]) == "pending_review"
+                              else "audited_pass")
+                    deferred_receipt = self._receipt(existing, key, checkpoint_sha, status=status)
                 _, registry = self.node._load(conn)
                 if registry.account(assignment.account).public_key.to_bytes() != public.to_bytes():
                     raise DispatchAuthError("assignment key is no longer the registered account key")
@@ -1355,14 +1358,10 @@ def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_
                                              key_pair=wallet.key_pair(key_version)).signature
     payload["signature"] = signature.to_bytes().hex()
     atomic_blob(result_path, json.dumps(payload, sort_keys=True).encode())
-    runtime = json.loads(call("/runtime"))
-    auditor_device = str((runtime.get("backend") or {}).get("device", "cpu"))
-    if assignment.device != auditor_device:
-        raise DispatchError(
-            f"coordinator audits on {auditor_device} but this assignment is "
-            f"{assignment.device}; refusing before training")
     receipt = json.loads(call("/text-result", payload))
-    if receipt.get("assignment_digest") != assignment_digest or receipt.get("status") != "audited_pass":
+    accepted_statuses = ("audited_pass", "pending_review")
+    if (receipt.get("assignment_digest") != assignment_digest
+            or receipt.get("status") not in accepted_statuses):
         raise DispatchError("unexpected coordinator receipt")
     atomic_blob(output / "receipt.json", json.dumps(receipt, sort_keys=True).encode())
     return receipt
