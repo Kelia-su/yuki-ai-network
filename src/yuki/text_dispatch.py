@@ -937,6 +937,10 @@ class TextDispatchHandler(NativeRequestHandler):
                 "audit_parallel": coordinator.audit_parallel,
                 "result_slots": coordinator.result_slot_count,
                 "require_result_auth": bool(self.server.require_result_auth),
+                # The backend this coordinator can replay on.  A worker checks it
+                # before training so a GPU result is never produced for an auditor
+                # that could not judge it.
+                "backend": text_lm.backend_fingerprint(None),
             })
         if self.path.split("?")[0] == "/bonds":
             if not self._lan_token_ok():
@@ -1336,6 +1340,12 @@ def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_
                                              key_pair=wallet.key_pair(key_version)).signature
     payload["signature"] = signature.to_bytes().hex()
     atomic_blob(result_path, json.dumps(payload, sort_keys=True).encode())
+    runtime = json.loads(call("/runtime"))
+    auditor_device = str((runtime.get("backend") or {}).get("device", "cpu"))
+    if assignment.device != auditor_device:
+        raise DispatchError(
+            f"coordinator audits on {auditor_device} but this assignment is "
+            f"{assignment.device}; refusing before training")
     receipt = json.loads(call("/text-result", payload))
     if receipt.get("assignment_digest") != assignment_digest or receipt.get("status") != "audited_pass":
         raise DispatchError("unexpected coordinator receipt")
@@ -1457,6 +1467,8 @@ def task_command(argv):
     parser.add_argument("--account", required=True, help="registered worker address (hex)")
     parser.add_argument("--steps", type=int, required=True)
     parser.add_argument("--task-id", required=True)
+    parser.add_argument("--device", default="cpu", choices=("cpu", "cuda"),
+                        help="execution backend; cuda requires a float32 baseline")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
@@ -1471,7 +1483,8 @@ def task_command(argv):
             config=baseline.config, corpus_sha256=corpus.sha256,
             baseline_file_sha256=text_lm.checkpoint_sha256(args.baseline),
             baseline_weights_digest=baseline.payload["weights_digest"],
-            start_step=baseline.step, end_step=baseline.step + args.steps)
+            start_step=baseline.step, end_step=baseline.step + args.steps,
+            device=args.device)
         atomic_blob(path, canonical.canonical_json(assignment.to_dict()))
         print(json.dumps({"assignment_digest": assignment.digest, "work_units": assignment.work_units, "descriptor": str(path)}))
         return 0

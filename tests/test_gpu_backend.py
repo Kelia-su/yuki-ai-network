@@ -125,3 +125,25 @@ def test_legacy_evidence_without_backend_still_audits(tmp_path):
         corpus_path=corpus_path, auditor_dir=tmp_path / "audit",
         result_checkpoint_path=worker.checkpoint_path)
     assert audit.passed is True
+
+
+def test_auditor_that_cannot_run_the_backend_refuses_clearly(tmp_path, monkeypatch):
+    """A missing backend must read as a refusal, not as an internal torch error."""
+    assignment, corpus_path, baseline_path, key = _build(tmp_path)
+    worker = text_work.run_worker_segment(
+        assignment, baseline_path=baseline_path, corpus_path=corpus_path,
+        work_dir=tmp_path / "worker")
+    evidence = Path(worker.evidence_path).read_bytes()
+    share = text_work.build_signed_share(
+        assignment, evidence_digest=hashlib.sha256(evidence).hexdigest(), key_pair=key)
+
+    def unavailable(device):  # pragma: no cover - exercised through audit
+        raise text_lm.TextLMError("CUDA was requested but torch.cuda.is_available() is false")
+
+    monkeypatch.setattr(text_lm, "backend_fingerprint", unavailable)
+    with pytest.raises(text_work.TextWorkError, match="cannot run the cpu backend"):
+        text_work.audit_worker_result(
+            assignment, evidence_bytes=evidence, signed_share=share,
+            public_key=key.public_key, baseline_path=baseline_path,
+            corpus_path=corpus_path, auditor_dir=tmp_path / "audit",
+            result_checkpoint_path=worker.checkpoint_path)

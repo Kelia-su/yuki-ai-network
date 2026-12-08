@@ -773,8 +773,15 @@ def audit_worker_result(
     _check_header_assignment(header, assignment)
     # Refuse to audit evidence from another backend instead of failing an honest
     # worker on a tolerance that only holds within one fingerprint.
-    expected_backend = text_lm.backend_fingerprint(assignment.device)
     recorded_backend = header.get("backend")
+    try:
+        expected_backend = text_lm.backend_fingerprint(assignment.device)
+    except Exception as exc:  # noqa: BLE001 - unavailable backend is a refusal, not a crash
+        recorded = recorded_backend or {}
+        raise TextWorkError(
+            "backend mismatch: evidence was produced on "
+            f"{recorded.get('device')} ({recorded.get('device_name')}) but this auditor "
+            f"cannot run the {assignment.device} backend: {exc}") from exc
     if recorded_backend is None:
         legacy = {"device": "cpu", "legacy": True}
         expected_backend = dict(legacy)
