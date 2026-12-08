@@ -368,16 +368,12 @@ class TextCoordinator:
         # value is validated and reported rather than acted on.
         # A challenge replay is as expensive as an audit, so it needs its own bound;
         # otherwise anyone can post challenges until the host runs out of cores.
-        # A bond is money, so it cannot be sized from a work's weight, which counts
-        # training targets.  One configurable amount, defaulting to a single unit.
-        try:
-            self.challenge_bond = Decimal(os.environ.get("YUKI_BOND_AMOUNT", "1"))
-        except (TypeError, ValueError):
-            raise DispatchError("YUKI_BOND_AMOUNT must be a decimal amount") from None
-        if self.challenge_bond <= 0:
-            raise DispatchError("YUKI_BOND_AMOUNT must be positive")
+        # No bond is taken: abuse is bounded by a daily cap plus a ban after repeated
+        # false challenges, not by a deposit.
         per_day = int(os.environ.get("YUKI_CHALLENGES_PER_DAY", "8") or 8)
         self.challenges_per_day = max(1, min(1000, per_day))
+        ban_after = int(os.environ.get("YUKI_CHALLENGE_BAN_AFTER", "5") or 5)
+        self.challenge_ban_after = max(0, min(1000, ban_after))
         challenge_slots = int(os.environ.get("YUKI_CHALLENGE_SLOTS", "2") or 2)
         self.challenge_slot_count = max(1, min(16, challenge_slots))
         self.challenge_slots = threading.BoundedSemaphore(self.challenge_slot_count)
@@ -731,7 +727,7 @@ class TextCoordinator:
         return data
 
     def challenge_allowed(self, work_id, challenger):
-        """Check if a challenge is allowed before locking bond. Read-only checks.
+        """Check if a challenge is allowed before replay. Read-only checks.
 
         Raises DispatchError if challenge should be refused.
         """
@@ -764,6 +760,13 @@ class TextCoordinator:
             if used >= self.challenges_per_day:
                 raise DispatchConflict(
                     f"daily challenge limit reached ({self.challenges_per_day} per day)")
+            if self.challenge_ban_after:
+                false_challenges = conn.execute(
+                    "SELECT COUNT(*) FROM challenges WHERE challenger = ? "
+                    "AND verdict = 'upheld'", (bytes(challenger),)).fetchone()[0]
+                if false_challenges >= self.challenge_ban_after:
+                    raise DispatchConflict(
+                        f"challenger banned after {false_challenges} false challenges")
             if str(work["status"]) == "pending_review":
                 raise DispatchConflict(
                     "work is pending review: this coordinator cannot replay its backend, "
@@ -788,8 +791,8 @@ class TextCoordinator:
 
         This is the read side of a dispute: it needs the signed share that settled
         the work, the evidence and the checkpoint, all of which are now persisted.
-        It deliberately does not move money - the bond is taken and settled by the
-        caller - so a challenge can be verified without entangling settlement.
+        It deliberately does not move money: no bond is taken, and a false challenge is
+        handled by the daily cap and the ban threshold.
 
         Uses a 'pending' row to reserve the challenge slot before replay, preventing
         concurrent duplicate challenges. The pending row is updated to the final
@@ -1112,12 +1115,11 @@ class TextDispatchHandler(NativeRequestHandler):
                            "skipped": skipped, "failed": failed})
 
     def _post_challenge(self):
-        """A registered account disputes one accepted work by posting a bond.
+        """A registered account disputes one accepted work.
 
-        The replay decides the verdict; the bond is released when the work holds and
-        stays locked when it does not.  Paying a successful challenger from the
-        worker's reward is deliberately not implemented here - that needs a rule for
-        rewards that are already confirmed.
+        No bond is taken.  The replay decides the verdict; a false challenge counts
+        toward the per-account ban threshold, and the daily cap bounds how many
+        replays one account can request.
         """
         if self.headers.get("Transfer-Encoding"):
             return self._reject_unread(400, "transfer encoding not supported")
@@ -1161,59 +1163,30 @@ class TextDispatchHandler(NativeRequestHandler):
         if not slots.acquire(blocking=False):
             return self._too_many(5, "too many concurrent challenges")
         try:
-            return self._challenge_locked(coordinator, account, work_id,
-                                          coordinator.challenge_bond)
+            return self._challenge_authenticated(coordinator, account, work_id)
         finally:
             slots.release()
 
-    def _challenge_locked(self, coordinator, account, work_id, weight):
-        # Pre-check before locking bond: cheap read-only validations
+    def _challenge_authenticated(self, coordinator, account, work_id):
+        # Pre-check before replay: cheap read-only validations.
         try:
             coordinator.challenge_allowed(work_id, account)
         except DispatchConflict as exc:
-            # Duplicate challenge detected in pre-check: 409
             return self.reply({"error": str(exc)}, 409)
         except Exception as exc:  # noqa: BLE001 - other pre-check failures are client errors
             return self.reply({"error": str(exc)}, 400)
 
-        # Lock bond only after pre-check passes
         try:
-            bond = coordinator.node.lock_bond(account, f"challenge:{work_id}", weight)
-        except Exception as exc:  # noqa: BLE001 - bond refusal is a client error
-            return self.reply({"error": str(exc)}, 400)
-
-        bond_id = bond["bond_id"]
-        try:
-            # Attempt challenge - may raise DispatchConflict if concurrent or sealed
             verdict = coordinator.challenge(work_id, account)
         except DispatchConflict as exc:
-            # Concurrent duplicate or became sealed between pre-check and INSERT: 409
-            coordinator.node.release_bond(bond_id)
             return self.reply({"error": str(exc)}, 409)
-        except Exception as exc:  # noqa: BLE001 - never leave a bond locked on error
-            # Cleanup failed: best-effort bond release, then report internal error
-            try:
-                coordinator.node.release_bond(bond_id)
-            except Exception as release_exc:
-                import sys
-                print(f"CRITICAL: failed to release bond {bond_id} after challenge error: {release_exc}",
-                      file=sys.stderr, flush=True)
-            # If pending row cleanup also failed, coordinator.challenge already logged it
-            # Return 500 for database/replay failures (not client's fault)
+        except Exception as exc:  # noqa: BLE001 - replay failure is not the caller's fault
             return self.reply({"error": str(exc)}, 500)
 
-        # Challenge completed successfully, release bond and return verdict
-        coordinator.node.release_bond(bond_id)
         if verdict["passed"]:
-            return self.reply({"status": "upheld", "bond_id": bond_id, "bond": "released",
-                               "verdict": verdict})
+            return self.reply({"status": "upheld", "verdict": verdict})
 
-        # The work failed replay: withdraw the reward while it is still pending.  A
-        # sealed or confirmed reward cannot be clawed back without breaking the
-        # committed state, so it is reported instead of half-undone.
-        # Before any reward exists the work can simply be excluded from settlement;
-        # once one exists only a still-pending reward can be withdrawn, and a sealed
-        # or confirmed one cannot be touched at all.
+        # The work failed replay: withdraw the reward while it is still pending.
         punished, detail = False, None
         for attempt in (coordinator.node.revert_work, coordinator.node.revert_pending_reward):
             try:
@@ -1222,8 +1195,8 @@ class TextDispatchHandler(NativeRequestHandler):
                 break
             except Exception as exc:  # noqa: BLE001 - report why no penalty was applied
                 detail = str(exc)
-        return self.reply({"status": "mismatch", "bond_id": bond_id, "bond": "released",
-                           "punished": punished, "penalty": detail, "verdict": verdict})
+        return self.reply({"status": "mismatch", "punished": punished,
+                           "penalty": detail, "verdict": verdict})
 
     def _post_result(self):
         """Authenticate from headers, then bound, then (only then) read the body.

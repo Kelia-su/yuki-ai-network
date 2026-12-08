@@ -1087,7 +1087,7 @@ def _post_challenge(url, wallet, work_id, stamp=None):
         return json.load(response)
 
 
-def test_challenge_route_upholds_a_good_work_and_releases_the_bond(tmp_path, fixture):
+def test_challenge_route_upholds_a_good_work_without_a_bond(tmp_path, fixture):
     context = setup(tmp_path, fixture)
     try:
         receipt = post(context.url, fixture.payload)
@@ -1099,9 +1099,9 @@ def test_challenge_route_upholds_a_good_work_and_releases_the_bond(tmp_path, fix
         context.node.testnet_faucet(challenger.address(), Decimal("20"))
         result = _post_challenge(context.url, challenger, receipt["work_id"])
         assert result["status"] == "upheld"
-        assert result["bond"] == "released"
         assert result["verdict"]["passed"] is True
-        assert context.node.bond(result["bond_id"])["status"] == "released"
+        assert "bond_id" not in result
+        assert context.node.bonds(status="locked") == []
     finally:
         stop(context)
 
@@ -1156,7 +1156,7 @@ def test_failed_challenge_excludes_the_work_from_settlement(tmp_path, fixture, m
         context.node.resolve_disputes(0)
         with pytest.raises(Exception):
             context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"))
-        assert context.node.bond(result["bond_id"])["status"] == "released"
+        assert context.node.bonds(status="locked") == []
     finally:
         stop(context)
 
@@ -1242,15 +1242,25 @@ def test_sealing_respects_a_minimum_age(tmp_path, fixture):
         stop(context)
 
 
-def test_challenge_bond_is_money_not_weight(tmp_path, fixture, monkeypatch):
-    """Weight counts training targets; a bond is an amount of coin."""
-    monkeypatch.setenv("YUKI_BOND_AMOUNT", "2.5")
+def test_false_challenges_ban_the_challenger(tmp_path, fixture, monkeypatch):
+    """No bond is taken; repeated false challenges hit the ban threshold instead."""
+    monkeypatch.setenv("YUKI_CHALLENGE_BAN_AFTER", "2")
     context = setup(tmp_path, fixture)
     try:
-        assert context.coordinator.challenge_bond == Decimal("2.5")
-        monkeypatch.setenv("YUKI_BOND_AMOUNT", "0")
-        with pytest.raises(Exception):
-            setup(tmp_path / "bad", fixture)
+        receipt = post(context.url, fixture.payload)
+        challenger = Wallet.generate(account="banned-challenger", network="yuki-testnet")
+        key = challenger.key_pair()
+        message = registration_message(key.public_key, network="yuki-testnet",
+                                       suite=SIGNATURE_SUITE, activation_height=0)
+        context.node.register(key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP))
+        with context.node.store.transaction() as conn:
+            for index in range(2):
+                conn.execute(
+                    "INSERT INTO challenges(work_id, challenger, verdict, created_height) "
+                    "VALUES(?, ?, 'upheld', 0)",
+                    (f"false-{index}", bytes(challenger.address())))
+        with pytest.raises(Exception, match="banned"):
+            context.coordinator.challenge_allowed(receipt["work_id"], challenger.address())
     finally:
         stop(context)
 

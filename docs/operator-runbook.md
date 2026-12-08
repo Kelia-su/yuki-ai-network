@@ -60,7 +60,8 @@ token alike; the token check remains as a second factor.
 | `YUKI_AUDIT_PARALLEL` | 1 | concurrent audit replays, clamped to 1..32 |
 | `YUKI_RESULT_SLOTS` | 2 | concurrent result uploads, clamped to 1..64 |
 | `YUKI_CHALLENGE_SLOTS` | 2 | concurrent challenge replays, clamped to 1..16 |
-| `YUKI_BOND_AMOUNT` | 1 | coins locked to open a challenge |
+| `YUKI_CHALLENGES_PER_DAY` | 8 | challenge replays one account may request per epoch |
+| `YUKI_CHALLENGE_BAN_AFTER` | 5 | false challenges before the account is banned (0 disables) |
 | `YUKI_LAN_TOKEN_FILE` | unset | required for LAN mode; the server refuses to start without it |
 
 Raise the two concurrency knobs together. A single submission holds one result
@@ -89,9 +90,11 @@ the seven-day appeal window, never touches a digest the database still reference
 (baselines, corpora, evidence, audit records), and always keeps the newest two
 files per directory so a checkpoint that is about to be submitted is safe.
 
-## Bonds
+## Bond ledger (not used by challenges)
 
-Challenge bonds restrict spending without moving coins: `lock_bond` inserts a row and
+Challenges no longer take a bond.  The `bonds` table remains as a generic ledger for
+future mechanisms; it is not part of the challenge path.  A lock restricts spending
+without moving coins: `lock_bond` inserts a row and
 the transfer path subtracts open bonds before it accepts a spend, so the balance
 itself stays untouched. That is deliberate - block validation rebuilds supply from
 the block's state, which has no bonds table, so a debit at lock time would make every
@@ -107,22 +110,25 @@ later block fail `check_supply`.
 * Locks are local accounting, not consensus state: two nodes agree on balances but
   not on who has bonds locked. One coordinator is fine; a second independent node
   makes that a real divergence (see `bond-locked-balances-design.md`).
+* The challenge route no longer calls `lock_bond` or `release_bond`.
 
 ## Challenges
 
 `POST /challenge` with `{"work_id": "wu-..."}`, signed by a registered account over
 `/challenge`, the work id and a timestamp (`X-Yuki-Account`, `X-Yuki-Time`,
-`X-Yuki-Signature`). The challenger's bond is the work's own weight, locked from its
-available balance for the duration of the replay.
+`X-Yuki-Signature`). No deposit is taken. Abuse is bounded by
+`YUKI_CHALLENGES_PER_DAY`, and an account with `YUKI_CHALLENGE_BAN_AFTER` false
+challenges is refused.
 
 The coordinator reloads the recorded signed share, evidence and checkpoint from the
 accepted store, verifies each against its digest, and replays the segment with the
 same auditor used at submission:
 
-* replay passes → the work holds, the bond is released (`status: upheld`)
-* replay fails → the bond stays locked (`status: mismatch`) and **nothing is paid
-  out**, because paying a challenger from a confirmed reward is not implemented
-* any error releases the bond rather than leaving it stuck
+* replay passes → the work holds (`status: upheld`); the false challenge counts
+  toward the ban threshold
+* replay fails → `status: mismatch`; the work is set to `reverted` and **nothing is
+  paid out**, because paying a challenger from a confirmed reward is not implemented
+* an error is reported as an error; there is no bond to get stuck
 * a failed work is set to `reverted` and sealing only pays works that are still
   `audited`, so the worker loses exactly the reward it failed to earn
 
@@ -145,7 +151,7 @@ The database carries `schema_version` in `meta` and migrates forward on open:
 | 1 | baseline |
 | 2 | `pool` column on `sealed_windows` and `treasury_payouts` |
 | 3 | `pool` joins the primary and unique keys |
-| 4 | `bonds` table for challenge bonds |
+| 4 | `bonds` table (legacy challenge bonds; now a generic ledger) |
 | 5 | `work_shares` table: which signed share settled each work |
 
 A database newer than the build is refused rather than downgraded. A file whose
