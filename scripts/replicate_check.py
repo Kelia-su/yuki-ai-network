@@ -24,6 +24,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("evidence", nargs="+", help="evidence files, one per replica")
     parser.add_argument("--atol", default="1e-4", help="absolute agreement tolerance")
     parser.add_argument("--rtol", default="1e-9", help="relative agreement tolerance")
+    parser.add_argument("--by", default="coordinate", choices=("coordinate", "assignment"),
+                        help="replicas share a coordinate but not an assignment digest")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     return parser
 
@@ -33,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         evidences = [Path(name).read_bytes() for name in args.evidence]
         verdict = compare_replicas(
-            evidences, rtol=float(args.rtol), atol=float(args.atol))
+            evidences, rtol=float(args.rtol), atol=float(args.atol), by=args.by)
     except (OSError, ReplicationError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}))
         return 2
@@ -41,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(result))
     else:
-        print(f"assignment  {verdict.assignment_digest}")
+        print(f"replicas of {verdict.assignment_digest[:16]}... (compared by {args.by})")
         print(f"replicas    {verdict.replicas}")
         print(f"agree       {verdict.agree}")
         print(f"worst       {verdict.worst_abs:.3e} absolute, "

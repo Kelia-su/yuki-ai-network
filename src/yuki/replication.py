@@ -107,12 +107,11 @@ class ReplicationVerdict:
         }
 
 
-def _parse(evidence: bytes) -> tuple[str, dict[str, np.ndarray]]:
+def _parse(evidence: bytes) -> tuple[dict, dict[str, np.ndarray]]:
     header, delta = text_work.parse_evidence(evidence)
-    digest = str(header.get("assignment_digest", ""))
-    if not digest:
+    if not header.get("assignment_digest"):
         raise ReplicationError("evidence has no assignment digest")
-    return digest, delta
+    return header, delta
 
 
 def compare_replicas(
@@ -120,6 +119,7 @@ def compare_replicas(
     *,
     rtol: float = 1e-9,
     atol: float = 1e-4,
+    by: str = "coordinate",
 ) -> ReplicationVerdict:
     """Compare evidence from two or more replicas of the same segment.
 
@@ -132,13 +132,19 @@ def compare_replicas(
     if not 0.0 <= rtol <= 1.0 or not 0.0 <= atol <= 1.0:
         raise ReplicationError("tolerances must be in [0, 1]")
 
+    if by not in ("coordinate", "assignment"):
+        raise ReplicationError("by must be 'coordinate' or 'assignment'")
     parsed = [_parse(evidence) for evidence in evidences]
-    digest = parsed[0][0]
-    for other_digest, _ in parsed[1:]:
-        if other_digest != digest:
+    key = "coordinate_digest" if by == "coordinate" else "assignment_digest"
+    digest = str(parsed[0][0].get(key, ""))
+    if not digest:
+        raise ReplicationError(f"evidence has no {key}")
+    for header, _ in parsed[1:]:
+        other = str(header.get(key, ""))
+        if other != digest:
             raise ReplicationError(
-                "replicas belong to different assignments: "
-                f"{digest[:12]}... vs {other_digest[:12]}...")
+                f"replicas belong to different {by}s: "
+                f"{digest[:12]}... vs {other[:12]}...")
 
     names = set(parsed[0][1])
     for _, delta in parsed[1:]:

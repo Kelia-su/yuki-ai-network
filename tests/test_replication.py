@@ -102,7 +102,11 @@ def test_different_assignments_are_rejected(tmp_path):
     evidence = _encode(assignment, header, delta)
     other = _encode(other_task, header, delta)
     with pytest.raises(ReplicationError, match="different assignments"):
-        compare_replicas([evidence, other])
+        compare_replicas([evidence, other], by="assignment")
+    # Different task ids and accounts still describe the same segment coordinate, which
+    # is exactly what replicas look like: same work, different labels.
+    verdict = compare_replicas([evidence, other], by="coordinate")
+    assert verdict.agree is True
 
 
 def test_missing_replica_is_rejected(tmp_path):

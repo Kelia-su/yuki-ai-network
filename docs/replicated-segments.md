@@ -114,3 +114,14 @@ three-replica outlier, mismatched assignments and a single replica.
 point: a caller cannot accidentally use a plausible-looking global tolerance for a
 512-step segment, where the measurement says no tolerance can separate honest hardware
 from a one-step skip. Changing the table requires new measurements, not an opinion.
+
+## Comparing by coordinate, not by assignment
+
+Two replicas necessarily carry different task ids and accounts, so their assignment
+digests differ even though they describe the same segment. Evidence headers also record
+the coordinate digest - the identity that excludes the task label and the beneficiary -
+and that is the key `compare_replicas` uses by default. `by="assignment"` remains
+available for the stricter question "are these literally the same assignment". The
+practical consequence for the protocol: replicas are separate works on one coordinate,
+which the registry currently forbids (one work per coordinate); allowing K replica
+slots per coordinate is the remaining integration step.
