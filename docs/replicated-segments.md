@@ -106,3 +106,11 @@ python scripts/replicate_check.py a.bin b.bin c.bin --atol 1e-4
 
 Tests cover identical replicas, sub-tolerance noise, a one-step-sized deviation, the
 three-replica outlier, mismatched assignments and a single replica.
+
+## The policy function
+
+`replication.tolerance_for_steps(steps)` encodes the calibrated table (64 steps: 1e-4,
+128 steps: 1e-3) and raises `ReplicationPolicyError` beyond it. That refusal is the
+point: a caller cannot accidentally use a plausible-looking global tolerance for a
+512-step segment, where the measurement says no tolerance can separate honest hardware
+from a one-step skip. Changing the table requires new measurements, not an opinion.

@@ -45,6 +45,36 @@ class ReplicationError(ValueError):
     """The replicas cannot be compared at all (different work, shapes, formats)."""
 
 
+class ReplicationPolicyError(ReplicationError):
+    """No replication policy exists for this segment length."""
+
+
+#: Calibrated on this testnet (d_model 256, batch 32, float32, deterministic).
+#: Each entry is (max_steps, atol) where the honest cross-device spread is at least
+#: three times below the point where a one-step skip would pass.
+_TOLERANCE_BY_STEPS = (
+    (64, 1e-4),    # 32-step measurement: gap 1.4e-05, one-step signal 6.4e-04
+    (128, 1e-3),   # 128-step measurement: gap 2.6e-04, one-step signal 2.6e-03
+)
+
+
+def tolerance_for_steps(steps: int, *, rtol: float = 1e-9) -> dict:
+    """Return the replication agreement tolerance for a segment length.
+
+    Raises ``ReplicationPolicyError`` beyond the calibrated range instead of guessing:
+    a tolerance that is merely plausible is how a network ends up accepting theft.
+    """
+    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
+        raise ReplicationPolicyError("steps must be a positive integer")
+    for limit, atol in _TOLERANCE_BY_STEPS:
+        if steps <= limit:
+            return {"steps": steps, "atol": atol, "rtol": rtol, "supported": True}
+    raise ReplicationPolicyError(
+        f"no replicated-segment policy for {steps} steps: cross-device divergence grows "
+        "with segment length and exceeds any useful detection threshold; use a shorter "
+        "segment or same-backend auditing")
+
+
 @dataclass
 class ReplicationVerdict:
     """Outcome of comparing replicas of one segment."""

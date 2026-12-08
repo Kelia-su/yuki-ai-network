@@ -109,3 +109,13 @@ def test_missing_replica_is_rejected(tmp_path):
     assignment, header, delta, _ = _fixture(tmp_path)
     with pytest.raises(ReplicationError, match="at least two"):
         compare_replicas([_encode(assignment, header, delta)])
+
+
+def test_tolerance_policy_is_calibrated_not_guessed():
+    from yuki.replication import ReplicationPolicyError, tolerance_for_steps
+
+    assert tolerance_for_steps(32)["atol"] == 1e-4
+    assert tolerance_for_steps(64)["atol"] == 1e-4
+    assert tolerance_for_steps(128)["atol"] == 1e-3
+    with pytest.raises(ReplicationPolicyError, match="no replicated-segment policy"):
+        tolerance_for_steps(512)
