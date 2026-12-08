@@ -127,6 +127,8 @@ token alike; the token check remains as a second factor.
 | `YUKI_CHALLENGE_BAN_AFTER` | 5 | false challenges before the account is banned (0 disables) |
 | `YUKI_NEW_CHALLENGES_PER_DAY` | 1 | challenge limit for accounts with fewer than 20 accepted works |
 | `YUKI_AUDIT_BUDGET_SECONDS` | 3600 | CPU seconds one account may consume on replay per epoch (0 disables) |
+| `YUKI_AUDIT_RATE` | 1.0 | fraction replayed when trust mode is on; 1.0 replays everything |
+| `YUKI_TRUST_UNSAMPLED` | 0 | testnet trust mode: skip replay for unsampled results after commitment and shape checks |
 | `YUKI_REQUIRE_COMMITMENT` | 0 | require a signed `/text-commit` before a result (set 1 in production) |
 
 | `YUKI_LAN_TOKEN_FILE` | unset | required for LAN mode; the server refuses to start without it |
@@ -294,6 +296,22 @@ past it, which keeps its rewards pending - and therefore challengeable - for the
 whole appeal window. Default is 0, which seals immediately.
 
 
+
+## Trust mode (testnet only)
+
+`YUKI_TRUST_UNSAMPLED=1` changes the coordinator from "replay every result" to
+"replay the sampled results only".  `YUKI_AUDIT_RATE` is the sampling fraction;
+for example `YUKI_AUDIT_RATE=0.01` replays about 1% and accepts the other 99% after:
+
+* the signed checkpoint/evidence commitment matches;
+* the evidence parses, binds to the assignment, has the model's tensor names and
+  shapes, is finite and is not all-zero;
+* the result checkpoint hash matches the signed evidence.
+
+The unsampled work is stored as `audited` and can settle.  It is not proven to be
+correct: a challenge still forces the full replay and can revert it.  This mode is for
+testnet experiments under the "only do not submit false data" policy, not a production
+verification claim.
 
 ## Commitments and promotion
 

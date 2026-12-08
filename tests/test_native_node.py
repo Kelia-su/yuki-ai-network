@@ -806,6 +806,49 @@ def test_audit_pair_split_and_forfeit_return_to_the_window_pool(tmp_path):
         node.store.close()
 
 
+def test_rollback_reverts_a_confirmed_audit_reward_and_its_pool(tmp_path):
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    alice_key, treasury_key = HybridKeyPair.generate(), HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
+    )
+    node = make_node(db, producer=producer, window_cap=Decimal("10"),
+                     treasury_account=treasury)
+    try:
+        alice = register(node, alice_key)
+        assert register(node, treasury_key) == treasury
+        node.produce_block()
+        node.produce_block()
+        task = add_task(node, "rollback-audit-task", alice, step_start=0)
+        audited_work(node, task["task_id"], alice, day=0, window="w-rollback-audit")
+        node.advance_test_clock(8)
+        node.resolve_disputes(0)
+        node.seal_training_window(0, "w-rollback-audit", window_cap=Decimal("10"))
+        node.issue_audit_task("audit-rollback", day=0, window_id="w-rollback-audit",
+                              cpu_seconds=126, account=alice)
+        for _ in range(4):
+            node.produce_block()
+        assert Decimal(node.account(alice).balance) == Decimal("9.42")
+        node.rollback_to(2)
+        assert Decimal(node.account(alice).balance) == units.ZERO
+        with node.store.read() as conn:
+            row = conn.execute(
+                "SELECT status FROM audit_rewards WHERE audit_task_id = ?",
+                ("audit-rollback",)).fetchone()
+            pool = conn.execute(
+                "SELECT COUNT(*) AS n FROM audit_pool WHERE window_id = ?",
+                ("w-rollback-audit",)).fetchone()["n"]
+        assert row["status"] == "frozen"
+        assert pool == 2
+        assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.48")
+        for _ in range(4):
+            node.produce_block()
+        assert Decimal(node.account(alice).balance) == Decimal("9.42")
+    finally:
+        node.store.close()
+
+
 def test_banned_account_keeps_rewards_frozen_until_unbanned(tmp_path):
     db = tmp_path / "node.db"
     producer = HybridKeyPair.generate()

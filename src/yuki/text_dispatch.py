@@ -384,9 +384,10 @@ class TextCoordinator:
         # default 1 keeps the old behaviour for existing callers.
         default_parallel = int(os.environ.get("YUKI_AUDIT_PARALLEL", "1") or 1)
         self.audit_parallel = max(1, min(32, default_parallel))
-        # Recorded, not enforced: the replay still runs for every submission.
-        # Lowering this only becomes meaningful once a challenge path exists, so the
-        # value is validated and reported rather than acted on.
+        # With trust_unsampled off (default) this is record-only and every
+        # submission is replayed.  With YUKI_TRUST_UNSAMPLED=1 an unsampled
+        # submission skips the replay after the commitment/shape checks, and a
+        # challenge can still force the full replay later.
         # A challenge replay is as expensive as an audit, so it needs its own bound;
         # otherwise anyone can post challenges until the host runs out of cores.
         # No bond is taken: abuse is bounded by a daily cap plus a ban after repeated
@@ -406,6 +407,7 @@ class TextCoordinator:
         self.challenge_slot_count = max(1, min(16, challenge_slots))
         self.challenge_slots = threading.BoundedSemaphore(self.challenge_slot_count)
         self.audit_rate = float(os.environ.get("YUKI_AUDIT_RATE", "1.0") or 1.0)
+        self.trust_unsampled = os.environ.get("YUKI_TRUST_UNSAMPLED", "0") == "1"
         if not 0.0 < self.audit_rate <= 1.0:
             raise DispatchError("YUKI_AUDIT_RATE must be in (0, 1]")
         self._audit_gate = threading.BoundedSemaphore(self.audit_parallel)
@@ -736,6 +738,9 @@ class TextCoordinator:
                         "result does not match the checkpoint commitment")
             elif self.require_commitment:
                 raise DispatchConflict("this coordinator requires a checkpoint commitment")
+            elif self.trust_unsampled:
+                raise DispatchConflict(
+                    "trusted sampling requires a checkpoint commitment")
             share = Share(account=assignment.account, task_id=assignment.task_id,
                 spec_digest=assignment.digest, work_unit_id=assignment.work_unit_id,
                 tokens=assignment.work_units, evidence_digest=bytes.fromhex(digest(evidence)), device=assignment.device)
@@ -785,6 +790,33 @@ class TextCoordinator:
                 text_work.precheck_evidence(assignment, evidence)
             except text_work.TextWorkError as exc:
                 raise DispatchError(f"result failed cheap pre-check: {exc}") from exc
+            sampled = would_sample(assignment.digest, self.audit_rate)
+            if self.trust_unsampled and not sampled:
+                # Trust mode: the commitment, signature, shape and digest checks above
+                # are the whole audit.  Store the work as audited so it can settle, but
+                # keep evidence/checkpoint/share so a challenge can replay it later.
+                result = self.node.record_pending_review_work(
+                    assignment, evidence_bytes=evidence, signed_share=signed,
+                    public_key=public, settlement_day=row["settlement_day"],
+                    window_id=row["window_id"], reason="trusted sample skip",
+                    trusted=True)
+                result = dict(result)
+                result["sampled"] = False
+                result["audit"] = {
+                    "passed": False,
+                    "reason": "trusted sample skip: replay not run",
+                    "stats": {},
+                }
+                _log_audit_stats(self.runtime, result)
+                archive = self.runtime / "accepted"
+                self._put_object(archive, checkpoint_sha, checkpoint)
+                self._put_object(archive, digest(evidence), evidence)
+                share_bytes = signed.to_bytes()
+                share_sha = digest(share_bytes)
+                self._put_object(archive, share_sha, share_bytes)
+                self.node.record_work_share(result["work"]["work_id"], share_sha)
+                return self._receipt(result["work"], key, checkpoint_sha,
+                                     status="audited_pass")
             if self.audit_budget_seconds and not self.audit_budget_remaining(assignment.account):
                 raise DispatchConflict(
                     "audit budget exhausted for this account in this epoch")
@@ -812,7 +844,7 @@ class TextCoordinator:
                         public_key=public, settlement_day=row["settlement_day"],
                         window_id=row["window_id"], reason=str(exc))
                 result = dict(result)
-                result["sampled"] = would_sample(assignment.digest, self.audit_rate)
+                result["sampled"] = sampled
                 _log_audit_stats(self.runtime, result)
                 archive = self.runtime / "accepted"
                 self._put_object(archive, checkpoint_sha, checkpoint)

@@ -1315,6 +1315,7 @@ class NativeNode:
         settlement_day: int,
         window_id: str,
         reason: str,
+        trusted: bool = False,
     ) -> dict:
         """Persist a result whose backend this node cannot replay.
 
@@ -1322,6 +1323,11 @@ class NativeNode:
         audit verdict is claimed and no reward exists.  Settlement reads only
         ``audited`` rows, so this work simply waits for an auditor that shares the
         worker's backend; it is never treated as a failure.
+
+        With ``trusted=True`` the coordinator has already checked the commitment and
+        cheap evidence shape and deliberately skipped the replay.  The row is stored as
+        ``audited`` with a digest that identifies the trusted path, so a later challenge
+        can still replay it and revert it.
         """
         import hashlib as _hashlib
 
@@ -1368,8 +1374,8 @@ class NativeNode:
             "work_id": f"wu-{assignment_key}",
             "weight": str(weight),
         }
-        audit_digest = _hashlib.sha256(
-            b"pending-review:" + bytes.fromhex(evidence_digest)).hexdigest()
+        prefix = b"trusted-sample:" if trusted else b"pending-review:"
+        audit_digest = _hashlib.sha256(prefix + bytes.fromhex(evidence_digest)).hexdigest()
         with self.store.transaction() as conn:
             state, registry = self._load(conn)
             if settlement_day > int(state["current_day"]):
@@ -1406,18 +1412,22 @@ class NativeNode:
             existing = conn.execute(
                 "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)).fetchone()
             if existing is not None:
-                if (str(existing["status"]) == "pending_review"
-                        and str(existing["result_digest"]) == evidence_digest):
+                same_result = str(existing["result_digest"]) == evidence_digest
+                if (same_result and str(existing["status"]) == "pending_review"):
+                    return {"work": self._work_dict(existing),
+                            "review_reason": reason, "idempotent": True}
+                if same_result and trusted and str(existing["status"]) == "audited":
                     return {"work": self._work_dict(existing),
                             "review_reason": reason, "idempotent": True}
                 raise DuplicateWork("this fixed text-work coordinate already has a result")
+            status = "audited" if trusted else "pending_review"
             conn.execute(
                 "INSERT INTO works(work_id, assignment_key, task_id, account, weight, "
                 "result_digest, audit_digest, settlement_day, window_id, accepted_height, "
-                "status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review')",
+                "status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (str(task["work_id"]), str(task["assignment_key"]), assignment.task_id,
                  bytes(assignment.account), str(task["weight"]), evidence_digest,
-                 audit_digest, settlement_day, window, int(state["height"])))
+                 audit_digest, settlement_day, window, int(state["height"]), status))
             row = conn.execute(
                 "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)).fetchone()
             return {"work": self._work_dict(row), "review_reason": reason, "idempotent": False}
@@ -2352,6 +2362,17 @@ class NativeNode:
                 (height,),
             )
             conn.execute("DELETE FROM frozen_days WHERE frozen_height > ?", (height,))
+            # Audit rewards and their window pool follow the same rollback: a
+            # reward issued above the target did not exist there, and a reward
+            # confirmed above it must become frozen again because the restored
+            # snapshot has no mint for it.
+            conn.execute("DELETE FROM audit_rewards WHERE frozen_height > ?", (height,))
+            conn.execute(
+                "UPDATE audit_rewards SET status = 'frozen', confirmed_height = NULL "
+                "WHERE status = 'confirmed' AND confirmed_height > ?", (height,))
+            conn.execute("DELETE FROM audit_pool WHERE created_height > ?", (height,))
+            conn.execute("DELETE FROM audit_payouts WHERE created_height > ?", (height,))
+            conn.execute("DELETE FROM text_commitments WHERE committed_height > ?", (height,))
             # Mints recorded at state height >= target are absent from the
             # target snapshot (they would have entered block target+1 or later).
             conn.execute("DELETE FROM faucet_mints WHERE height >= ?", (height,))

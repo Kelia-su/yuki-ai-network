@@ -844,6 +844,35 @@ def test_mining_job_signature_is_verified_outside_the_store_lock(tmp_path, fixtu
         stop(context)
 
 
+def test_trust_mode_skips_replay_only_for_unsampled_work(tmp_path, fixture, monkeypatch):
+    from yuki import text_dispatch as dispatch_module
+    from yuki.text_dispatch import worker_once
+
+    monkeypatch.setenv("YUKI_TRUST_UNSAMPLED", "1")
+    monkeypatch.setenv("YUKI_REQUIRE_COMMITMENT", "1")
+    monkeypatch.setattr(dispatch_module, "would_sample", lambda *_: False)
+    context = setup(tmp_path, fixture)
+    try:
+        out = tmp_path / "trust-out"
+        receipt = worker_once(context.url, fixture.assignment.digest,
+                              fixture.wallet, out, timeout=60)
+        assert receipt["status"] == "audited_pass"
+        with context.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT status, audit_digest FROM works WHERE task_id = ?",
+                (fixture.assignment.task_id,)).fetchone()
+        assert row["status"] == "audited"
+        assert len(row["audit_digest"]) == 64
+        stats = json.loads(
+            (context.coordinator.runtime / "audit-stats.jsonl")
+            .read_text("utf-8").splitlines()[-1])
+        assert stats["sampled"] is False
+        assert stats["passed"] is False
+        assert context.node.status()["works"] == 1
+    finally:
+        stop(context)
+
+
 def test_worker_once_sends_result_preauthorization(tmp_path, fixture):
     context = setup(tmp_path, fixture, require_result_auth=True)
     try:
