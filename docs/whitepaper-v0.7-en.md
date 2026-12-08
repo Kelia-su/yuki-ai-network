@@ -331,13 +331,15 @@ The following is a reproducible parameter proposal, not evidence of issuance or 
 | Contribution upper bound | 1,474,077.51850486 | Full pools, all eligible, before rounding |
 | Genesis allocation | 306,300.00 | Separate from contribution schedule; pending review |
 | Total supply upper bound | 1,780,377.51850486 | No burns; actual issuance may be lower |
-| Maximum supply | None | Tail: ≤18,250 per 365 days; 18,300 per leap year |
+| Maximum supply | None | Tail: ≤18,250 per 365 epochs (nominal year); 18,300 over 366 epochs |
 | Protocol fee and audit fee | 1% protocol + 1% audit within actual gross contribution issuance | Work rewards 98%, audit 1%, treasury 1%; audit budget per block in 16A.2; rounding in 16.5 |
 
 Terminology: a settlement day is an **epoch of exactly 100 blocks**; the target block
 interval is 864 seconds and the producer may adjust it inside the published bounds. A
 protocol month is 30 epochs (3,000 blocks). Timestamps record real time but do not define
 the epoch, so a stalled producer lengthens an epoch instead of changing its block count.
+Operational, legal and funding periods explicitly stated in wall-clock days (gates,
+notice periods, real-world funding) remain calendar days and are not epochs.
 
 Table 6. Proposed Parameters (Simulation; Freeze Before Mainnet)
 
