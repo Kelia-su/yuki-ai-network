@@ -1795,7 +1795,7 @@ class NativeNode:
             }
 
     def bind_device(self, account: bytes, device_id: str, *,
-                    max_accounts: int = 3) -> dict:
+                    max_accounts: int | None = None) -> dict:
         """Bind an account to a device fingerprint, with a per-device account cap.
 
         The binding is recorded, not cryptographically attested yet.  It is enough to
@@ -1804,19 +1804,20 @@ class NativeNode:
         """
         if not isinstance(device_id, str) or not device_id.strip() or len(device_id) > 128:
             raise NativeNodeError("device id must be a non-empty string up to 128 chars")
-        if max_accounts < 1:
-            raise NativeNodeError("max_accounts must be positive")
+        if max_accounts is not None and max_accounts < 1:
+            raise NativeNodeError("max_accounts must be positive when set")
         with self.store.transaction() as conn:
             state, registry = self._load(conn)
             account = bytes(account)
             if not registry.exists(account):
                 raise NativeNodeError("device account is not registered")
-            count = conn.execute(
-                "SELECT COUNT(*) FROM devices WHERE device_id = ? AND account != ?",
-                (device_id.strip(), account)).fetchone()[0]
-            if int(count) >= max_accounts:
-                raise NativeNodeError(
-                    f"device already has {count} accounts; cap is {max_accounts}")
+            if max_accounts is not None:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM devices WHERE device_id = ? AND account != ?",
+                    (device_id.strip(), account)).fetchone()[0]
+                if int(count) >= max_accounts:
+                    raise NativeNodeError(
+                        f"device already has {count} accounts; cap is {max_accounts}")
             conn.execute(
                 "INSERT INTO devices(account, device_id, created_height) VALUES(?, ?, ?) "
                 "ON CONFLICT(account) DO UPDATE SET device_id = excluded.device_id, "

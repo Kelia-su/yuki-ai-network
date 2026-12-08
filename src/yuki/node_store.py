@@ -221,6 +221,14 @@ CREATE TABLE IF NOT EXISTS bans (
     until_height INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS text_commitments (
+    assignment_digest TEXT PRIMARY KEY,
+    account BLOB NOT NULL,
+    checkpoint_sha256 TEXT NOT NULL,
+    evidence_sha256 TEXT NOT NULL,
+    committed_height INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit_usage (
     account BLOB NOT NULL,
     epoch INTEGER NOT NULL,
@@ -605,6 +613,10 @@ class NodeStore:
         conn.execute("""CREATE TABLE IF NOT EXISTS bans (
             account BLOB PRIMARY KEY, reason TEXT NOT NULL,
             created_height INTEGER NOT NULL, until_height INTEGER)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS text_commitments (
+            assignment_digest TEXT PRIMARY KEY, account BLOB NOT NULL,
+            checkpoint_sha256 TEXT NOT NULL, evidence_sha256 TEXT NOT NULL,
+            committed_height INTEGER NOT NULL)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS audit_usage (
             account BLOB NOT NULL, epoch INTEGER NOT NULL,
             seconds REAL NOT NULL, PRIMARY KEY (account, epoch))""")

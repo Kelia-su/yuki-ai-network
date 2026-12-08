@@ -631,7 +631,7 @@ model, not an implementation detail:
 * registration binds a device attestation (GPU UUID or TPM) or a short proof-of-work
   challenge; there is **no monetary deposit**. An account that cannot attest is limited to
   a small daily quota until its history is established;
-* the coordinator caps accounts per device, IP and payout address, and applies a velocity
+* the coordinator may cap accounts per device, IP and payout address, and applies a velocity
   limit to new accounts;
 * assignment seeds come from a future block hash, so a miner cannot grind addresses until
   a task lands on its own cluster;
@@ -665,6 +665,9 @@ block B+4   reward unlocks; a proven fraud is slashed before unlocking
   window and must be stated to users;
 * the seven-epoch appeal is a **hearing** window. It may punish an account but cannot
   reverse a released payout.
+* before uploading, the worker signs a commitment to the checkpoint and evidence digests;
+  the coordinator rejects a result that does not match its commitment, and promoting
+  pending work requires a signature from a registered account.
 
 ### 16A.6 Conservation
 

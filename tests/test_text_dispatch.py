@@ -1106,6 +1106,44 @@ def test_challenge_route_upholds_a_good_work_without_a_bond(tmp_path, fixture):
         stop(context)
 
 
+def test_promote_pending_requires_a_signature(tmp_path, fixture):
+    import time
+    from yuki.text_dispatch import PROMOTE_CONTEXT, promote_message
+
+    context = setup(tmp_path, fixture)
+    try:
+        request = Request(context.url + "/promote-pending", data=b"", method="POST")
+        with pytest.raises(HTTPError) as failed:
+            urlopen(request, timeout=20)
+        assert failed.value.code == 401
+
+        key = fixture.wallet.key_pair()
+        stamp = int(time.time())
+        headers = {
+            "X-Yuki-Account": fixture.wallet.address().hex(),
+            "X-Yuki-Time": str(stamp),
+            "X-Yuki-Signature": key.sign(
+                promote_message(stamp), ctx=PROMOTE_CONTEXT).to_bytes().hex(),
+        }
+        response = urlopen(Request(context.url + "/promote-pending", data=b"",
+                                   headers=headers, method="POST"), timeout=20)
+        assert response.status == 200
+    finally:
+        stop(context)
+
+
+def test_result_requires_a_commitment_when_configured(tmp_path, fixture, monkeypatch):
+    monkeypatch.setenv("YUKI_REQUIRE_COMMITMENT", "1")
+    context = setup(tmp_path, fixture)
+    try:
+        with pytest.raises(HTTPError) as failed:
+            post(context.url, fixture.payload)
+        assert failed.value.code == 409
+        assert "checkpoint commitment" in failed.value.read().decode()
+    finally:
+        stop(context)
+
+
 def test_audit_budget_is_per_account_and_epoch(tmp_path, fixture, monkeypatch):
     monkeypatch.setenv("YUKI_AUDIT_BUDGET_SECONDS", "5")
     context = setup(tmp_path, fixture)

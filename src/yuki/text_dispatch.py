@@ -200,6 +200,23 @@ def mining_message(path, account, timestamp):
 #: deadline at +3 and unlock at +4, B+2 is the last safe filing block.
 CHALLENGE_WINDOW_BLOCKS = 2
 
+COMMIT_CONTEXT = b"YUKI/v1/text-commit"
+PROMOTE_CONTEXT = b"YUKI/v1/promote-pending"
+
+
+def commitment_message(assignment_digest: str, checkpoint_sha256: str,
+                       evidence_sha256: str, timestamp: int) -> bytes:
+    return canonical.tagged(COMMIT_CONTEXT, canonical.canonical_json({
+        "path": "/text-commit", "assignment_digest": assignment_digest,
+        "checkpoint_sha256": checkpoint_sha256, "evidence_sha256": evidence_sha256,
+        "timestamp": int(timestamp)}))
+
+
+def promote_message(timestamp: int) -> bytes:
+    return canonical.tagged(PROMOTE_CONTEXT, canonical.canonical_json({
+        "path": "/promote-pending", "timestamp": int(timestamp)}))
+
+
 CHALLENGE_CONTEXT = b"yuki-challenge-v1"
 
 
@@ -380,6 +397,7 @@ class TextCoordinator:
         self.challenge_ban_after = max(0, min(1000, ban_after))
         new_limit = int(os.environ.get("YUKI_NEW_CHALLENGES_PER_DAY", "1") or 1)
         self.new_challenges_per_day = max(0, min(1000, new_limit))
+        self.require_commitment = os.environ.get("YUKI_REQUIRE_COMMITMENT", "0") == "1"
         budget = float(os.environ.get("YUKI_AUDIT_BUDGET_SECONDS", "3600") or 0)
         if budget < 0:
             raise DispatchError("YUKI_AUDIT_BUDGET_SECONDS must not be negative")
@@ -620,6 +638,36 @@ class TextCoordinator:
             raise DispatchAuthError("result authorization does not match the registered worker key") from exc
         return key, address, body_sha, signature
 
+    def record_commitment(self, assignment_digest: str, account: bytes,
+                          checkpoint_sha256: str, evidence_sha256: str) -> dict:
+        with self.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT height FROM node_state WHERE id = 1").fetchone()
+            height = 0 if row is None else int(row["height"])
+        values = (bytes(account), checked_digest(checkpoint_sha256),
+                  checked_digest(evidence_sha256))
+        with self.node.store.transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM text_commitments WHERE assignment_digest = ?",
+                (assignment_digest,)).fetchone()
+            if existing is not None:
+                if (bytes(existing["account"]), str(existing["checkpoint_sha256"]),
+                        str(existing["evidence_sha256"])) != values:
+                    raise DispatchConflict("a different commitment already exists")
+                return {"assignment_digest": assignment_digest, "idempotent": True}
+            conn.execute(
+                "INSERT INTO text_commitments(assignment_digest, account, checkpoint_sha256, "
+                "evidence_sha256, committed_height) VALUES(?, ?, ?, ?, ?)",
+                (assignment_digest, *values, height))
+            return {"assignment_digest": assignment_digest, "idempotent": False,
+                    "checkpoint_sha256": values[1], "evidence_sha256": values[2]}
+
+    def commitment_for(self, assignment_digest: str):
+        with self.node.store.read() as conn:
+            return conn.execute(
+                "SELECT * FROM text_commitments WHERE assignment_digest = ?",
+                (assignment_digest,)).fetchone()
+
     def _audit_epoch(self) -> int:
         from .chain import BLOCKS_PER_DAY
         with self.node.store.read() as conn:
@@ -676,8 +724,18 @@ class TextCoordinator:
                 raise DispatchError("invalid result size")
             header, _ = text_work.parse_evidence(evidence)
             checkpoint_sha = digest(checkpoint)
+            evidence_sha = digest(evidence)
             if header["result_checkpoint_sha256"] != checkpoint_sha:
                 raise DispatchError("checkpoint does not match signed evidence")
+            commitment = self.commitment_for(assignment.digest)
+            if commitment is not None:
+                if (bytes(commitment["account"]) != assignment.account
+                        or str(commitment["checkpoint_sha256"]) != checkpoint_sha
+                        or str(commitment["evidence_sha256"]) != evidence_sha):
+                    raise DispatchConflict(
+                        "result does not match the checkpoint commitment")
+            elif self.require_commitment:
+                raise DispatchConflict("this coordinator requires a checkpoint commitment")
             share = Share(account=assignment.account, task_id=assignment.task_id,
                 spec_digest=assignment.digest, work_unit_id=assignment.work_unit_id,
                 tokens=assignment.work_units, evidence_digest=bytes.fromhex(digest(evidence)), device=assignment.device)
@@ -1117,10 +1175,12 @@ class TextDispatchHandler(NativeRequestHandler):
             return
         if self.path == "/challenge":
             return self._post_challenge()
+        if self.path == "/text-commit":
+            return self._post_commit()
         if self.path == "/promote-pending":
             if not self._lan_token_ok():
                 return
-            return self._promote_pending()
+            return self._post_promote()
         if self.path != "/text-result":
             if self._lan_token_ok():
                 if self.path == "/register" and not self._admit(limits.register, client):
@@ -1293,6 +1353,103 @@ class TextDispatchHandler(NativeRequestHandler):
                 detail = str(exc)
         return self.reply({"status": "mismatch", "punished": punished,
                            "penalty": detail, "verdict": verdict})
+
+    def _post_commit(self):
+        """Record the checkpoint and evidence digests before the result upload.
+
+        The commitment is signed by the worker key and binds the assignment to one
+        checkpoint/evidence pair.  It does not prove the training, but it stops a worker
+        from committing after seeing the audit result or swapping in a different
+        checkpoint, and it lets the coordinator reject a mismatched result cheaply.
+        """
+        if self.headers.get("Transfer-Encoding"):
+            return self._reject_unread(400, "transfer encoding not supported")
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError):
+            length = -1
+        if length <= 0 or length > 64 * 1024:
+            return self._reject_unread(400, "commitment body size is out of range")
+        try:
+            account = bytes.fromhex(self.headers.get("X-Yuki-Account", ""))
+            stamp = int(self.headers.get("X-Yuki-Time", ""))
+            signature = HybridSignature.from_bytes(
+                bytes.fromhex(self.headers.get("X-Yuki-Signature", "")))
+        except (TypeError, ValueError):
+            return self._reject_unread(401, "missing or invalid commitment authorization")
+        if abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
+            return self._reject_unread(401, "expired commitment authorization")
+        try:
+            raw = self._read_body(length)
+            data = json.loads(raw)
+            assignment_digest = checked_digest(data["assignment_digest"])
+            checkpoint_sha = checked_digest(data["checkpoint_sha256"])
+            evidence_sha = checked_digest(data["evidence_sha256"])
+        except (ValueError, KeyError, TypeError):
+            return self.reply({"error": "commitment body must carry assignment and digests"}, 400)
+        coordinator = self.server.coordinator
+        with coordinator.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT descriptor FROM text_dispatch_tasks WHERE assignment_digest = ?",
+                (assignment_digest,)).fetchone()
+            if row is None:
+                return self.reply({"error": "unknown fixed assignment"}, 404)
+            assignment = assignment_from_dict(json.loads(row["descriptor"]))
+            _, registry = coordinator.node._load(conn)
+            if not registry.exists(account):
+                return self.reply({"error": "account is not registered"}, 401)
+            public = registry.account(account).public_key
+        if bytes(assignment.account) != account:
+            return self.reply({"error": "commitment account does not own the assignment"}, 403)
+        from .crypto.hybrid import verify
+        try:
+            verify(public, commitment_message(assignment_digest, checkpoint_sha,
+                                               evidence_sha, stamp),
+                   signature, ctx=COMMIT_CONTEXT)
+        except ValueError:
+            return self.reply({"error": "commitment signature does not match the account key"}, 401)
+        try:
+            receipt = coordinator.record_commitment(
+                assignment_digest, account, checkpoint_sha, evidence_sha)
+        except DispatchConflict as exc:
+            return self.reply({"error": str(exc)}, 409)
+        return self.reply(receipt)
+
+    def _post_promote(self):
+        """Promote pending work only with a signed, registered account."""
+        if self.headers.get("Transfer-Encoding"):
+            return self._reject_unread(400, "transfer encoding not supported")
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError):
+            length = -1
+        if length < 0 or length > 64 * 1024:
+            return self._reject_unread(400, "promotion body size is out of range")
+        try:
+            account = bytes.fromhex(self.headers.get("X-Yuki-Account", ""))
+            stamp = int(self.headers.get("X-Yuki-Time", ""))
+            signature = HybridSignature.from_bytes(
+                bytes.fromhex(self.headers.get("X-Yuki-Signature", "")))
+        except (TypeError, ValueError):
+            return self._reject_unread(401, "missing or invalid promotion authorization")
+        if abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
+            return self._reject_unread(401, "expired promotion authorization")
+        coordinator = self.server.coordinator
+        if coordinator.node.is_banned(account):
+            return self._reject_unread(403, "account is banned")
+        with coordinator.node.store.read() as conn:
+            _, registry = coordinator.node._load(conn)
+            if not registry.exists(account):
+                return self._reject_unread(401, "account is not registered")
+            public = registry.account(account).public_key
+        from .crypto.hybrid import verify
+        try:
+            verify(public, promote_message(stamp), signature, ctx=PROMOTE_CONTEXT)
+        except ValueError:
+            return self._reject_unread(401, "promotion signature does not match the account key")
+        if length:
+            self._read_body(length)
+        return self._promote_pending()
 
     def _post_result(self):
         """Authenticate from headers, then bound, then (only then) read the body.
@@ -1521,6 +1678,28 @@ def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_
                                              key_pair=wallet.key_pair(key_version)).signature
     payload["signature"] = signature.to_bytes().hex()
     atomic_blob(result_path, json.dumps(payload, sort_keys=True).encode())
+    evidence_bytes = base64.b64decode(payload["evidence"], validate=True)
+    checkpoint_bytes = base64.b64decode(payload["checkpoint"], validate=True)
+    commit_stamp = int(time.time())
+    commit_signature = wallet.key_pair(key_version).sign(
+        commitment_message(assignment_digest, digest(checkpoint_bytes),
+                           digest(evidence_bytes), commit_stamp), ctx=COMMIT_CONTEXT)
+    commit_headers = {
+        "Content-Type": "application/json",
+        "X-Yuki-Account": wallet.address().hex(),
+        "X-Yuki-Time": str(commit_stamp),
+        "X-Yuki-Signature": commit_signature.to_bytes().hex(),
+    }
+    if lan_token is not None:
+        commit_headers[LAN_TOKEN_HEADER] = lan_token
+    commit_request = Request(
+        base + "/text-commit",
+        data=json.dumps({"assignment_digest": assignment_digest,
+                         "checkpoint_sha256": digest(checkpoint_bytes),
+                         "evidence_sha256": digest(evidence_bytes)}).encode(),
+        headers=commit_headers)
+    with urlopen(commit_request, timeout=timeout, context=tls_context) as response:
+        json.loads(response.read())
     receipt = json.loads(call("/text-result", payload))
     accepted_statuses = ("audited_pass", "pending_review")
     if (receipt.get("assignment_digest") != assignment_digest
