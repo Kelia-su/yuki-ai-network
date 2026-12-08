@@ -1,0 +1,224 @@
+# Audit economy and recovery: proposed rules
+
+Status: **proposal, no code changed by this document.**  It records the rules agreed in
+discussion so the whitepaper, the coordinator and the tests can be changed against a
+fixed target.
+
+## 1. Chain time
+
+| Rule | Value |
+| --- | --- |
+| Day boundary | `day = floor(timestamp / 864)` |
+| Seconds per block (reference) | 864 (14 min 24 s) |
+| Blocks per day | **nominal** 100; production is on demand, so a day may have 80 or 130 |
+| Daily issuance cap | `D(m) = max(1000 × 0.98^(m-1), 50)` per natural day |
+| Enforcement | the sum of that day's sealed windows may not exceed `D(m)`; block count is not a cap |
+
+A day is a timestamp interval, not a block count.  A day with fewer blocks leaves part of
+`D(m)` unissued; a day with more blocks stops sealing at `D(m)`.  There is no forced
+production timer and no backfilling of missed blocks.
+
+## 2. Recovery window: four blocks
+
+This replaces the earlier 700-block idea.  Rewards are credited **pending** and become
+spendable after four blocks, which already matches `credits.CONFIRMATIONS = 4`.
+
+```
+block B     result submitted, reward credited as pending
+block B+1   audit assignment and challenge window open
+block B+2   challenge deadline
+block B+3   audit / canonical replay deadline, verdict recorded
+block B+4   reward unlocks; a proven fraud is slashed before unlocking
+```
+
+* A segment longer than **512 steps** cannot be replayed inside the window (about 37.5
+  CPU-minutes) and must be split.
+* Fraud discovered **after** block B+4 cannot claw the money back.  The account is still
+  banned and its unvested rewards forfeited.  This is the deliberate cost of keeping the
+  window at four blocks and must be stated in the whitepaper.
+* The seven-day appeal remains a **hearing** window for disputes; it does not extend the
+  monetary recovery window.  A successful late appeal can punish the account but not
+  reverse a released payout.
+
+## 3. Fee split and pools
+
+Gross issuance is split before distribution:
+
+```
+1%  protocol fee      -> treasury
+1%  audit pool        -> auditors
+98% work pool         -> training and inference, split dynamically
+```
+
+The work pool is one pool, not a separate solo pool.  Its training/inference split is
+frozen at the start of each UTC day from the previous seven days:
+
+```
+inference_share = clamp(base + k1 × training_queue_pressure + k2 × inference_latency_pressure,
+                        min_share, max_share)
+training_share  = 1 - inference_share
+```
+
+* shares are frozen before the day and never changed retroactively;
+* bounds and coefficients are governance parameters (starting band 5%–20% inference);
+* metrics come from coordinator observations, never from miner self-reports;
+* a single inference request is still served by one node; "no solo" means there is no
+  separate solo pool or solo allocation, not that a request is split across nodes.
+
+Unused audit-pool balance is returned pro rata to that day's training/inference workers,
+so the effective audit fee never becomes a slush fund.  If demand exceeds the pool, the
+per-task price falls pro rata; nothing is minted to cover it.
+
+## 4. Compute unit (CU)
+
+Training and auditing need one accounting unit:
+
+```
+1 CU = 1 reference GPU-second of canonical training
+training CU = measured GPU seconds
+audit CU    = measured audit CPU seconds / 63
+```
+
+The divisor 63 is the measured ratio for the Python reference implementation
+(141 CPU-seconds to replay a 32-step segment against 2.24 GPU-seconds to train it).  It is
+**versioned with the specification**; a faster canonical kernel changes the divisor and
+therefore a new spec version, never a silent retune.
+
+Reference capacity: one fully auditing 8-core CPU produces about 10,980 CU/day, roughly
+3.05 GPU-hours; one GPU-day is 24 GPU-hours.  Auditing cannot replace training at scale,
+which is why it is paid from a 1% pool rather than from the training pool.
+
+## 5. Audit demand and duty
+
+```
+W_mature, W_new : work CU accepted in the day
+q               : mature spot-check rate, 1%
+D_audit         = q × W_mature + 1.0 × W_new + dispute_replays
+```
+
+* every audit task is priced in CU, not in "one task";
+* a new account's work is fully replayed (`q = 1`) until it matures;
+* disputes add replay demand and are paid from the same pool at the same task price.
+
+### Duty by phase
+
+| Phase | Own results | Audit duty |
+| --- | --- | --- |
+| New (first 20 accepted works) | `q = 1` | 3 tasks/day fixed, concurrency 1 |
+| Growing (20–100 works) | `q = 10%` | `max(1, work_cu / 10)` tasks/day |
+| Mature | `q = 1%` | proportional share of `D_audit`, minimum 3/day |
+
+Only mature accounts accrue proportional debt.  New-account demand is carried by mature
+accounts through the `D_audit` formula, which is why the audit fee for a new account is
+higher (5% instead of 1% for its first 20 works) until it matures.
+
+### Duty ledger
+
+```
+audit_debt += accepted_work_cu × q_effective
+audit_debt -= audited_work_cu
+```
+
+Debt carries across days, has a cap, and blocks new training assignments when exceeded.
+The per-day minimum (3 tasks) is a floor, not a ceiling: a miner producing 38,500 work
+units/day owes about 385 audit units/day even though that costs only 0.63 CPU-cores.
+
+## 6. Pairing model A: junior primary, mature reviewer
+
+Every audit task assigned to a new/growing account is paired with a mature reviewer.
+
+```
+junior performs the replay
+senior reviews at least 20% of the junior's tasks and attests
+junior receives α × P
+senior receives (1 - α) × P
+```
+
+`P` is the task price in YUKI: `P = audit_pool / D_audit` (CU-normalised, with a floor and
+a cap).  A mature auditor working alone receives `P`.
+
+### Dynamic share α
+
+```
+α = clamp(0.2 + 0.6 × accuracy × min(1, audits / 50), 0.2, 0.8)
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `accuracy` | correct verdicts in the last 50 reviewed audits |
+| `audits` | completed audits |
+| `0.2` / `0.8` | floor and ceiling |
+| `50` | audits needed to reach the ceiling at 100% accuracy |
+
+Examples at `P = 0.5`:
+
+| Junior state | α | Junior gets | Reviewer gets |
+| --- | --- | --- | --- |
+| new | 0.20 | 0.10 | 0.40 |
+| 17 audits, 100% | 0.40 | 0.20 | 0.30 |
+| 25 audits, 100% | 0.50 | 0.25 | 0.25 |
+| 50 audits, 100% | 0.80 | 0.40 | 0.10 |
+| 50 audits, 90% | 0.74 | 0.37 | 0.13 |
+
+The owner's example is reproduced at α = 0.4: a 1 YUKI pool, two tasks at `P = 0.5`,
+junior gets 0.2 and the senior gets 0.3 (review) + 0.5 (solo task) = 0.8.
+
+### Senior obligations
+
+| Obligation | Requirement |
+| --- | --- |
+| Review | at least 20% of the junior's tasks, random selection |
+| Liability | a junior error the senior attested costs the senior its share and doubles its `q` |
+| Deadline | review finished by block B+3 |
+| Pairing | random; no self-pairing, no same device or IP |
+
+### Penalties
+
+| Event | Junior | Senior |
+| --- | --- | --- |
+| audit verdict wrong | α reset to 0.2; second error bans | share forfeited; `q` doubled |
+| review rate below 20% | — | share forfeited; three misses suspend |
+| collusion | ban and forfeit unvested rewards | ban and forfeit unvested rewards |
+| task incomplete by B+3 | task reassigned, no pay | — |
+
+## 7. Reference code mapping
+
+| Rule | Existing code | Change needed |
+| --- | --- | --- |
+| four-block unlock | `credits.CONFIRMATIONS = 4` | keep; wire credits into node reconciliation |
+| day = timestamp // 864 | `chain.BLOCKS_PER_DAY`, `chain.SECONDS_PER_BLOCK` | already present |
+| fee split 1% + 1% | `issuance`, `settlement` | add audit-pool account and split |
+| audit units | `text_work` work units | add CU conversion and versioned divisor |
+| pairing / α | `replica_protocol`, new module | implement ledger and assignment |
+| duty ledger | new | implement debt accrual and cap |
+
+The earlier `reputation.py` (0.9^n strikes, 700-block recovery, 5-block escrow) is
+**superseded** by this document and should not be wired into settlement.
+
+## 8. Whitepaper changes required
+
+1. §14.5: fee becomes 1% protocol + 1% audit (98% work pool), with unused audit balance
+   returned.
+2. §16.4: add the audit-pool line to the distribution and reconciliation formula.
+3. §16A: remove the solo deployment pool; replace with one work pool and a dynamic
+   training/inference share.
+4. §16A.5: state that monetary recovery is four blocks, while the seven-day appeal is a
+   hearing window that cannot reverse a released payout.
+5. Add the CU definition and the versioned audit/GPU divisor.
+6. Add the junior/senior pairing, α formula and penalties.
+
+## 9. Open parameters
+
+| Parameter | Starting value |
+| --- | --- |
+| `alpha_min` / `alpha_max` | 0.2 / 0.8 |
+| `ramp_audits` | 50 |
+| `accuracy_window` | 50 |
+| `senior_review_rate` | 0.2 |
+| minimum mature duty | 3 tasks/day |
+| new-account audit fee | 5% for first 20 works |
+| inference share band | 5%–20% |
+| max segment for four-block recovery | 512 steps |
+| audit divisor (spec v1) | 63 |
+
+Every parameter above is a governance value, not a constant of the code.
