@@ -4,10 +4,10 @@ Three categories, kept separate on purpose.  A feature that exists but has not
 been exercised end to end does not belong in the first category, and a research
 question does not belong in the second.
 
-Current baseline: commit `fb7a78d`. The working tree is clean and
+Current baseline: commit `52578ca`. The working tree is clean and
 `pyflakes src scripts tests` reports nothing.
 
-Current suite (2026-12-09): **506 passed in 254 seconds**, single-host CPU,
+Current suite (2026-12-09): **508 passed in 242 seconds**, single-host CPU,
 temporary files on local D:. CI runs the same command on every push; the last code-bearing
 commit before this documentation update was green. The 2026-12-06 training work was committed as
 `8546d07`; the node launcher, miner, dispatch and file-retry layer followed in
