@@ -236,6 +236,7 @@ Yuki 不是在解决“如何训练更大的模型”，而是在解决：
 - 白皮书: [docs/whitepaper-v0.7-en.md](whitepaper-v0.7-en.md)
 - 实现状态: [docs/STATUS.md](STATUS.md)
 - 常见问题: [docs/faq-zh.md](faq-zh.md)
+- 异卡候选排名实验: [docs/experimental-candidate-ranking.md](experimental-candidate-ranking.md)
 - 3 卡测试: [docs/three-gpu-block-test.md](three-gpu-block-test.md)
 - 审计经济: [docs/audit-economy-protocol.md](audit-economy-protocol.md)
 - 传播包: [docs/launch-kit-zh.md](launch-kit-zh.md)

@@ -122,7 +122,28 @@ worker 在上传结果前先签名承诺 checkpoint 和 evidence 的摘要。
 
 不需要买任何东西。
 
-## 15. 下一步是什么？
+## 15. 如果现在只能做异卡哈希 + 最小 loss，怎么办？
+
+可以做一个**明确标注为实验**的候选排名，但不要把它叫“审计”：
+
+```bash
+python scripts/candidate_ranking.py \
+  --corpus corpus.txt \
+  --checkpoint 3070=out-3070/result.pt \
+  --checkpoint 5060-win=out-5060/result.pt
+```
+
+它做三件事：
+
+1. 检查 checkpoint 的 step、config、corpus
+2. 记录每份 checkpoint 的 SHA256
+3. 在固定验证集上重新计算 validation loss，按 loss 排序
+
+它不证明训练路径正确，也不能直接用于结算。
+
+详见：[实验：跨卡候选排名](experimental-candidate-ranking.md)。
+
+## 16. 下一步是什么？
 
 优先级大致是：
 
