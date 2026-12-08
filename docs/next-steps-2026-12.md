@@ -46,9 +46,22 @@ and any transfer that spent the reward.
 
 ## Ordered next steps
 
-1. **Deployment pool settlement** (weeks). Schema version 3 already keys windows by
-   pool. What is missing is sealing with a `pool` argument and a decision on whether
-   freeze and revert act per pool; `whitepaper §16A.7` records the intended split.
+1. **Deployment pool settlement** (days). Sealing takes a `pool` argument and schema 7
+   tags works with it, but the pool has **two names**: the database says `deployment`
+   while `issuance.PoolShares` says `inference`. They are the same pool, and
+   `PoolShares` requires the two shares to sum to one, so the fix is to rename the
+   database value rather than add a third share:
+
+   * migration 8: rewrite `pool = 'deployment'` to `'inference'` in `works`,
+     `rewards`, `sealed_windows` and `treasury_payouts`, and rebuild `works` so its
+     CHECK reads `('training', 'inference')`;
+   * the seal validation and tests follow that rename;
+   * a two-pool test needs a node configured with `PoolShares.post_inference()`,
+     because at L0 the inference share is zero and that pool has no budget to seal.
+
+   Until then the deployment pool can be sealed in principle but every attempt hits
+   the missing `inference` mapping, which is why this is the first task rather than a
+   footnote.
 2. **Worker stake** (weeks). A bond that outlives one work is the prerequisite for any
    post-seal penalty and therefore for sampling.
 3. **Concurrency benchmark in CI** (days). The current harness is sequential; the
