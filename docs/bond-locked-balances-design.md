@@ -1,3 +1,7 @@
+> Superseded for challenges: the 1-YUKI challenge deposit was removed and the
+> challenge route no longer calls lock_bond/release_bond. This document is kept
+> for the generic bond ledger and the local-vs-consensus trade-off.
+
 # Locked balances: the design that bonds need
 
 A challenge bond is coins a worker cannot spend until the dispute resolves. The

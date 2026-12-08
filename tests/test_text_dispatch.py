@@ -1636,7 +1636,7 @@ def test_sealed_between_precheck_and_insert_returns_409_no_replay(tmp_path, fixt
         stop(context)
 
 
-def test_startup_releases_a_challenge_bond_without_a_record(tmp_path, fixture):
+def test_startup_releases_a_legacy_bond_without_a_record(tmp_path, fixture):
     """A crash between locking and recording must not lock the challenger forever."""
     context = setup(tmp_path, fixture)
     try:
