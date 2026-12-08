@@ -129,6 +129,7 @@ token alike; the token check remains as a second factor.
 | `YUKI_AUDIT_BUDGET_SECONDS` | 3600 | CPU seconds one account may consume on replay per epoch (0 disables) |
 | `YUKI_AUDIT_RATE` | 1.0 | fraction replayed when trust mode is on; 1.0 replays everything |
 | `YUKI_TRUST_UNSAMPLED` | 0 | testnet trust mode: skip replay for unsampled results after commitment and shape checks |
+| `YUKI_TRUST_CROSS_BACKEND` | 0 | testnet experiment: accept a backend-mismatched result as trusted, never as a replay verdict |
 | `YUKI_REQUIRE_COMMITMENT` | 0 | require a signed `/text-commit` before a result (set 1 in production) |
 
 | `YUKI_LAN_TOKEN_FILE` | unset | required for LAN mode; the server refuses to start without it |
@@ -296,6 +297,19 @@ past it, which keeps its rewards pending - and therefore challengeable - for the
 whole appeal window. Default is 0, which seals immediately.
 
 
+
+## Cross-backend trust (testnet experiment)
+
+`YUKI_TRUST_CROSS_BACKEND=1` is narrower than trust mode.  A result from the
+coordinator's own backend is still replayed normally.  Only a result that raises
+`BackendMismatch` is stored as audited with a `trusted-sample:` digest, after the
+commitment, signature, evidence-shape and checkpoint-digest checks.  It is never
+labelled as a replay pass.
+
+This is how the 3070 coordinator accepted a 5060 result in the same settlement
+window.  It is a testnet bridge for heterogeneous hardware, not proof of correct
+training; a matching-backend replay or replica comparison is still required for a
+real audit.
 
 ## Trust mode (testnet only)
 

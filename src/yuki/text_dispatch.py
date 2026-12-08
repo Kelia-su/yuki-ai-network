@@ -408,6 +408,7 @@ class TextCoordinator:
         self.challenge_slots = threading.BoundedSemaphore(self.challenge_slot_count)
         self.audit_rate = float(os.environ.get("YUKI_AUDIT_RATE", "1.0") or 1.0)
         self.trust_unsampled = os.environ.get("YUKI_TRUST_UNSAMPLED", "0") == "1"
+        self.trust_cross_backend = os.environ.get("YUKI_TRUST_CROSS_BACKEND", "0") == "1"
         if not 0.0 < self.audit_rate <= 1.0:
             raise DispatchError("YUKI_AUDIT_RATE must be in (0, 1]")
         self._audit_gate = threading.BoundedSemaphore(self.audit_parallel)
@@ -738,9 +739,9 @@ class TextCoordinator:
                         "result does not match the checkpoint commitment")
             elif self.require_commitment:
                 raise DispatchConflict("this coordinator requires a checkpoint commitment")
-            elif self.trust_unsampled:
+            elif self.trust_unsampled or self.trust_cross_backend:
                 raise DispatchConflict(
-                    "trusted sampling requires a checkpoint commitment")
+                    "trusted operation requires a checkpoint commitment")
             share = Share(account=assignment.account, task_id=assignment.task_id,
                 spec_digest=assignment.digest, work_unit_id=assignment.work_unit_id,
                 tokens=assignment.work_units, evidence_digest=bytes.fromhex(digest(evidence)), device=assignment.device)
@@ -837,12 +838,16 @@ class TextCoordinator:
                         auditor_dir=run / "auditor", settlement_day=row["settlement_day"],
                         window_id=row["window_id"], result_checkpoint_path=checkpoint_path)
                 except text_work.BackendMismatch as exc:
-                    # Honest work, wrong auditor.  Store it for a later replay rather
-                    # than rejecting a result this node cannot judge.
+                    # Honest work, wrong auditor.  By default store it for a later
+                    # replay.  In an explicit cross-backend trust experiment, accept
+                    # it as trusted (never as a replay verdict).
                     result = self.node.record_pending_review_work(
                         assignment, evidence_bytes=evidence, signed_share=signed,
                         public_key=public, settlement_day=row["settlement_day"],
-                        window_id=row["window_id"], reason=str(exc))
+                        window_id=row["window_id"], reason=str(exc),
+                        trusted=self.trust_cross_backend)
+                    if self.trust_cross_backend:
+                        result["trusted"] = True
                 result = dict(result)
                 result["sampled"] = sampled
                 _log_audit_stats(self.runtime, result)
