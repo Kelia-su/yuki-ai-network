@@ -9,11 +9,16 @@ from yuki.replica_protocol import (
     Assignment,
     ReplicaError,
     Reveal,
+    adjudicate,
     arbitrate,
     assign_replicas,
     compare_deltas,
     evaluate,
     make_commitment,
+    minimum_bond,
+    plausibility_check,
+    spot_check_selected,
+    validate_bond_policy,
 )
 
 
@@ -112,3 +117,103 @@ def test_arbitration_refuses_a_consensus():
     verdict = compare_deltas([[1.0], [1.0]], steps=32, atol=1e-4)
     with pytest.raises(ReplicaError, match="needs no arbitration"):
         arbitrate(assignment, verdict, ["alice", "bob"], bond=Decimal("1"))
+
+
+# -- layer 1: plausibility ---------------------------------------------------
+
+def test_plausibility_rejects_an_all_zero_delta():
+    report = plausibility_check([0.0] * 16)
+    assert not report.ok
+    assert "zero" in report.reason
+
+
+def test_plausibility_rejects_non_finite_values():
+    assert not plausibility_check([1.0, float("nan")]).ok
+
+
+def test_plausibility_rejects_an_all_zero_optimizer_state():
+    report = plausibility_check([0.1, -0.2], optimizer_state=[0.0] * 8)
+    assert not report.ok
+    assert "optimizer" in report.reason
+
+
+def test_plausibility_accepts_a_normal_delta():
+    assert plausibility_check([0.01, -0.02, 0.03]).ok
+
+
+# -- layer 2: spot-check scheduling ------------------------------------------
+
+def test_spot_check_rate_boundaries():
+    assert not spot_check_selected("segment-1", 0.0)
+    assert spot_check_selected("segment-1", 1.0)
+
+
+def test_spot_check_is_deterministic_and_roughly_frequent():
+    selected = sum(spot_check_selected(f"segment-{index}", 0.1, seed=b"beacon")
+                   for index in range(2000))
+    assert 120 <= selected <= 280          # 10% with generous slack
+    assert spot_check_selected("segment-1", 0.1, b"x") == spot_check_selected(
+        "segment-1", 0.1, b"x")
+
+
+# -- layer 3: bond policy ----------------------------------------------------
+
+def test_minimum_bond_matches_the_formula():
+    from decimal import Decimal
+    assert minimum_bond(Decimal("100"), 0.01) == Decimal("9900")
+
+
+def test_bond_policy_rejects_a_bond_that_lets_fraud_pay():
+    from decimal import Decimal
+    with pytest.raises(ReplicaError, match="not above the required"):
+        validate_bond_policy(Decimal("100"), 0.01, Decimal("1000"))
+
+
+def test_bond_policy_accepts_a_sufficient_bond():
+    from decimal import Decimal
+    required = validate_bond_policy(Decimal("100"), 0.01, Decimal("10000"))
+    assert required == Decimal("9900")
+
+
+# -- combined adjudication ---------------------------------------------------
+
+def _honest_setup(assignment):
+    deltas = {worker: (1.0, 2.0) for worker in assignment.replicas}
+    nonces = {worker: bytes([index + 1]) * 16
+              for index, worker in enumerate(assignment.replicas)}
+    commitments = {worker: make_commitment(worker, assignment.work_key, deltas[worker],
+                                           nonces[worker])
+                   for worker in assignment.replicas}
+    reveals = [Reveal(worker, deltas[worker], nonces[worker])
+               for worker in assignment.replicas]
+    return commitments, reveals
+
+
+def test_adjudication_accepts_consensus_without_a_spot_check():
+    assignment = assign_replicas("segment-1", ["alice", "bob", "carol"], 3)
+    commitments, reveals = _honest_setup(assignment)
+    result = adjudicate(assignment, 32, commitments, reveals, spot_check_rate=0.0)
+    assert result.status == "accepted"
+    assert not result.needs_cpu
+
+
+def test_adjudication_sends_an_accepted_consensus_to_a_spot_check():
+    assignment = assign_replicas("segment-1", ["alice", "bob", "carol"], 3)
+    commitments, reveals = _honest_setup(assignment)
+    result = adjudicate(assignment, 32, commitments, reveals, spot_check_rate=1.0)
+    assert result.status == "spot_check"
+    assert result.needs_cpu
+
+
+def test_adjudication_turns_zero_deltas_into_a_dispute():
+    assignment = assign_replicas("segment-1", ["alice", "bob", "carol"], 3)
+    deltas = {worker: (0.0, 0.0) for worker in assignment.replicas}
+    nonces = {worker: b"n" * 16 for worker in assignment.replicas}
+    commitments = {worker: make_commitment(worker, "segment-1", deltas[worker],
+                                           nonces[worker])
+                   for worker in assignment.replicas}
+    reveals = [Reveal(worker, deltas[worker], nonces[worker])
+               for worker in assignment.replicas]
+    result = adjudicate(assignment, 32, commitments, reveals, spot_check_rate=0.0)
+    assert result.status == "dispute"
+    assert any("zero" in reason for reason in result.reasons)

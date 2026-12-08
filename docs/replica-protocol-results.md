@@ -105,3 +105,55 @@ may only be an escalation trigger, never the judge.
   protocol core, not the integration.
 * The colleague review (Claude/Gemini) is queued; their answers will be appended when
   they arrive rather than summarised from imagination.
+
+## The three defence layers, implemented
+
+### Layer 1 - cheap plausibility before comparison
+
+`plausibility_check(delta, min_norm, optimizer_state, loss_trace)` rejects what costs
+nothing to reject:
+
+* an empty delta, a non-finite value, or a norm at or below `min_norm` (the all-zero
+  matrix);
+* an optimizer state that is entirely zero, which cannot come from a real update;
+* a loss trace that claims a decrease while the delta is zero.
+
+This is a filter, not a proof: adding `1e-6` of noise passes it. Its purpose is to keep
+trivial junk out of the audit queue and to make the cheapest attack cost a bond instead
+of a replay.
+
+### Layer 2 - deterministic spot-check of accepted consensus
+
+`spot_check_selected(work_key, rate, seed)` hashes `(seed, work_key, "spot-check")` and
+compares the draw against `rate * 2^256`. The selection is unpredictable before the seed
+is fixed and reproducible afterwards, so a colluding group cannot know which of its
+segments will be replayed, and a verifier can prove which ones should have been.
+
+The residual fraud probability is `p^k * (1 - q)`; the bond, not the spot-check, has to
+make that unprofitable.
+
+### Layer 3 - bond sizing that makes fraud negative expected value
+
+Expected profit of a fabricated consensus is `(1 - q) * reward`; expected loss is
+`q * bond`. Requiring the loss to dominate gives:
+
+```
+bond > reward * (1 - q) / q        minimum_bond(reward, q)
+```
+
+`validate_bond_policy` refuses a configuration below that line rather than accepting a
+network that is cheap to attack. Example: a 1% spot-check on a 100 YUKI reward requires a
+bond above 9,900 YUKI.
+
+### Combined adjudication
+
+`adjudicate(...)` runs the layers in order and returns one of three statuses:
+
+| Status | Meaning | CPU needed |
+| --- | --- | --- |
+| `accepted` | plausible and all replicas agree, not selected for a spot-check | no |
+| `spot_check` | plausible and all agree, selected for replay | yes |
+| `dispute` | implausible submission, disagreement or ambiguity | yes |
+
+The ordering matters: degenerate submissions never reach the comparison, a disagreement
+never reaches a spot-check, and only `accepted` avoids the CPU entirely.
