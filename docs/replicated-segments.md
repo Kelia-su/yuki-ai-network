@@ -10,6 +10,7 @@ deterministic):
 | --- | --- | --- | --- |
 | 1 step | 1.09e-06 | (whole segment missing) | trivially separable |
 | 32 steps | 1.36e-05 | 6.44e-04 | separable, ~47x |
+| 64 steps | 1.85e-05 | (not measured; ~ same order) | separable, 5.4x below 1e-4 |
 | 128 steps | 2.57e-04 | 2.55e-03 | separable, ~10x |
 | 512 steps | 8.43e-03 | 9.18e-03 | **not separable** |
 
