@@ -160,3 +160,32 @@ kernels, which this project does not have. The interpreter at
 What CPU still does, because it is good at it: structural checks before a replay
 (signatures, digests, checkpoint shapes), coordination and the ledger, data
 preparation, and auditing CPU units if any are ever produced by a drill.
+
+## The same card on two operating systems is not one backend
+
+The trial had two RTX 5060 machines: 101 on Windows and 154 on Linux, both with
+`torch 2.10.0+cu128`, CUDA 12.8, cuDNN 91002 and capability 12.0 - identical
+fingerprints before this was found. A work trained on 154 was promoted on 154 with
+`max_abs` 0.0. A work trained on 101 was submitted to the same coordinator copy and
+failed promotion with:
+
+```
+pending work replay rejected: worker optimizer state does not match replay:
+optimizer_state['state'][0]['exp_avg']: 8 elements outside tolerance
+```
+
+Nothing was tampered with. Windows and Linux wheels are different binaries, and the
+same operations choose slightly different kernels; the divergence shows up in the
+optimizer's `exp_avg` at the level of a few ulps. The old fingerprint called those two
+machines interchangeable, which would have punished an honest worker as a cheater.
+
+The fingerprint now includes `sys.platform`. After deploying it, the same promotion
+sweep reports `backend mismatch ...` and marks the work **skipped**, not failed: the
+two 5060s are honest but cannot audit each other. Cross-machine auditing therefore
+requires the same platform and toolchain, not just the same GPU model. A fleet that
+wants one audit market has to standardise the environment, or accept one market per
+platform.
+
+This is a real constraint on "the whole network shares one audit pool": the audit pool
+splits by OS and wheel build, and the number of works that can be audited by any given
+node is smaller than "every GPU node" suggests.

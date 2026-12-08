@@ -509,6 +509,11 @@ def backend_fingerprint(device: str | None = "cpu") -> dict:
     name = str(resolved)
     info: dict = {
         "device": name,
+        # The same card on Windows and Linux does not reproduce bitwise: the wheels
+        # are different binaries, and 101 versus 154 differed by a few ulps in the
+        # optimizer state.  The platform is part of the backend identity so those two
+        # are never treated as interchangeable auditors.
+        "platform": sys.platform,
         "torch": str(torch.__version__),
         "cuda": None,
         "cudnn": None,
