@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yuki AI Network — 可复核的分布式 AI 训练</title>
+<meta name="description" content="Yuki 是一个研究中的分布式 AI 训练测试网：普通 GPU 训练固定片段，审计者重放并比对结果，只结算可复核的训练。">
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #111820;
+    --line: #223040;
+    --text: #e8eef5;
+    --muted: #9fb0c3;
+    --accent: #6ee7b7;
+    --accent2: #7dd3fc;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(1200px 600px at 20% -10%, #123044 0%, var(--bg) 55%);
+    color: var(--text);
+    font: 16px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", sans-serif;
+  }
+  a { color: var(--accent2); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1060px; margin: 0 auto; padding: 0 24px; }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 22px 0; border-bottom: 1px solid var(--line);
+  }
+  .logo { font-weight: 800; letter-spacing: .5px; font-size: 18px; }
+  .logo span { color: var(--accent); }
+  nav a { color: var(--muted); margin-left: 18px; font-size: 14px; }
+  nav a:hover { color: var(--text); }
+  .hero { padding: 86px 0 56px; }
+  .badge {
+    display: inline-block; border: 1px solid var(--line); border-radius: 999px;
+    padding: 4px 12px; color: var(--muted); font-size: 13px; margin-bottom: 22px;
+  }
+  h1 { font-size: clamp(34px, 5vw, 58px); line-height: 1.15; margin: 0 0 20px; letter-spacing: -1px; }
+  h1 em { font-style: normal; color: var(--accent); }
+  .lead { font-size: clamp(17px, 2vw, 21px); color: var(--muted); max-width: 780px; }
+  .actions { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 34px; }
+  .btn {
+    display: inline-block; border-radius: 10px; padding: 12px 20px;
+    background: var(--accent); color: #062018; font-weight: 700;
+  }
+  .btn.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  .btn:hover { text-decoration: none; filter: brightness(1.05); }
+  .grid { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  .card {
+    background: linear-gradient(180deg, var(--panel), #0d141c);
+    border: 1px solid var(--line); border-radius: 14px; padding: 22px;
+  }
+  .card h3 { margin: 0 0 8px; font-size: 17px; }
+  .card p { margin: 0; color: var(--muted); font-size: 14.5px; }
+  section { padding: 54px 0; border-top: 1px solid var(--line); }
+  h2 { font-size: clamp(24px, 3vw, 34px); margin: 0 0 12px; letter-spacing: -.5px; }
+  .sub { color: var(--muted); margin: 0 0 28px; max-width: 760px; }
+  .flow { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-top: 26px; }
+  .step { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: #0e151d; }
+  .step b { color: var(--accent); display: block; margin-bottom: 6px; }
+  .step span { color: var(--muted); font-size: 14px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 18px; font-size: 14.5px; }
+  th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  .ok { color: var(--accent); }
+  .partial { color: var(--warn); }
+  .no { color: #f87171; }
+  .quote {
+    border-left: 3px solid var(--accent); padding: 8px 0 8px 18px;
+    color: var(--text); font-size: 18px; margin: 26px 0;
+  }
+  footer { padding: 36px 0 60px; color: var(--muted); font-size: 13.5px; }
+  .warnbox {
+    border: 1px solid #4a3410; background: #1a1408; color: #f5d38a;
+    border-radius: 12px; padding: 16px 18px; font-size: 14px;
+  }
+  code { background: #0a1118; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">Yuki <span>AI Network</span></div>
+    <nav>
+      <a href="https://github.com/Kelia-su/yuki-ai-network">GitHub</a>
+      <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/whitepaper-v0.7-en.md">Whitepaper</a>
+      <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/faq-zh.md">FAQ</a>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <div class="badge">研究型测试网 · 不是主网 · 测试币无价值</div>
+    <h1>让普通 GPU 的训练结果<br><em>可以被复核</em></h1>
+    <p class="lead">
+      Yuki 把训练切成最多 256 步的小片段。Worker 提交模型增量和 checkpoint，
+      审计者从同一基线独立重放，逐元素比对。不能复现的结果，不能结算。
+    </p>
+    <div class="actions">
+      <a class="btn" href="https://github.com/Kelia-su/yuki-ai-network">来 GitHub 挑问题</a>
+      <a class="btn secondary" href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/public-intro-zh.md">读 5 分钟简介</a>
+    </div>
+  </div>
+</div>
+
+<section>
+  <div class="wrap">
+    <h2>为什么需要它</h2>
+    <p class="sub">
+      分布式训练通常假设参与者是诚实的。Yuki 只问一个更窄的问题：
+      如果训练发生在互不信任的机器上，网络怎么知道对方真的训练了？
+    </p>
+    <div class="grid">
+      <div class="card"><h3>不是投票</h3><p>不是“多数节点说它对”。默认模式下，每个结果都要从基线重放。</p></div>
+      <div class="card"><h3>不是零知识证明</h3><p>重放是现在能跑、能测试、能抓假的做法；更强的证明仍是研究问题。</p></div>
+      <div class="card"><h3>不是 GPU 市场</h3><p>没有算力买卖撮合。这里先解决“训练结果如何被确认”。</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>它怎么工作</h2>
+    <p class="sub">一个片段绑定基线、语料、配置和步数；结果必须能被同一个后端重放出来。</p>
+    <div class="flow">
+      <div class="step"><b>1 · 训练</b><span>Worker 在自己的 GPU 上训练固定片段，最多 256 步。</span></div>
+      <div class="step"><b>2 · 提交</b><span>提交 evidence、checkpoint、loss 轨迹和签名，并先做 checkpoint 承诺。</span></div>
+      <div class="step"><b>3 · 重放</b><span>审计者从同一基线重新训练，比对 delta、checkpoint 和 AdamW 状态。</span></div>
+      <div class="step"><b>4 · 结算</b><span>通过后进入结算窗口，4 个区块后奖励确认；不能复现则拒绝。</span></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>三卡测试：不完美的真实结果</h2>
+    <p class="sub">RTX 3070 + 两张 RTX 5060，真实局域网。三张卡都完成训练并提交。</p>
+    <table>
+      <thead><tr><th>卡</th><th>结果</th><th>原因</th></tr></thead>
+      <tbody>
+        <tr><td>RTX 3070</td><td class="ok">audited_pass</td><td>与协调端同后端，重放通过</td></tr>
+        <tr><td>RTX 5060 Windows</td><td class="partial">pending_review</td><td>3070 无法重放 5060 后端</td></tr>
+        <tr><td>RTX 5060 Linux</td><td class="partial">pending_review</td><td>后端和平台指纹都不同</td></tr>
+      </tbody>
+    </table>
+    <p class="quote">这不是“三卡成功”，而是暴露了真正的问题：异构 GPU 需要匹配的审计者。</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>现在到哪一步</h2>
+    <table>
+      <tbody>
+        <tr><td>本地测试网、账户、签名、转账、单生产者出块</td><td class="ok">可用</td></tr>
+        <tr><td>文本训练片段、checkpoint、evidence</td><td class="ok">可用</td></tr>
+        <tr><td>同后端重放审计</td><td class="ok">可用</td></tr>
+        <tr><td>1% + 1% + 4% 审计经济、4 块确认</td><td class="ok">可用</td></tr>
+        <tr><td>挑战、重放、封号</td><td class="ok">可用</td></tr>
+        <tr><td>异构 GPU 匹配审计</td><td class="partial">未解决</td></tr>
+        <tr><td>公网 HTTPS 接入</td><td class="partial">需 VPN 或反代</td></tr>
+        <tr><td>P2P 共识、公开主网、代币发行</td><td class="no">没有</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>怎么参与</h2>
+    <div class="grid">
+      <div class="card"><h3>跑一遍</h3><p><code>python -m yuki demo</code><br>本地账户、转账、结算、最终性。</p></div>
+      <div class="card"><h3>读白皮书</h3><p>更喜欢“这个假设不成立”，而不是“看起来很厉害”。</p></div>
+      <div class="card"><h3>有 GPU</h3><p>帮我们测试异构审计、重放容差和吞吐。</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="warnbox">
+      <b>诚实边界：</b>当前是研究原型，中心化协调端，单生产者出块，没有独立安全审计。
+      没有代币发行、没有空投、没有主网、没有聊天服务。测试 YUKI 没有价值。
+      重放通过只证明片段可复现，不证明模型收敛或数据合法。
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    Yuki AI Network · 研究型测试网 ·
+    <a href="https://github.com/Kelia-su/yuki-ai-network">GitHub</a> ·
+    <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/public-intro-en.md">English intro</a>
+  </div>
+</footer>
+</body>
+</html>

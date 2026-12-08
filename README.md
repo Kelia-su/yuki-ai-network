@@ -1,6 +1,21 @@
 # Yuki AI Network
 
-A proposed community-driven distributed AI training network.
+**Train small models on ordinary GPUs. Make each segment replayable.**
+
+Yuki is a research testnet for verifiable distributed AI training. Workers train fixed
+segments of at most 256 optimizer steps on their own GPUs; auditors replay the same
+segment from the same baseline and compare the model delta, checkpoint and optimizer
+state. A result that cannot be replayed cannot settle.
+
+- **Replay, not trust:** the default testnet audits every result.
+- **Audit is paid work:** current split is 1% protocol, 1% audit pool, 98% work;
+  a new account pays an additional 4% surcharge on its first 20 works.
+- **Consumer-GPU scale:** 256-step segments, one CU = one reference GPU-second.
+
+Read the short introduction: **[中文](docs/public-intro-zh.md)** | **[English](docs/public-intro-en.md)**.
+Questions: **[FAQ 中文](docs/faq-zh.md)**.
+For ready-to-publish posts and launch material, see the [launch kit](docs/launch-kit-zh.md).
+There is also a single-file [landing page](site/index.html) for GitHub Pages or a VPS.
 
 **Status: research, local training and native testnet prototypes.** This repository does not yet provide a verified production implementation, a live token issuance system, a public testnet, or an available chat service. Implementation and measured results are distinguished from proposed controls below.
 
