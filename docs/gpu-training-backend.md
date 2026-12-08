@@ -75,3 +75,41 @@ that hides it.
    batch=32`; the current `d_model=64` unit is a CPU unit).
 3. Only then: sampling, bounty and the second pool, which need a population of GPU
    workers to be meaningful.
+
+## End-to-end proof on this host
+
+A coordinator started with the CUDA torch environment advertises what it can replay:
+
+```
+GET /runtime -> backend {device: cuda, device_name: NVIDIA GeForce RTX 3070,
+                         torch: 2.10.0+cu128, cuda: 12.8, cudnn: 91002}
+```
+
+A task built with `make-task --device cuda` was registered, trained by a worker in the
+same CUDA environment, and submitted over HTTP. The coordinator replayed it on the GPU
+and answered `status: audited_pass`, `weight: 128`; the work row is `audited` with no
+reward until settlement. The same evidence audited from the CPU environment was
+refused with a backend-mismatch sentence, not a failed verdict.
+
+The worker now calls `/runtime` before downloading inputs or training, so a GPU result
+is never produced for an auditor that could not judge it. Two operational rules follow:
+
+* the coordinator must run the same torch build as the workers - the fingerprint
+  includes the torch version, and 2.15+cpu against 2.10+cu128 is a mismatch;
+* `make-task` inherits the baseline checkpoint's configuration, so the work unit size
+  is chosen when the baseline is trained, not at assignment time.
+
+## Work size, because a GPU must earn its place
+
+Measured steady-state, 1024 steps, d_model 256 / batch 32 / context 64: CPU 500 s
+against 49 s on a 3070. The same code at d_model 64 gives 112 s against 33 s - a GPU
+task at that size wastes the hardware. Until work units are built from a larger
+baseline, a GPU worker is honest but not economical.
+
+## What is still missing
+
+A work submitted to a coordinator that cannot run its backend is now refused *before
+training*, which is a clear refusal but not a payable state. A real `pending_review`
+status - the work is stored, the auditor is missing, and a later auditor may settle it
+- needs a schema change to the works status set and the settlement filters. That is
+the next step, together with a work unit large enough for the GPU to matter.

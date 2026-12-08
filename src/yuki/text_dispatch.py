@@ -484,7 +484,7 @@ class TextCoordinator:
         return {"assignment": json.loads(row["descriptor"]), "assignment_digest": row["assignment_digest"],
                 "baseline_sha256": row["baseline_sha"], "corpus_sha256": row["corpus_sha"],
                 "settlement_day": row["settlement_day"], "window_id": row["window_id"],
-                "mode": "loopback-audit-all-cpu"}
+                "mode": "loopback-audit-all-" + text_lm.backend_fingerprint(None)["device"]}
 
     def task(self, assignment_digest):
         checked_digest(assignment_digest)
