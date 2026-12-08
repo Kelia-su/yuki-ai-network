@@ -1029,6 +1029,10 @@ class TextDispatchHandler(NativeRequestHandler):
             return
         if self.path == "/challenge":
             return self._post_challenge()
+        if self.path == "/promote-pending":
+            if not self._lan_token_ok():
+                return
+            return self._promote_pending()
         if self.path != "/text-result":
             if self._lan_token_ok():
                 if self.path == "/register" and not self._admit(limits.register, client):
@@ -1037,6 +1041,71 @@ class TextDispatchHandler(NativeRequestHandler):
             return
         self._post_result()
 
+
+    def _promote_pending(self):
+        """Replay stored pending work and promote whatever this backend can audit.
+
+        A work waits here because the coordinator that accepted it could not run its
+        backend.  This sweep is the other half of that contract: run it on a node that
+        shares the worker's fingerprint and the work becomes settleable.  A mismatch
+        is reported as skipped, never as a failure - the worker did nothing wrong.
+        """
+        coordinator = self.server.coordinator
+        runtime = coordinator.runtime
+        with coordinator.node.store.read() as conn:
+            rows = conn.execute(
+                "SELECT work_id, task_id, result_digest FROM works "
+                "WHERE status = 'pending_review' ORDER BY work_id").fetchall()
+        promoted, skipped, failed = [], [], []
+        for row in rows:
+            work_id = str(row["work_id"])
+            run = runtime / "submissions" / uuid.uuid4().hex
+            run.mkdir(parents=True, exist_ok=True)
+            try:
+                with coordinator.node.store.read() as conn:
+                    task = conn.execute(
+                        "SELECT * FROM text_dispatch_tasks WHERE task_id = ?",
+                        (str(row["task_id"]),)).fetchone()
+                    share_row = conn.execute(
+                        "SELECT share_digest FROM work_shares WHERE work_id = ?",
+                        (work_id,)).fetchone()
+                if task is None or share_row is None:
+                    raise DispatchError("pending work has no stored descriptor or share")
+                assignment = assignment_from_dict(json.loads(task["descriptor"]))
+                public = HybridPublicKey.from_bytes(bytes.fromhex(str(task["public_key"])))
+                signed = SignedShare.from_bytes(
+                    coordinator._accepted_blob(str(share_row["share_digest"])))
+                evidence = coordinator._accepted_blob(str(row["result_digest"]))
+                header, _ = text_work.parse_evidence(evidence)
+                checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
+                checkpoint = coordinator._accepted_blob(checkpoint_sha)
+                baseline = coordinator.input_blob(str(task["baseline_sha"]))
+                corpus = coordinator.input_blob(str(task["corpus_sha"]))
+                checkpoint_path = run / "worker.pt"
+                atomic_blob(checkpoint_path, checkpoint)
+                baseline_path = run / "baseline.pt"
+                atomic_blob(baseline_path, baseline)
+                corpus_path = run / "corpus.txt"
+                atomic_blob(corpus_path, corpus)
+                outcome = coordinator.node.promote_pending_review_work(
+                    work_id, assignment=assignment, evidence_bytes=evidence,
+                    signed_share=signed, public_key=public,
+                    baseline_path=baseline_path, corpus_path=corpus_path,
+                    auditor_dir=run / "auditor",
+                    result_checkpoint_path=checkpoint_path)
+                if outcome.get("promoted"):
+                    promoted.append({"work_id": work_id, "audit": outcome.get("audit")})
+                else:
+                    skipped.append({"work_id": work_id,
+                                    "reason": str(outcome.get("reason", "not promoted"))})
+            except text_work.BackendMismatch as exc:
+                skipped.append({"work_id": work_id, "reason": str(exc)[:200]})
+            except Exception as exc:  # noqa: BLE001 - one bad work must not stop the sweep
+                failed.append({"work_id": work_id, "reason": str(exc)[:200]})
+            finally:
+                shutil.rmtree(run, ignore_errors=True)
+        return self.reply({"scanned": len(rows), "promoted": promoted,
+                           "skipped": skipped, "failed": failed})
 
     def _post_challenge(self):
         """A registered account disputes one accepted work by posting a bond.

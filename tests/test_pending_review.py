@@ -44,6 +44,8 @@ def _fixture(tmp_path):
                           treasury.public_key, network="yuki-testnet",
                           suite=SIGNATURE_SUITE))
     account = _registration(node, key)
+    # Settlement pays a treasury share, so the treasury account must be registered.
+    _registration(node, treasury)
     assignment = text_work.TextWorkAssignment(
         task_id="pending-1", account=account, config=cfg, corpus_sha256=corpus.sha256,
         baseline_file_sha256=text_lm.checkpoint_sha256(baseline),
@@ -145,3 +147,57 @@ def test_migration_9_rebuilds_a_version_8_works_table(tmp_path):
         assert "ix_works_task" in {
             row["name"] for row in conn.execute("PRAGMA index_list(works)")}
     store.close()
+
+
+def _store_pending(node, assignment, worker, share, key):
+    evidence = Path(worker.evidence_path).read_bytes()
+    result = node.record_pending_review_work(
+        assignment, evidence_bytes=evidence, signed_share=share, public_key=key.public_key,
+        settlement_day=0, window_id="w0", reason="backend mismatch")
+    return result, evidence
+
+
+def test_promotion_turns_pending_into_audited_and_settles(tmp_path):
+    node, assignment, worker, share, key, corpus_path, baseline_path = _fixture(tmp_path)
+    try:
+        stored, evidence = _store_pending(node, assignment, worker, share, key)
+        assert stored["work"]["status"] == "pending_review"
+        outcome = node.promote_pending_review_work(
+            stored["work"]["work_id"], assignment=assignment, evidence_bytes=evidence,
+            signed_share=share, public_key=key.public_key,
+            baseline_path=baseline_path, corpus_path=corpus_path,
+            auditor_dir=tmp_path / "promote-audit",
+            result_checkpoint_path=Path(worker.checkpoint_path))
+        assert outcome["promoted"] is True
+        assert outcome["work"]["status"] == "audited"
+        node.advance_test_clock(15)
+        node.resolve_disputes(0)
+        sealed = node.seal_training_window(0, "w0", window_cap=units_cap())
+        ids = [entry["work_unit_id"] for entry in sealed["manifest"]["entries"]]
+        assert stored["work"]["work_id"] in ids
+    finally:
+        node.store.close()
+
+
+def test_promotion_after_a_seal_is_refused(tmp_path):
+    node, assignment, worker, share, key, corpus_path, baseline_path = _fixture(tmp_path)
+    try:
+        stored, evidence = _store_pending(node, assignment, worker, share, key)
+        with node.store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO sealed_windows(day, window_id, pool, cap, manifest_version, "
+                "manifest_digest, sealed_digest, manifest_json, sealed_height, status) "
+                "VALUES(0, 'w0', 'training', '1', 1, 'd', 's', '{}', 0, 'sealed')")
+        with pytest.raises(Exception, match="sealed"):
+            node.promote_pending_review_work(
+                stored["work"]["work_id"], assignment=assignment, evidence_bytes=evidence,
+                signed_share=share, public_key=key.public_key,
+                baseline_path=baseline_path, corpus_path=corpus_path,
+                auditor_dir=tmp_path / "promote-audit2",
+                result_checkpoint_path=Path(worker.checkpoint_path))
+        with node.store.read() as conn:
+            row = conn.execute("SELECT status FROM works WHERE work_id = ?",
+                               (stored["work"]["work_id"],)).fetchone()
+            assert row["status"] == "pending_review"
+    finally:
+        node.store.close()

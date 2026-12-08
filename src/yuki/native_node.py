@@ -1420,6 +1420,79 @@ class NativeNode:
                 "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)).fetchone()
             return {"work": self._work_dict(row), "review_reason": reason, "idempotent": False}
 
+    def promote_pending_review_work(
+        self,
+        work_id: str,
+        *,
+        assignment,
+        evidence_bytes: bytes,
+        signed_share,
+        public_key,
+        baseline_path,
+        corpus_path,
+        auditor_dir,
+        result_checkpoint_path,
+        rtol: float = 1e-7,
+        atol: float = 1e-9,
+    ) -> dict:
+        """Replay a stored pending work and promote it to audited when it passes.
+
+        Only a caller that holds the archived bytes can call this, and the replay
+        itself checks that the auditor's backend matches the evidence.  A work is
+        promoted only inside its unsealed window: a late promotion would change a
+        denominator that settlement has already fixed.
+        """
+        from .text_work import TextWorkAssignment, audit_worker_result
+
+        if not isinstance(assignment, TextWorkAssignment):
+            raise NativeNodeError("assignment must be a TextWorkAssignment")
+        with self.store.read() as conn:
+            work = conn.execute(
+                "SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
+            if work is None:
+                raise NativeNodeError("unknown work")
+            if str(work["status"]) == "audited":
+                return {"work": self._work_dict(work), "promoted": False,
+                        "reason": "already audited"}
+            if str(work["status"]) != "pending_review":
+                raise NativeNodeError(f"work is {work['status']}, not pending review")
+        verdict = audit_worker_result(
+            assignment,
+            evidence_bytes=evidence_bytes,
+            signed_share=signed_share,
+            public_key=public_key,
+            baseline_path=baseline_path,
+            corpus_path=corpus_path,
+            auditor_dir=auditor_dir,
+            result_checkpoint_path=result_checkpoint_path,
+            rtol=rtol,
+            atol=atol,
+        )
+        if not verdict.passed:
+            raise NativeNodeError(f"pending work replay rejected: {verdict.reason}")
+        with self.store.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
+            if row is None:
+                raise NativeNodeError("unknown work")
+            if str(row["status"]) == "audited":
+                return {"work": self._work_dict(row), "promoted": False,
+                        "reason": "already audited"}
+            if str(row["status"]) != "pending_review":
+                raise NativeNodeError(f"work is {row['status']}, not pending review")
+            if conn.execute(
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
+                (int(row["settlement_day"]), str(row["window_id"]))).fetchone() is not None:
+                raise FreezeNotAllowed(
+                    "the settlement window is sealed; promotion would change a fixed denominator")
+            conn.execute(
+                "UPDATE works SET status = 'audited', audit_digest = ? WHERE work_id = ?",
+                (verdict.audit_digest, work_id))
+            promoted = conn.execute(
+                "SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
+            return {"work": self._work_dict(promoted), "promoted": True,
+                    "audit": verdict.to_dict()}
+
     def seal_training_window(
         self,
         day: int,

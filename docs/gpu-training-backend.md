@@ -106,13 +106,28 @@ against 49 s on a 3070. The same code at d_model 64 gives 112 s against 33 s - a
 task at that size wastes the hardware. Until work units are built from a larger
 baseline, a GPU worker is honest but not economical.
 
-## What is still missing
+## Pending review and promotion
 
-A work submitted to a coordinator that cannot run its backend is now refused *before
-training*, which is a clear refusal but not a payable state. A real `pending_review`
-status - the work is stored, the auditor is missing, and a later auditor may settle it
-- needs a schema change to the works status set and the settlement filters. That is
-the next step, together with a work unit large enough for the GPU to matter.
+A result whose backend the accepting coordinator cannot run is stored, not rejected.
+Schema 9 adds the `pending_review` status; the share is verified, the evidence and
+checkpoint are archived, no verdict is claimed and no reward exists, and settlement
+selects only `audited` rows.
+
+The other half is `POST /promote-pending`: a coordinator that does share the worker's
+fingerprint walks the stored work, replays it, and updates the row to `audited` with
+the real audit digest. A mismatch is reported as *skipped*, never as a failure, and a
+promotion is refused once the window is sealed, because settlement has already fixed
+the denominator.
+
+Verified on the demo runtime: a CPU coordinator stored a cuda result as
+`pending_review`; a GPU coordinator on the same host (torch 2.10.0+cu128, RTX 3070)
+promoted it, with `max_abs` exactly 0.0, and the row became `audited`. A node-level
+test also covers promotion after sealing being refused and the promoted work then
+appearing in the seal manifest.
+
+The audit mode string still reads `audit_all_cpu_test` in evidence and receipts. It is
+part of the assignment digest, so renaming it would invalidate stored descriptors; it
+is kept deliberately and should be renamed only together with a descriptor migration.
 
 ## A work unit at the size where a GPU matters
 
