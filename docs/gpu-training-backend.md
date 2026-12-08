@@ -113,3 +113,17 @@ training*, which is a clear refusal but not a payable state. A real `pending_rev
 status - the work is stored, the auditor is missing, and a later auditor may settle it
 - needs a schema change to the works status set and the settlement filters. That is
 the next step, together with a work unit large enough for the GPU to matter.
+
+## A work unit at the size where a GPU matters
+
+The tiny fixture proved the mechanism; a d_model 256 / batch 32 / context 64 unit
+proved the size. A fresh baseline was trained on the GPU, `make-task --device cuda`
+produced 4096 work units for two steps, the task was registered, and submission
+returned `audited_pass` with `weight: 4096` in 43.6 seconds round trip.
+
+That 43.6 seconds is almost all fixed cost - two torch starts, CUDA context creation,
+checkpoint serialization, ML-DSA signing - not the two training steps (about 100 ms on
+the GPU). The fixed cost is why step count matters: the GPU advantage only shows up
+when the segment is long enough to amortize the process and cryptography overhead.
+A production unit should be hundreds of steps, not two; the number here is a plumbing
+proof, not a benchmark.
