@@ -1,0 +1,81 @@
+# Canonical training, L1: a step that hashes the same on every device
+
+## The result
+
+One training step, written from a deliberately small set of operations, produces the
+**same SHA-256 weight hash** on four different execution environments:
+
+```
+CPU (Windows)    826379a58a6303ddaf15acce3c9486cc737a2a1bf585a4ba120c3a2739236fcc
+RTX 3070 (Windows)  826379a58a6303ddaf15acce3c9486cc737a2a1bf585a4ba120c3a2739236fcc
+RTX 5060 (Windows)  826379a58a6303ddaf15acce3c9486cc737a2a1bf585a4ba120c3a2739236fcc
+RTX 5060 (Linux)    826379a58a6303ddaf15acce3c9486cc737a2a1bf585a4ba120c3a2739236fcc
+```
+
+Same loss to the last bit as well. That is what "zero tolerance" means in practice: the
+auditor does not need a threshold, only an equality test.
+
+## How it was found
+
+The first attempt used PyTorch expressions unchanged and produced different hashes on
+CPU and GPU with an identical printed loss. Comparing every intermediate tensor bitwise
+located three operations that are not portable:
+
+| Operation | Bitwise across CPU/GPU | Why |
+| --- | --- | --- |
+| `add`, `sub`, `mul`, compare, `where`, bit-cast, integer ops, `round`, `clamp`, `ldexp`, `gather` | **identical** | correctly rounded, same order |
+| `/` | **differs by 1 ulp** | CUDA build uses an approximate division |
+| `sqrt` | **differs by 1 ulp** | CUDA build uses an approximate square root |
+| `sum(dim=...)` | **differs** | GPU uses a parallel tree reduction, CPU a sequential one |
+| cuBLAS matmul | differs by ~1e-5 on a 32-step segment | architecture-specific tiling and accumulation |
+
+A second bug appeared after replacing division and square root: the Newton iteration for
+`1/x` overflowed on tiny inputs, producing NaN whose payload bits differ between devices.
+Normalising the mantissa and exponent before iterating fixed both the accuracy and the
+portability.
+
+## The canonical primitive set
+
+`src/yuki/canonical_ops.py` implements the portable subset:
+
+```
+add / subtract / multiply / compare / where / bitcast / integer ops / ldexp
+recip(x)      mantissa normalisation + Newton
+sqrt_fixed(x) normalised mantissa + Newton for 1/sqrt
+sum_fixed(x)  explicit sequential accumulation
+mm(a, b)      explicit loop over the inner dimension
+exp_fixed(x)  range reduction + Horner polynomial
+log_fixed(x)  exponent split + atanh series
+softmax_fixed / adamw_step  composed only from the above
+```
+
+Every operation is a separate element-wise kernel, so no fused multiply-add can appear,
+and every reduction follows source order. The definition of the result is therefore the
+source itself - level L1 in the specification hierarchy.
+
+## The cost
+
+This implementation is **not** for bulk training. A matrix product costs one kernel per
+inner-dimension step instead of one cuBLAS call, so a real segment would be orders of
+magnitude slower. The point of the experiment is soundness, not speed; the production
+version of this idea is a hand-written kernel that keeps the same order and the same
+intermediates but runs with normal GPU efficiency.
+
+## What it changes in Yuki
+
+* For work declared as canonical, the audit is a hash equality: no tolerance, no
+  backend pairing, no pending-review limbo, no cross-vendor calibration table.
+* The replication and tolerance machinery built earlier is still needed for work that is
+  not canonical - or as a migration path while the canonical kernels are written.
+* The audit market no longer has to split by operating system or GPU model, provided
+  every participant runs the same canonical spec version. It splits by **spec version**
+  instead, which is a property the protocol controls.
+
+## What is still missing
+
+1. The real model (attention, LayerNorm, embeddings, byte-level input) rebuilt from
+   these primitives, with its own test vectors.
+2. A fast kernel that preserves the canonical order - otherwise the economic case is
+   poor.
+3. Versioned test vectors published with each spec version, so a node can prove
+   conformance before joining.
