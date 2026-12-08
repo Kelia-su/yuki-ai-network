@@ -157,7 +157,7 @@ def test_version_2_keys_are_rebuilt_to_include_the_pool(tmp_path):
         # The old row survived, and a second pool can now seal the same window.
         row = conn.execute("SELECT pool, cap FROM sealed_windows").fetchone()
         assert row == ("training", "10")
-        conn.execute("INSERT INTO sealed_windows VALUES(0,'w','inference','0.5',1,'d2','s2','{}',0,'sealed')")
+        conn.execute("INSERT INTO sealed_windows VALUES(0,'w','deployment','0.5',1,'d2','s2','{}',0,'sealed')")
         conn.commit()
         assert conn.execute("SELECT COUNT(*) FROM sealed_windows").fetchone()[0] == 2
         assert conn.execute("SELECT COUNT(*) FROM treasury_payouts").fetchone()[0] == 1
@@ -193,7 +193,7 @@ def test_version_2_shape_without_a_version_row_still_upgrades_the_key(tmp_path):
 
     conn = sqlite3.connect(path)
     try:
-        conn.execute("INSERT INTO sealed_windows VALUES(0,'w','inference','0.5',1,'d2','s2','{}',0,'sealed')")
+        conn.execute("INSERT INTO sealed_windows VALUES(0,'w','deployment','0.5',1,'d2','s2','{}',0,'sealed')")
         conn.commit()
         assert conn.execute("SELECT COUNT(*) FROM sealed_windows").fetchone()[0] == 2
     finally:

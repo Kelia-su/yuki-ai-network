@@ -73,7 +73,7 @@ def test_migration_7_adds_pool_column(tmp_path):
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(works)")}
         assert "pool" in cols, "Migration 7 should add pool column to works table"
 
-        # New databases use ('training', 'inference') CHECK
+        # New databases use ('training', 'deployment') CHECK
         schema = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='works'"
         ).fetchone()["sql"]
@@ -99,7 +99,7 @@ def test_seal_refuses_invalid_pool(tmp_path):
         treasury_account=treasury,
     )
 
-    with pytest.raises(Exception, match="pool must be 'training' or 'inference'"):
+    with pytest.raises(Exception, match="pool must be 'training' or 'deployment'"):
         node.seal_training_window(
             day=0,
             window_id="w0",
@@ -126,7 +126,7 @@ def test_seal_refuses_empty_pool(tmp_path):
         # A resolved day is required before sealing is even considered.
         node.resolve_disputes(0)
         with pytest.raises(Exception, match="no audited work"):
-            node.seal_training_window(0, "w0", window_cap=Decimal("10"), pool="inference")
+            node.seal_training_window(0, "w0", window_cap=Decimal("10"), pool="deployment")
         with pytest.raises(Exception, match="no audited work"):
             node.seal_training_window(0, "w0", window_cap=Decimal("10"), pool="training")
         with node.store.read() as conn:
@@ -171,7 +171,7 @@ def test_pool_column_in_sealed_windows_and_rewards(tmp_path):
 
 
 def test_migration_8_renames_deployment_to_inference(tmp_path):
-    """Migration 8 must rename pool='deployment' rows to 'inference'."""
+    """Migration 8 must rename pool='deployment' rows to 'deployment'."""
     import sqlite3 as _sqlite3
     from yuki.node_store import NodeStore
 
@@ -211,12 +211,12 @@ def test_migration_8_renames_deployment_to_inference(tmp_path):
             "SELECT pool FROM sealed_windows WHERE day=99 AND window_id='test-w'"
         ).fetchone()
         assert row is not None
-        assert row["pool"] == "inference", f"Expected 'inference', got {row['pool']!r}"
+        assert row["pool"] == "deployment", f"Expected 'deployment', got {row['pool']!r}"
     store.close()
 
 
-def test_seal_refuses_deployment_pool(tmp_path):
-    """seal_training_window must reject pool='deployment' after rename."""
+def test_seal_refuses_the_retired_inference_pool(tmp_path):
+    """The retired name must be rejected now that the pool is deployment."""
     treasury_key = HybridKeyPair.generate()
     node = NativeNode(
         tmp_path / "test.db",
@@ -226,13 +226,13 @@ def test_seal_refuses_deployment_pool(tmp_path):
             treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
         ),
     )
-    with pytest.raises(Exception, match="'inference'"):
-        node.seal_training_window(0, "w0", window_cap=Decimal("10"), pool="deployment")
+    with pytest.raises(Exception, match="pool must be"):
+        node.seal_training_window(0, "w0", window_cap=Decimal("10"), pool="inference")
     node.store.close()
 
 
 def test_migration_8_rebuilds_the_works_check_and_keeps_rewards(tmp_path):
-    """A version-7 works table rejects 'inference'; migration 8 must rebuild it."""
+    """A version-7 works table rejects 'deployment'; migration 8 must rebuild it."""
     import sqlite3 as _sqlite3
     from yuki.node_store import NodeStore
 
@@ -279,9 +279,9 @@ def test_migration_8_rebuilds_the_works_check_and_keeps_rewards(tmp_path):
     with store.read() as conn:
         sql = conn.execute(
             "SELECT sql FROM sqlite_master WHERE name = 'works'").fetchone()["sql"]
-        assert "'inference'" in sql and "'deployment'" not in sql
-        assert conn.execute("SELECT pool FROM works WHERE work_id='w1'").fetchone()["pool"] == "inference"
-        assert conn.execute("SELECT pool FROM rewards WHERE work_id='w1'").fetchone()["pool"] == "inference"
+        assert "'deployment'" in sql and "'inference'" not in sql
+        assert conn.execute("SELECT pool FROM works WHERE work_id='w1'").fetchone()["pool"] == "deployment"
+        assert conn.execute("SELECT pool FROM rewards WHERE work_id='w1'").fetchone()["pool"] == "deployment"
         assert conn.execute("SELECT COUNT(*) FROM rewards").fetchone()[0] == 1
         indexes = {row["name"] for row in conn.execute("PRAGMA index_list(works)")}
         assert "ix_works_task" in indexes, "the rebuild must recreate works indexes"

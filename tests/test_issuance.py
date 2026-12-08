@@ -77,11 +77,11 @@ def test_month_validation():
 def test_pool_shares():
     l0 = issuance.PoolShares.l0()
     assert l0.gross_budget(Decimal("1000"), "training") == Decimal("1000")
-    post = issuance.PoolShares.post_inference()
+    post = issuance.PoolShares.post_deployment()
     assert post.gross_budget(Decimal("1000"), "training") == Decimal("850")
-    assert post.gross_budget(Decimal("1000"), "inference") == Decimal("150")
+    assert post.gross_budget(Decimal("1000"), "deployment") == Decimal("150")
     with pytest.raises(issuance.ScheduleError):
-        issuance.PoolShares(training=Decimal("0.5"), inference=Decimal("0.4"))
+        issuance.PoolShares(training=Decimal("0.5"), deployment=Decimal("0.4"))
     with pytest.raises(issuance.ScheduleError):
         l0.gross_budget(Decimal("1"), "evaluation")
 

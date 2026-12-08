@@ -37,8 +37,8 @@ from .accounts import AccountRegistry
 from .issuance import PROTOCOL_FEE_RATE, PoolShares
 
 POOL_TRAINING = "training"
-POOL_INFERENCE = "inference"
-VALID_POOLS = (POOL_TRAINING, POOL_INFERENCE)
+POOL_DEPLOYMENT = "deployment"
+VALID_POOLS = (POOL_TRAINING, POOL_DEPLOYMENT)
 
 #: Appeals may be filed for seven days after the settlement day ends; the whole
 #: day is frozen only after that window closes and every dispute is resolved.

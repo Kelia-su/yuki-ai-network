@@ -46,31 +46,22 @@ and any transfer that spent the reward.
 
 ## Ordered next steps
 
-1. **Deployment pool settlement** (days). Sealing takes a `pool` argument and schema 7
-   tags works with it, but the pool has **two names**: the database says `deployment`
-   while `issuance.PoolShares` says `inference`. They are the same pool, and
-   `PoolShares` requires the two shares to sum to one, so the fix is to rename the
-   database value rather than add a third share:
+1. **Deployment pool settlement** (days). Resolved naming: the whitepaper's section 16A
+   calls the second pool **deployment**, and that is now the single name everywhere.
+   Schema 10 rewrites `pool = 'inference'` back to `'deployment'` in `works`, `rewards`,
+   `sealed_windows` and `treasury_payouts`, rebuilds the `works` CHECK, and
+   `issuance.PoolShares` exposes `deployment` with `post_deployment()` for the 85/15
+   split. The earlier version-8 rename to `inference` is reversed; the reward module is
+   still called "inference" in the whitepaper, but it is the module that activates the
+   pool, not the pool's name.
 
-   * migration 8: rewrite `pool = 'deployment'` to `'inference'` in `works`,
-     `rewards`, `sealed_windows` and `treasury_payouts`, and rebuild `works` so its
-     CHECK reads `('training', 'inference')`;
-   * the seal validation and tests follow that rename;
-   * a two-pool test needs a node configured with `PoolShares.post_inference()`,
-     because at L0 the inference share is zero and that pool has no budget to seal.
+   What remains is not naming: `seal_training_window` still passes `PoolShares.l0()`,
+   which is training 1.0 and deployment 0.0, so the deployment pool has no budget and a
+   seal allocates nothing. Making two pools coexist end to end needs a way for the node
+   to use `PoolShares.post_deployment()` (85/15) and a decision that an inference module
+   has been accepted, which Section 14.2 forbids before that module exists. The data
+   model is ready; the economics are deliberately switched off.
 
-   Until then the deployment pool can be sealed in principle but every attempt hits
-   the missing `inference` mapping, which is why this is the first task rather than a
-   footnote.
-
-   **And the rename alone is not enough.** `seal_training_window` passes
-   `PoolShares.l0()` unconditionally, which is training 1.0 and inference 0.0, so the
-   deployment pool has no budget and a seal produces nothing to allocate. Making two
-   pools coexist end to end needs three things together: the rename, a way for the
-   node to use `PoolShares.post_inference()` (85/15), and a decision that an inference
-   module has been accepted - which Section 14.2 forbids before that module exists.
-   That is why schema 7 supports a second pool while the code cannot exercise one:
-   the data model is ready, the economics are deliberately switched off.
 2. **Worker stake** (weeks). A bond that outlives one work is the prerequisite for any
    post-seal penalty and therefore for sampling.
 3. **Concurrency benchmark in CI** (days). The current harness is sequential; the

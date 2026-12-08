@@ -1650,7 +1650,7 @@ def test_a_sealed_other_pool_does_not_block_a_challenge(tmp_path, fixture):
             conn.execute(
                 "INSERT INTO sealed_windows(day, window_id, pool, cap, manifest_version, "
                 "manifest_digest, sealed_digest, manifest_json, sealed_height, status) "
-                "VALUES(0, 'window-0', 'inference', '1', 1, 'd', 's', '{}', 0, 'sealed')")
+                "VALUES(0, 'window-0', 'deployment', '1', 1, 'd', 's', '{}', 0, 'sealed')")
         assert context.coordinator.challenge(
             receipt["work_id"], fixture.wallet.address())["passed"] is True
         with context.node.store.transaction() as conn:

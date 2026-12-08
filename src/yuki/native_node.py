@@ -1513,14 +1513,14 @@ class NativeNode:
         transaction.  Retrying the same inputs returns the stored receipt;
         changing cap/version after sealing is rejected.
 
-        The pool parameter determines which pool to seal (training or inference).
+        The pool parameter determines which pool to seal (training or deployment).
         Two pools can seal the same (day, window_id) independently.
         """
         from .issuance import PoolShares
 
         # Validate pool
-        if pool not in ("training", "inference"):
-            raise NativeNodeError(f"pool must be 'training' or 'inference', got {pool!r}")
+        if pool not in ("training", "deployment"):
+            raise NativeNodeError(f"pool must be 'training' or 'deployment', got {pool!r}")
 
         window = _window_id(window_id)
         if day < 0:

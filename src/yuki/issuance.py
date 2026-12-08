@@ -143,37 +143,39 @@ class PoolShares:
     """Contribution-pool split of the daily cap (Section 14.2, 16.3).
 
     At L0 everything goes to training.  Once a separately accepted inference
-    reward module takes effect, split 85/15 prospectively.  The split is a
+    reward module takes effect, split 85/15 prospectively between the training and
+    deployment pools (section 16A names the second pool "deployment"; the inference
+    module is what activates it).  The split is a
     reward split, distinct from resource-time allocation.
     """
 
     training: Decimal = Decimal("1")
-    inference: Decimal = Decimal("0")
+    deployment: Decimal = Decimal("0")
 
     def __post_init__(self) -> None:
-        for name in ("training", "inference"):
+        for name in ("training", "deployment"):
             value = getattr(self, name)
             if not isinstance(value, Decimal):
                 raise ScheduleError(f"{name} share must be a Decimal")
             if value < ZERO or value > Decimal("1"):
                 raise ScheduleError(f"{name} share out of range: {value}")
-        if self.training + self.inference != Decimal("1"):
+        if self.training + self.deployment != Decimal("1"):
             raise ScheduleError(
                 "pool shares must sum to exactly 1, got "
-                f"{self.training + self.inference}"
+                f"{self.training + self.deployment}"
             )
 
     @classmethod
     def l0(cls) -> "PoolShares":
-        return cls(training=Decimal("1"), inference=Decimal("0"))
+        return cls(training=Decimal("1"), deployment=Decimal("0"))
 
     @classmethod
-    def post_inference(cls) -> "PoolShares":
-        return cls(training=Decimal("0.85"), inference=Decimal("0.15"))
+    def post_deployment(cls) -> "PoolShares":
+        return cls(training=Decimal("0.85"), deployment=Decimal("0.15"))
 
     def share(self, pool: str) -> Decimal:
         try:
-            return {"training": self.training, "inference": self.inference}[pool]
+            return {"training": self.training, "deployment": self.deployment}[pool]
         except KeyError as exc:
             raise ScheduleError(f"unknown contribution pool: {pool!r}") from exc
 

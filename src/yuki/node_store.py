@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS works (
     window_id TEXT NOT NULL,
     accepted_height INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('audited', 'reverted', 'pending_review')),
-    pool TEXT NOT NULL DEFAULT 'training' CHECK (pool IN ('training', 'inference'))
+    pool TEXT NOT NULL DEFAULT 'training' CHECK (pool IN ('training', 'deployment'))
 );
 
 CREATE TABLE IF NOT EXISTS settlement_windows (
@@ -447,7 +447,8 @@ class NodeStore:
         works_sql = "" if row is None else (row["sql"] or "")
         if "'deployment'" in works_sql:
             cls._rebuild_works(
-                conn, status_check="('audited', 'reverted')", map_deployment=True)
+                conn, status_check="('audited', 'reverted')",
+                pool_expr="CASE WHEN pool = 'deployment' THEN 'inference' ELSE pool END")
 
         for table in ("works", "rewards", "sealed_windows", "treasury_payouts"):
             if "pool" not in cls._column_names(conn, table):
@@ -463,7 +464,8 @@ class NodeStore:
         conn: sqlite3.Connection,
         *,
         status_check: str,
-        map_deployment: bool = False,
+        pool_expr: str = "pool",
+        pool_check: str = "('training', 'inference')",
     ) -> None:
         """Rebuild ``works`` with new CHECK constraints, keeping rows and the index.
 
@@ -482,11 +484,7 @@ class NodeStore:
             "accepted_height INTEGER NOT NULL, "
             f"status TEXT NOT NULL CHECK (status IN {status_check}), "
             "pool TEXT NOT NULL DEFAULT 'training' "
-            "CHECK (pool IN ('training', 'inference')))")
-        pool_expr = (
-            "CASE WHEN pool = 'deployment' THEN 'inference' ELSE pool END"
-            if map_deployment else "pool"
-        )
+            f"CHECK (pool IN {pool_check}))")
         conn.execute(
             "INSERT INTO works_rebuild SELECT work_id, assignment_key, task_id, account, "
             "weight, result_digest, audit_digest, settlement_day, window_id, "
@@ -515,11 +513,38 @@ class NodeStore:
             )
 
     @classmethod
+    def _migrate_to_10(cls, conn: sqlite3.Connection) -> None:
+        """Version 10: the second pool is deployment again, matching section 16A.
+
+        Version 8 renamed the pool to ``inference`` to match the reward module; the
+        whitepaper names the settlement pool "deployment" and treats inference as the
+        module that activates it.  The database goes back to ``deployment`` so code and
+        document use the same word; the rewards split is unchanged.
+        """
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'works'"
+        ).fetchone()
+        works_sql = "" if row is None else (row["sql"] or "")
+        if "'inference'" in works_sql:
+            cls._rebuild_works(
+                conn,
+                status_check="('audited', 'reverted', 'pending_review')",
+                pool_expr="CASE WHEN pool = 'inference' THEN 'deployment' ELSE pool END",
+                pool_check="('training', 'deployment')",
+            )
+        for table in ("works", "rewards", "sealed_windows", "treasury_payouts"):
+            if "pool" not in cls._column_names(conn, table):
+                continue
+            conn.execute(
+                f"UPDATE {table} SET pool = 'deployment' WHERE pool = 'inference'")
+
+    @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
         steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4,
                  5: cls._migrate_to_5, 6: cls._migrate_to_6, 7: cls._migrate_to_7,
-                 8: cls._migrate_to_8, 9: cls._migrate_to_9}
+                 8: cls._migrate_to_8, 9: cls._migrate_to_9,
+                 10: cls._migrate_to_10}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1

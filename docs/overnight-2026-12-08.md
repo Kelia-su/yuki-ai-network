@@ -275,6 +275,10 @@ intent in section 16A.7.
 
 ## The second pool is called inference, and the migration is real
 
+> Later correction: schema 10 reverts this to `deployment`, the name section
+> 16A actually uses. The history below is kept as a record of what was tried.
+
+
 Schema 8 renames the pool from `deployment` to `inference` so the database agrees with
 `issuance.PoolShares`. Two things made the migration harder than a rename:
 

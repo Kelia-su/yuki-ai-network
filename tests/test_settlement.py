@@ -14,7 +14,7 @@ from yuki.settlement import (
     ExecutionLedger,
     FreezeNotAllowed,
     ManifestExists,
-    POOL_INFERENCE,
+    POOL_DEPLOYMENT,
     POOL_TRAINING,
     SettlementEngine,
     SettlementError,
@@ -182,15 +182,15 @@ def test_corrections_supersede_without_double_counting():
 def test_other_pool_is_not_skipped_when_training_is_empty():
     engine = SettlementEngine()
     engine.add_event(
-        ContributionEvent("i0", "iw0", fake_address(1), POOL_INFERENCE, Decimal(50), b"e" * 32, 0, 0)
+        ContributionEvent("i0", "iw0", fake_address(1), POOL_DEPLOYMENT, Decimal(50), b"e" * 32, 0, 0)
     )
     engine.resolve_disputes(0)
     training = engine.freeze(
-        day=0, pool=POOL_TRAINING, shares=PoolShares.post_inference(),
+        day=0, pool=POOL_TRAINING, shares=PoolShares.post_deployment(),
         current_day=8, height=1, eligible=[fake_address(1)],
     )
     inference = engine.freeze(
-        day=0, pool=POOL_INFERENCE, shares=PoolShares.post_inference(),
+        day=0, pool=POOL_DEPLOYMENT, shares=PoolShares.post_deployment(),
         current_day=8, height=1, eligible=[fake_address(1)],
     )
     assert training.user_total == units.ZERO

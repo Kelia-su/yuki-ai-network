@@ -134,7 +134,7 @@ def test_migration_9_rebuilds_a_version_8_works_table(tmp_path):
             accepted_height INTEGER NOT NULL,
             status TEXT NOT NULL CHECK (status IN ('audited', 'reverted')),
             pool TEXT NOT NULL DEFAULT 'training'
-                CHECK (pool IN ('training', 'inference')));
+                CHECK (pool IN ('training', 'deployment')));
     """)
     conn.execute("UPDATE meta SET value = '8' WHERE key = 'schema_version'")
     conn.commit()
