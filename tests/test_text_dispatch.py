@@ -1284,3 +1284,30 @@ def test_revert_work_is_refused_after_the_window_is_sealed(tmp_path, fixture):
         assert status == "audited"
     finally:
         stop(context)
+
+
+def test_challenge_still_works_after_the_worker_rotates_its_key(tmp_path, fixture):
+    """Rotating after submission must not let a worker escape a challenge."""
+    from yuki.accounts import RotationEnvelope, rotation_possession_message
+    from yuki.crypto.hybrid import HybridKeyPair
+
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        new_key = HybridKeyPair.generate()
+        rotation = RotationEnvelope(
+            sender=fixture.wallet.address(), new_public_key=new_key.public_key,
+            old_key_version=1, new_key_version=2, activation_height=0, nonce=0,
+            expiry_height=1000)
+        authorization = fixture.wallet.key_pair().sign(
+            rotation.signing_message(), ctx=rotation.signing_ctx())
+        possession = new_key.sign(
+            rotation_possession_message(fixture.wallet.address(), new_key.public_key,
+                                        network="yuki-testnet", new_key_version=2,
+                                        activation_height=0),
+            ctx=canonical.MLDSA_CTX_ROTATION)
+        context.node.rotate(rotation, authorization, possession)
+        verdict = context.coordinator.challenge(receipt["work_id"], fixture.wallet.address())
+        assert verdict["passed"] is True
+    finally:
+        stop(context)

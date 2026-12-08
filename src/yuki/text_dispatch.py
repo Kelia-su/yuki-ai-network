@@ -30,7 +30,7 @@ from http.server import ThreadingHTTPServer
 
 from . import canonical, text_lm, text_work, units
 from .fileio import atomic_replace
-from .crypto.hybrid import HybridSignature
+from .crypto.hybrid import HybridPublicKey, HybridSignature
 from .native_node import _assignment_key
 from .native_rpc import NativeRequestHandler, make_server as make_native_server
 from .node_store import validate_database_path
@@ -715,8 +715,10 @@ class TextCoordinator:
             if task is None:
                 raise DispatchError("work has no registered assignment")
             assignment = assignment_from_dict(json.loads(task["descriptor"]))
-            _, registry = self.node._load(conn)
-            public = registry.account(bytes(work["account"])).public_key
+            # Verify with the key the task was registered under, not the account's
+            # current key: rotating after submission must not make a challenge
+            # impossible (and thereby let a worker escape one).
+            public = HybridPublicKey.from_bytes(bytes.fromhex(str(task["public_key"])))
             share_row = conn.execute(
                 "SELECT share_digest FROM work_shares WHERE work_id = ?", (work_id,)
             ).fetchone()

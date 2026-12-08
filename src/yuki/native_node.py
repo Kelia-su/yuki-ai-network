@@ -1901,6 +1901,16 @@ class NativeNode:
             # Mints recorded at state height >= target are absent from the
             # target snapshot (they would have entered block target+1 or later).
             conn.execute("DELETE FROM faucet_mints WHERE height >= ?", (height,))
+            # Bonds are local accounting but they reference work and state height, so a
+            # rollback has to move them with the chain: a slash above the target is
+            # undone by the restored snapshot, and a bond opened above the target has
+            # lost the work it disputed.
+            conn.execute(
+                "UPDATE bonds SET status = 'locked', resolved_height = NULL, beneficiary = NULL "
+                "WHERE status = 'slashed' AND resolved_height > ?", (height,))
+            conn.execute(
+                "UPDATE bonds SET status = 'released', resolved_height = ? "
+                "WHERE status = 'locked' AND created_height > ?", (height, height))
             self._save_state(
                 conn,
                 registry,

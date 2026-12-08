@@ -149,3 +149,37 @@ def test_bond_listing_filters_by_status_and_account(tmp_path):
             node.bond(9999)
     finally:
         node.store.close()
+
+
+def test_rollback_releases_bonds_opened_above_the_target(tmp_path):
+    node, worker, _ = setup(tmp_path)
+    try:
+        for _ in range(3):
+            node.produce_block()
+        bond = node.lock_bond(worker.address(), "work-rb", "1")
+        for _ in range(2):
+            node.produce_block()
+        node.rollback_to(2)
+        assert node.bond(bond["bond_id"])["status"] == "released"
+        assert node.bonds(status="locked") == []
+        assert node.reconcile()["locked_bonds"] == units.format_amount(units.ZERO)
+    finally:
+        node.store.close()
+
+
+def test_rollback_undoes_a_slash_above_the_target(tmp_path):
+    node, worker, challenger = setup(tmp_path)
+    try:
+        node.produce_block()
+        bond = node.lock_bond(worker.address(), "work-rb2", "2")
+        node.produce_block()
+        node.produce_block()
+        before = node.account(worker.address()).balance
+        node.slash_bond(bond["bond_id"], challenger.address())
+        assert node.account(worker.address()).balance == before - Decimal("2")
+        node.rollback_to(1)
+        assert node.bond(bond["bond_id"])["status"] == "locked"
+        assert node.account(worker.address()).balance == before
+        assert node.reconcile()["reconciled"] is True
+    finally:
+        node.store.close()
