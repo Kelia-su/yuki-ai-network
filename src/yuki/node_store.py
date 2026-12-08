@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS works (
     window_id TEXT NOT NULL,
     accepted_height INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('audited', 'reverted')),
-    pool TEXT NOT NULL DEFAULT 'training' CHECK (pool IN ('training', 'deployment'))
+    pool TEXT NOT NULL DEFAULT 'training' CHECK (pool IN ('training', 'inference'))
 );
 
 CREATE TABLE IF NOT EXISTS settlement_windows (
@@ -402,7 +402,7 @@ class NodeStore:
     def _migrate_to_7(cls, conn: sqlite3.Connection) -> None:
         """Version 7: add pool column to works and rewards tables for independent pool settlement.
 
-        Two pools (training, deployment) can seal the same (day, window_id) independently.
+        Two pools (training, inference) can seal the same (day, window_id) independently.
         All existing works and rewards are backfilled with 'training'.
         """
         if "pool" not in cls._column_names(conn, "works"):
@@ -413,10 +413,69 @@ class NodeStore:
         cls._add_pool_column(conn, "rewards")
 
     @classmethod
+    def _migrate_to_8(cls, conn: sqlite3.Connection) -> None:
+        """Version 8: the second pool is called ``inference`` everywhere.
+
+        Version 7 wrote the name ``deployment`` into the database while
+        ``issuance.PoolShares`` calls the same pool ``inference``; a seal would build
+        a share lookup for a pool that name does not exist.  The event log is the
+        only place the old name survives.
+
+        ``works`` from version 7 carries a CHECK that permits only ``deployment``, so
+        the values cannot be updated in place: the table is rebuilt with the corrected
+        constraint, mapping the old value during the copy.  Foreign keys from
+        ``rewards`` are deferred to commit, when the renamed table is back in place,
+        and the index that the drop removes is recreated.
+        """
+        # `works` as created by version 7 carries a CHECK that permits only
+        # 'deployment', which would reject the rename outright.  Rebuild that one
+        # table first; deferred foreign keys let the drop and rename happen inside
+        # the same transaction while `rewards` still references it by name.
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'works'"
+        ).fetchone()
+        works_sql = "" if row is None else (row["sql"] or "")
+        if "'deployment'" in works_sql:
+            conn.execute("PRAGMA defer_foreign_keys = ON")
+            conn.execute("""CREATE TABLE works_v8 (
+                work_id TEXT PRIMARY KEY,
+                assignment_key TEXT NOT NULL UNIQUE,
+                task_id TEXT NOT NULL REFERENCES tasks(task_id),
+                account BLOB NOT NULL,
+                weight TEXT NOT NULL,
+                result_digest TEXT NOT NULL,
+                audit_digest TEXT NOT NULL,
+                settlement_day INTEGER NOT NULL,
+                window_id TEXT NOT NULL,
+                accepted_height INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('audited', 'reverted')),
+                pool TEXT NOT NULL DEFAULT 'training'
+                    CHECK (pool IN ('training', 'inference'))
+            )""")
+            conn.execute(
+                "INSERT INTO works_v8 SELECT work_id, assignment_key, task_id, account, "
+                "weight, result_digest, audit_digest, settlement_day, window_id, "
+                "accepted_height, status, "
+                "CASE WHEN pool = 'deployment' THEN 'inference' ELSE pool END FROM works")
+            conn.execute("DROP TABLE works")
+            conn.execute("ALTER TABLE works_v8 RENAME TO works")
+            # Dropping the table dropped its index too; recreate what schema defines.
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_works_task ON works(task_id)")
+
+        for table in ("works", "rewards", "sealed_windows", "treasury_payouts"):
+            if "pool" not in cls._column_names(conn, table):
+                continue
+            conn.execute(
+                f"UPDATE {table} SET pool = 'inference' WHERE pool = 'deployment'"
+            )
+
+    @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
         steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4,
-                 5: cls._migrate_to_5, 6: cls._migrate_to_6, 7: cls._migrate_to_7}
+                 5: cls._migrate_to_5, 6: cls._migrate_to_6, 7: cls._migrate_to_7,
+                 8: cls._migrate_to_8}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
