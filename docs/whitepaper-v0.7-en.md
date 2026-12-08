@@ -9,7 +9,8 @@ Whitepaper v0.7, Revision 2 — December 2026 — English Edition — Security R
 This edition uses YUKI as its sole asset. Contribution statistics are not assets; free quotas are rate limits. Security Revision 1 adds a proposed native self-custody wallet, post-quantum hybrid authorization and lightweight settlement. There is no custody, issuance or settlement partner. These additions are engineering designs, not implemented features. Sections 4–6, 14, 16 and 20–25 define their boundaries; Appendix B records outstanding validation.
 
 Revision 2 (proposal): the settlement day is a 100-block epoch; gross issuance splits
-1% protocol and 1% audit, leaving 98% for work; monetary recovery is four blocks; the solo
+1% protocol and 1% audit, leaving 98% for work; only redemption burns reduce supply;
+monetary recovery is four blocks; the solo
 deployment pool is replaced by one work pool with a dynamic training/inference split and
 the audit-duty economy of Section 16A. No code implements these changes yet.
 
@@ -330,7 +331,7 @@ The following is a reproducible parameter proposal, not evidence of issuance or 
 | 181 protocol months | 543,000 blocks (181 x 30 x 100) | About 14.88 years at the 864-second target interval; a slow producer lengthens the calendar |
 | Contribution upper bound | 1,474,077.51850486 | Full pools, all eligible, before rounding |
 | Genesis allocation | 306,300.00 | Separate from contribution schedule; pending review |
-| Total supply upper bound | 1,780,377.51850486 | No burns; actual issuance may be lower |
+| Total supply upper bound | 1,780,377.51850486 | No redemption burns; actual issuance may be lower |
 | Maximum supply | None | Tail: ≤18,250 per 365 epochs (nominal year); 18,300 over 366 epochs |
 | Protocol fee and audit fee | 1% protocol + 1% audit within actual gross contribution issuance | Work rewards 98%, audit 1%, treasury 1%; audit budget per block in 16A.2; rounding in 16.5 |
 
@@ -452,7 +453,7 @@ The theoretical equivalent-device upper bound is net contributor rewards×assume
 
 ### 16.8 Supply and Inflation
 
-With full issuance and no burns, the supply upper bound is genesis allocation plus per-epoch caps. The end of protocol month 181 is epoch 5,430 (block 543,000), approximately 14.88 nominal years at the 864-second target, not exactly year 15. Thereafter, at most 18,250 YUKI is issued per 365 epochs (nominal year), or 18,300 over a 366-epoch leap year at the 864-second target. Actual issuance depends on effective contributions and eligibility.
+With full issuance and no redemption burns, the supply upper bound is genesis allocation plus per-epoch caps. The end of protocol month 181 is epoch 5,430 (block 543,000), approximately 14.88 nominal years at the 864-second target, not exactly year 15. Thereafter, at most 18,250 YUKI is issued per 365 epochs (nominal year), or 18,300 over a 366-epoch leap year at the 864-second target. Actual issuance depends on effective contributions and eligibility.
 
 | Time | Total Supply Upper Bound (YUKI) | Next 365-Epoch Gross Issuance / Opening Supply |
 | --- | --- | --- |
@@ -462,7 +463,7 @@ With full issuance and no burns, the supply upper bound is genesis allocation pl
 | 35 further 365-epoch nominal years | 2,419,127.52 | 0.75% |
 | 85 further 365-epoch nominal years | 3,331,627.52 | 0.55% |
 
-Table 12. Tail-Issuance Supply Upper Bounds (365-Epoch Nominal Years, No Burns)
+Table 12. Tail-Issuance Supply Upper Bounds (365-Epoch Nominal Years, No Redemption Burns)
 
 Total supply change=actual minting−confirmed burns. Circulating supply also depends on locks and transferability and is not synonymous with total supply. Net supply growth uses opening total supply as its denominator. Unissued allowances are not burns; locks and lost private keys do not automatically reduce total supply.
 
@@ -472,9 +473,9 @@ Tail issuance does not guarantee coverage of maintenance, node electricity or de
 
 Gross contribution issuance splits into a 1% protocol fee, a 1% audit pool and a 98% work
 pool, without additional issuance. The audit pool is spent per block under Section 16A.2;
-unused budget is carried as a protocol reserve, never returned to workers and never
-re-minted, and reserve above a governance threshold is burned. Eligibility gaps and
-rounding follow Section 16.5.
+unused budget is carried as a protocol reserve and distributed pro rata to that epoch's
+work rewards at epoch end, never re-minted. Only redemption burns under Section 17.3
+reduce total supply. Eligibility gaps and rounding follow Section 16.5.
 
 Four treasury rules apply:
 
@@ -521,7 +522,7 @@ training_share  = 1 - inference_share
   separate solo pool or solo allocation, not that one request is split across nodes;
 * a side with no effective work issues nothing and does not transfer its budget.
 
-### 16A.2 Per-block audit budget, no refund
+### 16A.2 Per-block audit budget, carry and distribution
 
 Gross issuance splits into a 1% protocol fee, a 1% audit pool and a 98% work pool.
 
@@ -532,15 +533,18 @@ P_unit(block) = A_block / audit_CU_assigned_to_that_block
 
 * an audit task is attached to the block in which it is **assigned**, so its price is
   known before the replay; an auditor cannot delay completion into a quieter block;
-* unspent budget is carried into later blocks as a protocol reserve. It is never
-  returned to workers and never re-minted;
+* unspent budget is carried into later blocks as a protocol reserve and distributed pro
+  rata to that epoch's work rewards at epoch end. It is never re-minted;
 * demand above the budget is paid pro rata at a lower `P_unit`; nothing is minted to
   cover the shortfall;
-* reserve above a governance threshold is burned, so it cannot become an unbounded
+* surplus reserve is distributed pro rata to that epoch's work rewards at epoch end;
+  only redemption burns reduce total supply, so the reserve cannot become an unbounded
   discretionary fund.
 
 An epoch is exactly 100 blocks (Section 16.1), so `D(epoch)/100` is exact and does not
-over- or under-allocate on long and short epochs.
+over- or under-allocate on long and short epochs.  A proven fraud forfeits the undisbursed
+reward into the audit pool; it is neither burned nor paid to a challenger as a separate
+bounty.
 
 ### 16A.3 Audit units and duty
 

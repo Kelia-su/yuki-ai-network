@@ -129,21 +129,14 @@ compares the draw against `rate * 2^256`. The selection is unpredictable before 
 is fixed and reproducible afterwards, so a colluding group cannot know which of its
 segments will be replayed, and a verifier can prove which ones should have been.
 
-The residual fraud probability is `p^k * (1 - q)`; the bond, not the spot-check, has to
-make that unprofitable.
+The residual fraud probability is `p^k * (1 - q)`.  There is no posted bond; deterrence
+comes from forfeiting the account's unvested rewards into the audit pool and excluding it,
+which bounds rather than eliminates the attack.
 
-### Layer 3 - bond sizing that makes fraud negative expected value
+### Layer 3 - removed
 
-Expected profit of a fabricated consensus is `(1 - q) * reward`; expected loss is
-`q * bond`. Requiring the loss to dominate gives:
-
-```
-bond > reward * (1 - q) / q        minimum_bond(reward, q)
-```
-
-`validate_bond_policy` refuses a configuration below that line rather than accepting a
-network that is cheap to attack. Example: a 1% spot-check on a 100 YUKI reward requires a
-bond above 9,900 YUKI.
+A posted bond and its 9,900-YUKI sizing were removed.  Forfeits now go to the audit pool
+and no stake is required to work.
 
 ### Combined adjudication
 

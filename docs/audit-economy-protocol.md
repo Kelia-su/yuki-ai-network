@@ -53,7 +53,7 @@ Gross issuance is split before distribution:
 
 ```
 1%  protocol fee      -> treasury
-1%  audit pool         -> auditors, per block, no refund
+1%  audit pool         -> auditors, per block, surplus pro rata at epoch end
 98% work pool         -> training and inference, split dynamically
 ```
 
@@ -72,7 +72,7 @@ training_share  = 1 - inference_share
 * a single inference request is still served by one node; "no solo" means there is no
   separate solo pool or solo allocation, not that a request is split across nodes.
 
-### Per-block audit budget, no refund
+### Per-block audit budget, carry and pro-rata distribution
 
 The audit pool is spent **per block**, not reconciled at the end of the day:
 
@@ -90,9 +90,10 @@ P_unit(block) = A_block / audit_CU_assigned_to_that_block
   returned to workers and never re-minted;
 * if demand exceeds the budget, every task in that block is paid pro rata at the lower
   `P_unit`; nothing is minted to cover the shortfall;
-* unspent carry is a protocol reserve, not a refundable balance.  If it grows beyond a
-  governance threshold, the excess is burned rather than left as a permanent slush fund
-  (threshold and burn rule are open parameters).
+* unspent carry is a protocol reserve.  At the end of the epoch, remaining carry is
+  distributed pro rata to that epoch's work rewards and never re-minted;
+* only redemption burns under the whitepaper's Section 17.3 reduce total supply; the
+  audit pool itself is never burned.
 
 Because an epoch is exactly 100 blocks, `D(epoch)/100` is exact and the audit budget can
 no longer over- or under-allocate on long and short days.  A block whose issuance is zero

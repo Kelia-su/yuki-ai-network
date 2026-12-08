@@ -11,7 +11,7 @@ This is the GPU mutual-audit path that replaces replaying every submission on th
    anything else is a dispute;
 4. only a dispute needs the CPU canonical replay as arbiter;
 5. the arbiter slashes the replicas that disagree with the canonical result and pays the
-   honest ones from the slashed bond.
+   honest ones from the forfeited unvested reward.
 
 The rule is deliberately **all agree**, not a majority vote: with three replicas and two
 colluding miners a 2-of-3 majority would accept a fabricated result.  Disagreement is
@@ -200,30 +200,27 @@ class Arbitration:
     """What the arbiter does after replaying the canonical result."""
     honest: tuple[str, ...]
     slashed: tuple[str, ...]
-    bounty: Decimal
-    per_honest: Decimal
+    pool_credit: Decimal
 
 
 def arbitrate(assignment: Assignment, verdict: Verdict,
-              canonical_matches: Sequence[str], *, bond: Decimal) -> Arbitration:
-    """Slash replicas that disagree with the canonical replay and pay the honest ones.
+              canonical_matches: Sequence[str], *, forfeit: Decimal) -> Arbitration:
+    """Forfeit the unvested reward of replicas that disagree with the canonical replay.
 
-    ``canonical_matches`` are the workers whose revealed delta matches the canonical
-    result within tolerance.  The bonded amount of each slashed worker is pooled and
-    split among the honest replicas; with no honest replica the pool is left for the
-    protocol treasury by returning an empty ``per_honest`` split.
+    There is no posted bond.  ``forfeit`` is the per-replica unvested amount still held
+    by the protocol; it is moved into the audit pool, which pays auditors under the
+    per-block rules.  No coins are minted and the honest replicas are not paid a bounty
+    from a separate stake.
     """
-    if bond <= 0:
-        raise ReplicaError("bond must be positive")
+    if forfeit <= 0:
+        raise ReplicaError("forfeit must be positive")
     if verdict.accepted:
         raise ReplicaError("a consensus verdict needs no arbitration")
     matches = set(canonical_matches) - (set(canonical_matches) - set(assignment.replicas))
     honest = tuple(worker for worker in assignment.replicas if worker in matches)
     slashed = tuple(worker for worker in assignment.replicas if worker not in matches)
-    bounty = bond * len(slashed)
-    per_honest = bounty / len(honest) if honest else Decimal("0")
-    return Arbitration(honest=honest, slashed=slashed, bounty=bounty,
-                       per_honest=per_honest)
+    return Arbitration(honest=honest, slashed=slashed,
+                       pool_credit=forfeit * len(slashed))
 
 
 
@@ -242,7 +239,7 @@ def plausibility_check(delta: Sequence[float], *, min_norm: float = 1e-12,
 
     This is a filter, not a proof.  An attacker who adds a small noise vector passes it;
     the point is to make the cheapest attack - upload zeros, upload the baseline, upload
-    a constant - cost a bond instead of a CPU replay, and to keep the audit queue from
+    a constant - cost its unvested reward instead of a CPU replay, and to keep the audit queue from
     being flooded with trivial junk.
     """
     values = [float(value) for value in delta]
@@ -284,37 +281,6 @@ def spot_check_selected(work_key: str, rate: float, seed: bytes = b"") -> bool:
     draw = int.from_bytes(
         hashlib.sha256(b"|".join((seed, work_key.encode(), b"spot-check"))).digest(), "big")
     return draw < rate * (1 << 256)
-
-
-# -- layer 3: bond sizing so fraud has negative expected value ---------------
-
-def minimum_bond(reward: Decimal, spot_check_rate: float) -> Decimal:
-    """Bond required for ``reward`` to be unprofitable under spot checks.
-
-    Expected profit of a fabricated consensus is ``(1 - q) * reward`` and the expected
-    loss is ``q * bond``; requiring the loss to exceed the profit gives
-    ``bond > reward * (1 - q) / q``.
-    """
-    if reward <= 0:
-        raise ReplicaError("reward must be positive")
-    if not 0.0 < spot_check_rate <= 1.0:
-        raise ReplicaError("spot-check rate must be in (0, 1]")
-    return reward * Decimal(str(1.0 - spot_check_rate)) / Decimal(str(spot_check_rate))
-
-
-def validate_bond_policy(reward: Decimal, spot_check_rate: float,
-                         bond: Decimal) -> Decimal:
-    """Return the minimum bond and refuse a policy that lets fraud pay.
-
-    A network that sets the bond below this line is not made safe by a low spot-check
-    rate; it is made cheap to attack.  Refusing the configuration is the point.
-    """
-    required = minimum_bond(reward, spot_check_rate)
-    if bond <= required:
-        raise ReplicaError(
-            f"bond {bond} is not above the required {required} for reward {reward} "
-            f"at spot-check rate {spot_check_rate}")
-    return required
 
 
 # -- the combined adjudication ----------------------------------------------

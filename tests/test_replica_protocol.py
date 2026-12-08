@@ -15,10 +15,8 @@ from yuki.replica_protocol import (
     compare_deltas,
     evaluate,
     make_commitment,
-    minimum_bond,
     plausibility_check,
     spot_check_selected,
-    validate_bond_policy,
 )
 
 
@@ -102,21 +100,20 @@ def test_evaluate_requires_every_replica_to_commit():
         evaluate(assignment, 32, {}, reveals)
 
 
-def test_arbitration_slashes_the_minority_and_pays_the_majority():
+def test_arbitration_moves_forfeits_into_the_audit_pool():
     assignment = Assignment("segment-1", ("alice", "bob", "carol"))
     verdict = compare_deltas([[1.0], [1.0], [2.0]], steps=32, atol=1e-4)
-    result = arbitrate(assignment, verdict, ["alice", "bob"], bond=Decimal("60"))
+    result = arbitrate(assignment, verdict, ["alice", "bob"], forfeit=Decimal("60"))
     assert result.honest == ("alice", "bob")
     assert result.slashed == ("carol",)
-    assert result.bounty == Decimal("60")
-    assert result.per_honest == Decimal("30")
+    assert result.pool_credit == Decimal("60")
 
 
 def test_arbitration_refuses_a_consensus():
     assignment = Assignment("segment-1", ("alice", "bob"))
     verdict = compare_deltas([[1.0], [1.0]], steps=32, atol=1e-4)
     with pytest.raises(ReplicaError, match="needs no arbitration"):
-        arbitrate(assignment, verdict, ["alice", "bob"], bond=Decimal("1"))
+        arbitrate(assignment, verdict, ["alice", "bob"], forfeit=Decimal("1"))
 
 
 # -- layer 1: plausibility ---------------------------------------------------
@@ -154,25 +151,6 @@ def test_spot_check_is_deterministic_and_roughly_frequent():
     assert 120 <= selected <= 280          # 10% with generous slack
     assert spot_check_selected("segment-1", 0.1, b"x") == spot_check_selected(
         "segment-1", 0.1, b"x")
-
-
-# -- layer 3: bond policy ----------------------------------------------------
-
-def test_minimum_bond_matches_the_formula():
-    from decimal import Decimal
-    assert minimum_bond(Decimal("100"), 0.01) == Decimal("9900")
-
-
-def test_bond_policy_rejects_a_bond_that_lets_fraud_pay():
-    from decimal import Decimal
-    with pytest.raises(ReplicaError, match="not above the required"):
-        validate_bond_policy(Decimal("100"), 0.01, Decimal("1000"))
-
-
-def test_bond_policy_accepts_a_sufficient_bond():
-    from decimal import Decimal
-    required = validate_bond_policy(Decimal("100"), 0.01, Decimal("10000"))
-    assert required == Decimal("9900")
 
 
 # -- combined adjudication ---------------------------------------------------
