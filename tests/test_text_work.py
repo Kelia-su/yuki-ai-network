@@ -229,13 +229,13 @@ def test_real_segment_audits_and_settles_with_treasury(tmp_path, text_fixture):
 
     sealed = _seal(node)
     assert sealed["idempotent"] is False
-    assert sealed["manifest"]["user_total"] == "9.900000000000"
+    assert sealed["manifest"]["user_total"] == "9.400000000000"
     assert sealed["manifest"]["treasury"] == "0.100000000000"
-    assert sealed["entries"][0]["amount"] == "9.900000000000"
+    assert sealed["entries"][0]["amount"] == "9.400000000000"
     assert sealed["treasury"]["amount"] == "0.100000000000"
 
     frozen = node.reconcile()
-    assert Decimal(frozen["frozen_rewards"]) == Decimal("9.9")
+    assert Decimal(frozen["frozen_rewards"]) == Decimal("9.4")
     assert Decimal(frozen["frozen_treasury"]) == Decimal("0.1")
     assert Decimal(frozen["total_supply"]) == Decimal("0")
 
@@ -264,20 +264,20 @@ def test_real_segment_audits_and_settles_with_treasury(tmp_path, text_fixture):
     for _ in range(4):
         restarted.produce_block()
     balanced = restarted.reconcile()
-    assert Decimal(balanced["confirmed_rewards"]) == Decimal("9.9")
+    assert Decimal(balanced["confirmed_rewards"]) == Decimal("9.4")
     assert Decimal(balanced["confirmed_treasury"]) == Decimal("0.1")
-    assert Decimal(balanced["minted"]) == Decimal("10")
-    assert Decimal(balanced["total_supply"]) == Decimal("10")
+    assert Decimal(balanced["minted"]) == Decimal("9.5")
+    assert Decimal(balanced["total_supply"]) == Decimal("9.5")
     assert balanced["reconciled"] is True
-    assert restarted.account(text_fixture.alice).balance == Decimal("9.9")
+    assert restarted.account(text_fixture.alice).balance == Decimal("9.4")
     assert restarted.account(text_fixture.treasury).balance == Decimal("0.1")
     assert restarted.status()["rewards"] == 1
 
     restarted_again = make_node(tmp_path / "node.db", producer=producer)
     stable = restarted_again.reconcile()
-    assert Decimal(stable["confirmed_rewards"]) == Decimal("9.9")
+    assert Decimal(stable["confirmed_rewards"]) == Decimal("9.4")
     assert Decimal(stable["confirmed_treasury"]) == Decimal("0.1")
-    assert Decimal(stable["minted"]) == Decimal("10")
+    assert Decimal(stable["minted"]) == Decimal("9.5")
     assert stable["reconciled"] is True
 
 

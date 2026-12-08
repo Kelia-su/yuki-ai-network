@@ -161,10 +161,14 @@ class SettlementManifest:
     digest: bytes
     frozen_at_height: int
     chain_id: int = CHAIN_ID
+    audit: Decimal = units.ZERO
+    surcharge: Decimal = units.ZERO
+    audit_rate: Decimal = units.ZERO
+    surcharge_rate: Decimal = units.ZERO
 
     @property
     def actual_issuance(self) -> Decimal:
-        return self.user_total + self.treasury
+        return self.user_total + self.treasury + self.audit + self.surcharge
 
     def leaves(self) -> list[bytes]:
         return [
@@ -207,6 +211,8 @@ class SettlementManifest:
             "eligible_recipients": sum(1 for entry in self.entries if entry.eligible),
             "user_total": units.format_amount(self.user_total),
             "treasury": units.format_amount(self.treasury),
+            "audit": units.format_amount(self.audit),
+            "surcharge": units.format_amount(self.surcharge),
             "actual_issuance": units.format_amount(self.actual_issuance),
             "unissued": units.format_amount(self.unissued),
             "leaf_root": self.leaf_root.hex(),
@@ -229,8 +235,12 @@ class SettlementManifest:
             "gross_budget": units.format_amount(self.gross_budget),
             "denominator": units.format_amount(self.denominator),
             "fee_rate": units.format_amount(self.fee_rate),
+            "audit_rate": units.format_amount(self.audit_rate),
+            "surcharge_rate": units.format_amount(self.surcharge_rate),
             "user_total": units.format_amount(self.user_total),
             "treasury": units.format_amount(self.treasury),
+            "audit": units.format_amount(self.audit),
+            "surcharge": units.format_amount(self.surcharge),
             "unissued": units.format_amount(self.unissued),
             "leaf_root": self.leaf_root.hex(),
             "digest": self.digest.hex(),
@@ -263,6 +273,10 @@ def _manifest_digest(manifest: SettlementManifest) -> bytes:
         "fee_rate": units.format_amount(manifest.fee_rate),
         "user_total": units.format_amount(manifest.user_total),
         "treasury": units.format_amount(manifest.treasury),
+        "audit": units.format_amount(manifest.audit),
+        "surcharge": units.format_amount(manifest.surcharge),
+        "audit_rate": units.format_amount(manifest.audit_rate),
+        "surcharge_rate": units.format_amount(manifest.surcharge_rate),
         "unissued": units.format_amount(manifest.unissued),
         "leaf_root": manifest.leaf_root.hex(),
         "entries": [
@@ -291,11 +305,21 @@ def verify_manifest_digest(manifest: SettlementManifest) -> bool:
 
 
 class SettlementEngine:
-    def __init__(self, *, chain_id: int = CHAIN_ID, fee_rate: Decimal = PROTOCOL_FEE_RATE) -> None:
+    def __init__(self, *, chain_id: int = CHAIN_ID, fee_rate: Decimal = PROTOCOL_FEE_RATE,
+                 audit_rate: Decimal = units.ZERO,
+                 surcharge_rate: Decimal = units.ZERO) -> None:
         self.chain_id = chain_id
         self.fee_rate = units.parse(fee_rate, field="fee_rate")
+        self.audit_rate = units.parse(audit_rate, field="audit_rate")
+        self.surcharge_rate = units.parse(surcharge_rate, field="surcharge_rate")
         if not (units.ZERO <= self.fee_rate < Decimal("1")):
             raise SettlementError("fee_rate must be in [0, 1)")
+        if not (units.ZERO <= self.audit_rate < Decimal("1")):
+            raise SettlementError("audit_rate must be in [0, 1)")
+        if not (units.ZERO <= self.surcharge_rate < Decimal("1")):
+            raise SettlementError("surcharge_rate must be in [0, 1)")
+        if self.fee_rate + self.audit_rate + self.surcharge_rate >= Decimal("1"):
+            raise SettlementError("protocol, audit and surcharge rates must sum to less than 1")
         self._events: dict[str, ContributionEvent] = {}
         self._unit_owner: dict[str, str] = {}
         self._resolved_days: set[int] = set()
@@ -392,6 +416,7 @@ class SettlementEngine:
         eligible: Iterable[bytes],
         manifest_version: int = 1,
         cap_override: Decimal | None = None,
+        surcharge_accounts: Iterable[bytes] = (),
     ) -> SettlementManifest:
         """Freeze one (day, pool) batch.  Raises rather than silently adjusting."""
         if pool not in VALID_POOLS:
@@ -439,6 +464,8 @@ class SettlementEngine:
 
         entries: list[SettlementEntry] = []
         user_total = units.ZERO
+        surcharge_total = units.ZERO
+        surcharge_set = {bytes(address) for address in surcharge_accounts}
         if denominator > units.ZERO:
             with localcontext() as ctx:
                 ctx.prec = units.PRECISION
@@ -446,8 +473,15 @@ class SettlementEngine:
                     is_eligible = event.account in eligible_set and event.weight > units.ZERO
                     allocation = units.ZERO
                     if is_eligible:
-                        exact = (Decimal("1") - self.fee_rate) * gross * event.weight / denominator
-                        allocation = units.floor8(exact)
+                        share = gross * event.weight / denominator
+                        surcharge = units.ZERO
+                        if event.account in surcharge_set:
+                            surcharge = units.floor8(share * self.surcharge_rate)
+                            surcharge_total += surcharge
+                        rate = self.fee_rate + self.audit_rate
+                        allocation = units.floor8(share * (Decimal("1") - rate) - surcharge)
+                        if allocation < units.ZERO:
+                            allocation = units.ZERO
                     claim_id = self._claim_id(day, pool, manifest_version, event)
                     entries.append(
                         SettlementEntry(
@@ -462,13 +496,17 @@ class SettlementEngine:
                     )
                     user_total += allocation
             user_total = units.floor8(user_total)
+            surcharge_total = units.floor8(surcharge_total)
 
-        treasury = (
-            units.floor8(user_total / (Decimal("1") / self.fee_rate - Decimal("1")))
-            if user_total > units.ZERO
-            else units.ZERO
-        )
-        unissued = gross - (user_total + treasury)
+        work_total = user_total + surcharge_total
+        base_share = Decimal("1") - self.fee_rate - self.audit_rate
+        if work_total > units.ZERO:
+            treasury = units.floor8(work_total * self.fee_rate / base_share)
+            audit = units.floor8(work_total * self.audit_rate / base_share)
+        else:
+            treasury = units.ZERO
+            audit = units.ZERO
+        unissued = gross - (user_total + treasury + audit + surcharge_total)
         if unissued < units.ZERO:
             raise SettlementError(
                 "internal accounting error: issuance exceeds the pool budget "
@@ -505,6 +543,10 @@ class SettlementEngine:
             treasury=treasury,
             unissued=unissued,
             fee_rate=self.fee_rate,
+            audit=audit,
+            surcharge=surcharge_total,
+            audit_rate=self.audit_rate,
+            surcharge_rate=self.surcharge_rate,
             leaf_root=leaf_root,
             digest=b"\x00" * 32,
             frozen_at_height=height,

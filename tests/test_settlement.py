@@ -74,6 +74,43 @@ def test_table_9_scenarios(day, accounts, weight, expected_cap, expected_gross, 
     assert manifest.unissued == units.ZERO
 
 
+def test_audit_fee_and_new_account_surcharge_split():
+    """A new account pays 1% audit + 4% surcharge; a mature one pays 1%."""
+    engine = SettlementEngine(fee_rate=Decimal("0.01"), audit_rate=Decimal("0.01"),
+                              surcharge_rate=Decimal("0.04"))
+    account = fake_address(42)
+    engine.add_event(ContributionEvent(
+        event_id="e-new", work_unit_id="w-new", account=account, pool=POOL_TRAINING,
+        weight=Decimal("1"), evidence_digest=bytes([1]) * 32,
+        settlement_day=0, accepted_height=10))
+    engine.resolve_disputes(0)
+    manifest = engine.freeze(
+        day=0, pool=POOL_TRAINING, shares=PoolShares.l0(), current_day=8, height=500,
+        eligible=[account], cap_override=Decimal("100"), surcharge_accounts=[account])
+    assert manifest.entries[0].allocation == Decimal("94")
+    assert manifest.treasury == Decimal("1")
+    assert manifest.audit == Decimal("1")
+    assert manifest.surcharge == Decimal("4")
+    assert manifest.unissued == Decimal("0")
+    assert manifest.actual_issuance == Decimal("100")
+
+    mature = SettlementEngine(fee_rate=Decimal("0.01"), audit_rate=Decimal("0.01"),
+                              surcharge_rate=Decimal("0.04"))
+    mature.add_event(ContributionEvent(
+        event_id="e-old", work_unit_id="w-old", account=account, pool=POOL_TRAINING,
+        weight=Decimal("1"), evidence_digest=bytes([2]) * 32,
+        settlement_day=0, accepted_height=10))
+    mature.resolve_disputes(0)
+    manifest = mature.freeze(
+        day=0, pool=POOL_TRAINING, shares=PoolShares.l0(), current_day=8, height=500,
+        eligible=[account], cap_override=Decimal("100"))
+    assert manifest.entries[0].allocation == Decimal("98")
+    assert manifest.treasury == Decimal("1")
+    assert manifest.audit == Decimal("1")
+    assert manifest.surcharge == Decimal("0")
+    assert manifest.unissued == Decimal("0")
+
+
 def test_d3_empty_pool_issues_nothing():
     engine = SettlementEngine()
     engine.resolve_disputes(0)

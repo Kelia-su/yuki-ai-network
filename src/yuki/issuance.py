@@ -28,7 +28,10 @@ TAIL_DAILY_CAP = Decimal("50")
 SCHEDULE_MONTHS = 181
 SCHEDULE_DAYS = SCHEDULE_MONTHS * PROTOCOL_MONTH_DAYS  # 5,430
 PROTOCOL_FEE_RATE = Decimal("0.01")
-USER_SHARE = Decimal("0.99")
+AUDIT_FEE_RATE = Decimal("0.01")
+NEW_ACCOUNT_SURCHARGE_RATE = Decimal("0.04")
+USER_SHARE = Decimal("0.99")  # retained for older callers; work share is 1 - protocol - audit
+
 
 #: Genesis allocation is accounted separately from contribution caps.
 GENESIS_ALLOCATION = Decimal("306300.00")

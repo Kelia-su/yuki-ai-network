@@ -196,6 +196,10 @@ def mining_message(path, account, timestamp):
         "path": path, "account": bytes(account).hex(), "timestamp": timestamp}))
 
 
+#: A challenge must be filed by accepted_height + this many blocks.  With the audit
+#: deadline at +3 and unlock at +4, B+2 is the last safe filing block.
+CHALLENGE_WINDOW_BLOCKS = 2
+
 CHALLENGE_CONTEXT = b"yuki-challenge-v1"
 
 
@@ -431,11 +435,25 @@ class TextCoordinator:
             raise DispatchError("nonnegative settlement day required")
         if not isinstance(window_id, str) or not window_id.strip() or len(window_id) > 128:
             raise DispatchError("window id required")
+        if self.node.is_banned(assignment.account):
+            raise DispatchError("account is banned from new work")
         descriptor = canonical.canonical_json(assignment.to_dict()).decode()
         with self.node.store.transaction() as conn:
             state, registry = self.node._load(conn)
             if settlement_day > int(state["current_day"]):
                 raise DispatchError("cannot assign a future settlement day")
+            accepted = conn.execute(
+                "SELECT COUNT(*) FROM works WHERE account = ? "
+                "AND status IN ('audited', 'confirmed')", (bytes(assignment.account),)
+            ).fetchone()[0]
+            active = conn.execute(
+                "SELECT COUNT(*) FROM works w LEFT JOIN rewards r ON r.work_id = w.work_id "
+                "WHERE w.account = ? AND r.id IS NULL "
+                "AND w.status IN ('audited', 'pending_review')", (bytes(assignment.account),)
+            ).fetchone()[0]
+            if int(accepted) < 20 and int(active) >= 1:
+                raise DispatchConflict(
+                    "new accounts may have one work in flight until 20 works are accepted")
             if conn.execute("SELECT 1 FROM sealed_windows WHERE day=? AND window_id=?",
                             (settlement_day, window_id)).fetchone():
                 raise DispatchConflict("settlement window is sealed")
@@ -733,6 +751,8 @@ class TextCoordinator:
         """
         if not isinstance(work_id, str) or not work_id.strip():
             raise DispatchError("challenge requires a work id")
+        if self.node.is_banned(bytes(challenger)):
+            raise DispatchConflict("account is banned from challenging")
         with self.node.store.read() as conn:
             # Check if this challenger already challenged this work
             existing = conn.execute(
@@ -767,6 +787,12 @@ class TextCoordinator:
                 if false_challenges >= self.challenge_ban_after:
                     raise DispatchConflict(
                         f"challenger banned after {false_challenges} false challenges")
+            accepted_height = int(work["accepted_height"])
+            deadline = accepted_height + CHALLENGE_WINDOW_BLOCKS
+            if height > deadline:
+                raise DispatchConflict(
+                    f"challenge window closed: work accepted at height "
+                    f"{accepted_height}, deadline {deadline}, current {height}")
             if str(work["status"]) == "pending_review":
                 raise DispatchConflict(
                     "work is pending review: this coordinator cannot replay its backend, "
@@ -1167,6 +1193,17 @@ class TextDispatchHandler(NativeRequestHandler):
         finally:
             slots.release()
 
+    def _record_false_challenge(self, coordinator, account):
+        with coordinator.node.store.read() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM challenges WHERE challenger = ? "
+                "AND verdict = 'upheld'", (bytes(account),)).fetchone()[0]
+        if count >= coordinator.challenge_ban_after:
+            try:
+                coordinator.node.ban_account(account, "repeated false challenges")
+            except Exception:
+                pass
+
     def _challenge_authenticated(self, coordinator, account, work_id):
         # Pre-check before replay: cheap read-only validations.
         try:
@@ -1184,6 +1221,7 @@ class TextDispatchHandler(NativeRequestHandler):
             return self.reply({"error": str(exc)}, 500)
 
         if verdict["passed"]:
+            self._record_false_challenge(coordinator, account)
             return self.reply({"status": "upheld", "verdict": verdict})
 
         # The work failed replay: withdraw the reward while it is still pending.
@@ -1220,6 +1258,8 @@ class TextDispatchHandler(NativeRequestHandler):
                 key, account, body_sha, signature = coordinator.authorize_result(self.headers, length)
                 if not limits.first_use(signature.to_bytes()):
                     raise DispatchAuthError("result authorization was already used; sign a new request")
+                if coordinator.node.is_banned(account):
+                    return self._reject_unread(403, "account is banned from submitting work")
                 limits.admit_account(account)
             except RateLimited as exc:
                 return self._too_many(exc.retry_after, str(exc))

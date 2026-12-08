@@ -25,6 +25,7 @@ from yuki.accounts import (
 from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import (
+    NativeNodeError,
     AssignmentExists,
     BlockValidationError,
     BudgetExceeded,
@@ -546,17 +547,25 @@ def test_rollback_below_seal_height_reverts_treasury_and_refreezes_together(tmp_
     audited_work(node, task["task_id"], alice, day=0, window="w-seal")
     node.advance_test_clock(8)
     node.resolve_disputes(0)
-    node.seal_training_window(0, "w-seal", window_cap=Decimal("10"))
+    sealed = node.seal_training_window(0, "w-seal", window_cap=Decimal("10"))
+    assert sealed["audit"] == "0.100000000000"
+    assert sealed["surcharge"] == "0.400000000000"
+    assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.5")
+    with node.store.read() as conn:
+        rows = conn.execute(
+            "SELECT source, amount FROM audit_pool ORDER BY source").fetchall()
+    assert [(str(row["source"]), str(row["amount"])) for row in rows] == [
+        ("base", "0.100000000000"), ("surcharge", "0.400000000000")]
     for _ in range(4):  # heights 3..6
         node.produce_block()
-    assert node.account(alice).balance == Decimal("9.9")
+    assert node.account(alice).balance == Decimal("9.4")
     assert node.account(treasury).balance == Decimal("0.1")
 
     node.rollback_to(1)
     assert node.account(alice).balance == units.ZERO
     assert node.account(treasury).balance == units.ZERO
     pending_state = node.reconcile()
-    assert Decimal(pending_state["pending_rewards"]) == Decimal("9.9")
+    assert Decimal(pending_state["pending_rewards"]) == Decimal("9.4")
     assert Decimal(pending_state["pending_treasury"]) == Decimal("0.1")
     assert Decimal(pending_state["frozen_rewards"]) == units.ZERO
     assert Decimal(pending_state["frozen_treasury"]) == units.ZERO
@@ -571,17 +580,17 @@ def test_rollback_below_seal_height_reverts_treasury_and_refreezes_together(tmp_
     node.rollback_to(1)
     node.freeze_day(0)
     frozen_state = node.reconcile()
-    assert Decimal(frozen_state["frozen_rewards"]) == Decimal("9.9")
+    assert Decimal(frozen_state["frozen_rewards"]) == Decimal("9.4")
     assert Decimal(frozen_state["frozen_treasury"]) == Decimal("0.1")
     for _ in range(3):
         node.produce_block()
     assert node.account(alice).balance == units.ZERO
     assert node.account(treasury).balance == units.ZERO
     node.produce_block()
-    assert node.account(alice).balance == Decimal("9.9")
+    assert node.account(alice).balance == Decimal("9.4")
     assert node.account(treasury).balance == Decimal("0.1")
     confirmed_state = node.reconcile()
-    assert Decimal(confirmed_state["total_supply"]) == Decimal("10")
+    assert Decimal(confirmed_state["total_supply"]) == Decimal("9.5")
     assert confirmed_state["reconciled"] is True
 
 
@@ -616,16 +625,16 @@ def test_mint_sources_reconcile_faucet_rewards_and_treasury_across_rollback(tmp_
     node.advance_test_clock(8)
     node.resolve_disputes(0)
     node.seal_training_window(0, "w-mint", window_cap=Decimal("10"))
-    for _ in range(4):  # heights 3..6 confirm 9.9 reward + 0.1 treasury
+    for _ in range(4):  # heights 3..6 confirm 9.4 reward + 0.1 treasury
         node.produce_block()
-    check("5", "15")
+    check("5", "14.5")
 
     node.rollback_to(1)  # drops the second faucet mint and both confirmations
     check("3", "3")
     node.freeze_day(0)
     for _ in range(4):
         node.produce_block()
-    check("3", "13")
+    check("3", "12.5")
 
     restarted = make_node(db, producer=producer)
     assert restarted.reconcile()["mint_sources_reconciled"] is True
@@ -647,3 +656,91 @@ def test_legacy_database_without_faucet_ledger_is_not_claimed_reconciled(tmp_pat
     assert state["reconciled"] is True
     assert state["mint_sources_reconciled"] is None
     legacy.store.close()
+
+def test_audit_pool_pays_auditors_and_reconciles(tmp_path):
+    """The audit pool is a claim until pay_auditor mints it."""
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    alice_key, treasury_key = HybridKeyPair.generate(), HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
+    )
+    node = make_node(db, producer=producer, window_cap=Decimal("10"),
+                     treasury_account=treasury)
+    try:
+        alice = register(node, alice_key)
+        assert register(node, treasury_key) == treasury
+        node.produce_block()
+        node.produce_block()
+        task = add_task(node, "audit-pool-task", alice, step_start=0)
+        audited_work(node, task["task_id"], alice, day=0, window="w-audit")
+        node.advance_test_clock(8)
+        node.resolve_disputes(0)
+        node.seal_training_window(0, "w-audit", window_cap=Decimal("10"))
+        assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.5")
+
+        first = node.pay_auditor(alice, Decimal("0.2"), kind="junior")
+        assert first["amount"] == "0.200000000000"
+        assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.3")
+        node.pay_auditor(alice, Decimal("0.3"), kind="senior")
+        state = node.reconcile()
+        assert Decimal(state["audit_pool_pending"]) == Decimal("0")
+        assert state["reconciled"] is True
+        assert state["mint_sources_reconciled"] is True
+        assert Decimal(node.account(alice).balance) == Decimal("0.5")
+        assert Decimal(state["total_supply"]) == Decimal("0.5")
+        with pytest.raises(NativeNodeError, match="audit pool available"):
+            node.pay_auditor(alice, Decimal("0.1"), kind="solo")
+    finally:
+        node.store.close()
+
+def test_banned_account_keeps_rewards_frozen_until_unbanned(tmp_path):
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    alice_key, treasury_key = HybridKeyPair.generate(), HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
+    )
+    node = make_node(db, producer=producer, window_cap=Decimal("10"),
+                     treasury_account=treasury)
+    try:
+        alice = register(node, alice_key)
+        assert register(node, treasury_key) == treasury
+        node.produce_block()
+        node.produce_block()
+        task = add_task(node, "banned-task", alice, step_start=0)
+        audited_work(node, task["task_id"], alice, day=0, window="w-ban")
+        node.advance_test_clock(8)
+        node.resolve_disputes(0)
+        node.seal_training_window(0, "w-ban", window_cap=Decimal("10"))
+        node.ban_account(alice, "test ban")
+        assert node.is_banned(alice) is True
+        for _ in range(4):
+            node.produce_block()
+        assert Decimal(node.account(alice).balance) == units.ZERO
+        assert Decimal(node.reconcile()["frozen_rewards"]) == Decimal("9.4")
+        node.unban_account(alice)
+        for _ in range(4):
+            node.produce_block()
+        assert Decimal(node.account(alice).balance) == Decimal("9.4")
+    finally:
+        node.store.close()
+
+def test_device_binding_caps_accounts_per_device(tmp_path):
+    db = tmp_path / "node.db"
+    node = make_node(db, producer=HybridKeyPair.generate())
+    try:
+        alice = register(node, HybridKeyPair.generate())
+        bob = register(node, HybridKeyPair.generate())
+        carol = register(node, HybridKeyPair.generate())
+        node.bind_device(alice, "gpu-device-1")
+        node.bind_device(bob, "gpu-device-1")
+        assert node.device_of(alice) == "gpu-device-1"
+        with pytest.raises(NativeNodeError, match="cap is 2"):
+            node.bind_device(carol, "gpu-device-1", max_accounts=2)
+        node.bind_device(alice, "gpu-device-1")  # rebinding the same account is fine
+        with pytest.raises(NativeNodeError, match="not registered"):
+            node.bind_device(b"\x09" * 32, "gpu-device-1")
+    finally:
+        node.store.close()
+

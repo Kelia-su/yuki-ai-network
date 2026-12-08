@@ -12,7 +12,9 @@ Revision 2 (proposal): the settlement day is a 100-block epoch; gross issuance s
 1% protocol and 1% audit, leaving 98% for work; only redemption burns reduce supply;
 monetary recovery is four blocks; the solo
 deployment pool is replaced by one work pool with a dynamic training/inference split and
-the audit-duty economy of Section 16A. No code implements these changes yet.
+the audit-duty economy of Section 16A. The settlement split, audit-pool payouts,
+256-step limit, challenge deadline, bans and device binding are implemented in the
+testnet code; coordinator pairing and full timing automation remain proposed.
 
 | Document Status |
 | --- |
@@ -498,7 +500,7 @@ No partner is delegated minting, settlement or asset custody. The proposed proto
 
 ## 16A. Work Pool, Audit Pool and Recovery
 
-**Status: proposed, not implemented.** At L0 all contribution issuance goes to training;
+**Status: partially implemented; the coordinator pairing and timing automation are still proposed.** At L0 all contribution issuance goes to training;
 the inference side activates only through a separately accepted module. This section
 replaces the earlier solo deployment pool and fixes the settlement rules that the rest of
 the document refers to.

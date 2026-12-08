@@ -127,11 +127,11 @@ def test_subprocess_worker_restart_retry_and_settlement(tmp_path, fixture):
         context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"))
         for _ in range(4):
             context.node.produce_block()
-        assert context.node.account(fixture.wallet.address()).balance == Decimal("9.9")
+        assert context.node.account(fixture.wallet.address()).balance == Decimal("9.4")
         assert context.node.account(fixture.treasury.address()).balance == Decimal("0.1")
         assert worker(context.url) == first  # retry after sealing must still return receipt
         assert context.node.status()["works"] == 1
-        assert context.node.reconcile()["total_supply"] == "10.000000000000"
+        assert context.node.reconcile()["total_supply"] == "9.500000000000"
     finally:
         stop(context)
 
@@ -1102,6 +1102,26 @@ def test_challenge_route_upholds_a_good_work_without_a_bond(tmp_path, fixture):
         assert result["verdict"]["passed"] is True
         assert "bond_id" not in result
         assert context.node.bonds(status="locked") == []
+    finally:
+        stop(context)
+
+
+def test_challenge_is_rejected_after_the_two_block_window(tmp_path, fixture):
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        challenger = Wallet.generate(account="late-challenger", network="yuki-testnet")
+        key = challenger.key_pair()
+        message = registration_message(key.public_key, network="yuki-testnet",
+                                       suite=SIGNATURE_SUITE, activation_height=0)
+        context.node.register(key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP))
+        context.node.testnet_faucet(challenger.address(), Decimal("20"))
+        for _ in range(3):
+            context.node.produce_block()
+        with pytest.raises(HTTPError) as failed:
+            _post_challenge(context.url, challenger, receipt["work_id"])
+        assert failed.value.code == 409
+        assert "challenge window closed" in failed.value.read().decode()
     finally:
         stop(context)
 

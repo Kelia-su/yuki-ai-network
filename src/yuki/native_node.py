@@ -1642,8 +1642,21 @@ class NativeNode:
                 ).fetchone() is not None:
                     raise NativeNodeError("work already has a reward; refusing double settlement")
 
+            surcharge_accounts = set()
+            for row in rows:
+                prior = conn.execute(
+                    "SELECT COUNT(*) FROM works WHERE account = ? "
+                    "AND status IN ('audited', 'confirmed') "
+                    "AND NOT (settlement_day = ? AND window_id = ? AND pool = ?)",
+                    (bytes(row["account"]), day, window, pool),
+                ).fetchone()[0]
+                if int(prior) < 20:
+                    surcharge_accounts.add(bytes(row["account"]))
             engine = SettlementEngine(
-                chain_id=self.chain_id, fee_rate=issuance.PROTOCOL_FEE_RATE
+                chain_id=self.chain_id,
+                fee_rate=issuance.PROTOCOL_FEE_RATE,
+                audit_rate=issuance.AUDIT_FEE_RATE,
+                surcharge_rate=issuance.NEW_ACCOUNT_SURCHARGE_RATE,
             )
             for row in rows:
                 engine.add_event(
@@ -1669,6 +1682,7 @@ class NativeNode:
                 eligible=[bytes(row["account"]) for row in rows],
                 manifest_version=manifest_version,
                 cap_override=cap,
+                surcharge_accounts=surcharge_accounts,
             )
             if manifest.treasury > units.ZERO:
                 if self.treasury_account is None:
@@ -1705,6 +1719,18 @@ class NativeNode:
                     height,
                 ),
             )
+            if manifest.audit > units.ZERO:
+                conn.execute(
+                    "INSERT INTO audit_pool(day, window_id, pool, source, amount, "
+                    "created_height, status) VALUES(?, ?, ?, 'base', ?, ?, 'pending')",
+                    (day, window, pool, units.format_amount(manifest.audit), height),
+                )
+            if manifest.surcharge > units.ZERO:
+                conn.execute(
+                    "INSERT INTO audit_pool(day, window_id, pool, source, amount, "
+                    "created_height, status) VALUES(?, ?, ?, 'surcharge', ?, ?, 'pending')",
+                    (day, window, pool, units.format_amount(manifest.surcharge), height),
+                )
             rewarded = []
             for entry in manifest.entries:
                 if entry.allocation <= units.ZERO:
@@ -1763,8 +1789,128 @@ class NativeNode:
                 "manifest": manifest_dict,
                 "entries": rewarded,
                 "treasury": None if treasury is None else self._treasury_dict(treasury),
+                "audit": units.format_amount(manifest.audit),
+                "surcharge": units.format_amount(manifest.surcharge),
                 "idempotent": False,
             }
+
+    def bind_device(self, account: bytes, device_id: str, *,
+                    max_accounts: int = 3) -> dict:
+        """Bind an account to a device fingerprint, with a per-device account cap.
+
+        The binding is recorded, not cryptographically attested yet.  It is enough to
+        make mass wallet creation visible and to cap how many accounts one reported
+        device may operate; a real attestation proof is still required elsewhere.
+        """
+        if not isinstance(device_id, str) or not device_id.strip() or len(device_id) > 128:
+            raise NativeNodeError("device id must be a non-empty string up to 128 chars")
+        if max_accounts < 1:
+            raise NativeNodeError("max_accounts must be positive")
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            account = bytes(account)
+            if not registry.exists(account):
+                raise NativeNodeError("device account is not registered")
+            count = conn.execute(
+                "SELECT COUNT(*) FROM devices WHERE device_id = ? AND account != ?",
+                (device_id.strip(), account)).fetchone()[0]
+            if int(count) >= max_accounts:
+                raise NativeNodeError(
+                    f"device already has {count} accounts; cap is {max_accounts}")
+            conn.execute(
+                "INSERT INTO devices(account, device_id, created_height) VALUES(?, ?, ?) "
+                "ON CONFLICT(account) DO UPDATE SET device_id = excluded.device_id, "
+                "created_height = excluded.created_height",
+                (account, device_id.strip(), int(state["height"])))
+            return {"account": account.hex(), "device_id": device_id.strip(),
+                    "height": int(state["height"])}
+
+    def device_of(self, account: bytes) -> str | None:
+        with self.store.read() as conn:
+            row = conn.execute(
+                "SELECT device_id FROM devices WHERE account = ?", (bytes(account),)).fetchone()
+            return None if row is None else str(row["device_id"])
+
+    def ban_account(self, account: bytes, reason: str, *,
+                    until_height: int | None = None) -> dict:
+        """Stop an account from new work and hold its unconfirmed rewards."""
+        if not isinstance(reason, str) or not reason.strip():
+            raise NativeNodeError("ban reason is required")
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            account = bytes(account)
+            if not registry.exists(account):
+                raise NativeNodeError("ban account is not registered")
+            height = int(state["height"])
+            conn.execute(
+                "INSERT INTO bans(account, reason, created_height, until_height) "
+                "VALUES(?, ?, ?, ?) ON CONFLICT(account) DO UPDATE SET "
+                "reason = excluded.reason, created_height = excluded.created_height, "
+                "until_height = excluded.until_height",
+                (account, reason.strip(), height, until_height))
+            return {"account": account.hex(), "reason": reason.strip(),
+                    "created_height": height, "until_height": until_height}
+
+    def unban_account(self, account: bytes) -> dict:
+        with self.store.transaction() as conn:
+            cursor = conn.execute("DELETE FROM bans WHERE account = ?", (bytes(account),))
+            if cursor.rowcount == 0:
+                raise NativeNodeError("account is not banned")
+            return {"account": bytes(account).hex(), "status": "unbanned"}
+
+    def is_banned(self, account: bytes) -> bool:
+        with self.store.read() as conn:
+            state = conn.execute("SELECT height FROM node_state WHERE id = 1").fetchone()
+            height = 0 if state is None else int(state["height"])
+            row = conn.execute(
+                "SELECT until_height FROM bans WHERE account = ?", (bytes(account),)).fetchone()
+            if row is None:
+                return False
+            until = row["until_height"]
+            return until is None or height < int(until)
+
+    def pay_auditor(self, account: bytes, amount, *, kind: str = "solo",
+                    day: int | None = None, window_id: str = "audit-pool",
+                    pool: str = POOL_TRAINING) -> dict:
+        """Mint a pending audit reward to an auditor.
+
+        The audit pool is a claim, not supply, until this call.  ``amount`` may not
+        exceed the pool's unspent balance; ``kind`` records whether the payment is for
+        a junior replay, a senior review or a solo audit.
+        """
+        if kind not in ("junior", "senior", "solo"):
+            raise NativeNodeError("audit payout kind must be junior, senior or solo")
+        value = units.floor8(units.parse(amount, field="audit payout"))
+        if value <= units.ZERO:
+            raise NativeNodeError("audit payout must be positive")
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            account = bytes(account)
+            if not registry.exists(account):
+                raise NativeNodeError("auditor account is not registered")
+            total = units.ZERO
+            for row in conn.execute("SELECT amount FROM audit_pool").fetchall():
+                total += Decimal(str(row["amount"]))
+            paid = units.ZERO
+            for row in conn.execute("SELECT amount FROM audit_payouts").fetchall():
+                paid += Decimal(str(row["amount"]))
+            available = total - paid
+            if value > available:
+                raise NativeNodeError(
+                    f"audit pool available {units.format_amount(available)} < "
+                    f"payout {units.format_amount(value)}")
+            registry.mint(account, value, reason="audit reward")
+            conn.execute(
+                "INSERT INTO audit_payouts(day, window_id, pool, account, amount, kind, "
+                "created_height) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (int(state["current_day"]) if day is None else int(day),
+                 window_id, pool, account, units.format_amount(value), kind,
+                 int(state["height"])))
+            self._save_state(conn, registry, height=int(state["height"]),
+                             day=int(state["current_day"]))
+            return {"account": account.hex(), "amount": units.format_amount(value),
+                    "kind": kind, "height": int(state["height"]),
+                    "pool_remaining": units.format_amount(available - value)}
 
     @staticmethod
     def _treasury_dict(row: sqlite3.Row) -> dict:
@@ -1968,11 +2114,14 @@ class NativeNode:
             height = int(state["height"]) + 1
             day = int(state["current_day"])
             registry.advance_to(height)
-            due = conn.execute(
+            banned = {bytes(row["account"]) for row in conn.execute(
+                "SELECT account FROM bans WHERE until_height IS NULL OR until_height > ?",
+                (height,)).fetchall()}
+            due = [row for row in conn.execute(
                 "SELECT id, account, amount FROM rewards WHERE status = 'frozen' "
                 "AND frozen_height IS NOT NULL AND frozen_height <= ? ORDER BY id",
                 (height - CONFIRMATIONS,),
-            ).fetchall()
+            ).fetchall() if bytes(row["account"]) not in banned]
             for reward in due:
                 registry.mint(
                     bytes(reward["account"]),
@@ -2194,14 +2343,23 @@ class NativeNode:
                 "SELECT value FROM meta WHERE key = 'mint_source_ledger'"
             ).fetchone()
             complete = ledger is not None and str(ledger["value"]) == "complete"
-            attributed = faucet + confirmed + confirmed_treasury
             locked_bonds = units.ZERO
             for row in conn.execute("SELECT amount FROM bonds WHERE status = 'locked'").fetchall():
                 locked_bonds += Decimal(str(row["amount"]))
+            audit_pending = units.ZERO
+            for row in conn.execute(
+                "SELECT amount FROM audit_pool WHERE status = 'pending'").fetchall():
+                audit_pending += Decimal(str(row["amount"]))
+            audit_paid = units.ZERO
+            for row in conn.execute("SELECT amount FROM audit_payouts").fetchall():
+                audit_paid += Decimal(str(row["amount"]))
+            audit_pending -= audit_paid
+            attributed = faucet + confirmed + confirmed_treasury + audit_paid
             return {
                 "network": self.network,
                 "clock_mode": self.clock_mode,
                 "locked_bonds": units.format_amount(locked_bonds),
+                "audit_pool_pending": units.format_amount(audit_pending),
                 "pending_rewards": units.format_amount(pending),
                 "frozen_rewards": units.format_amount(frozen),
                 "confirmed_rewards": units.format_amount(confirmed),
@@ -2218,7 +2376,7 @@ class NativeNode:
                 "reconciled": balances + fees == supply,
                 "faucet_minted": units.format_amount(faucet),
                 "mint_source_identity": (
-                    "minted == faucet_minted + confirmed_rewards + confirmed_treasury and burned == 0"
+                    "minted == faucet_minted + confirmed_rewards + confirmed_treasury + audit_payouts and burned == 0"
                 ),
                 # None: legacy database predates the faucet ledger, cannot attribute.
                 "mint_sources_reconciled": (

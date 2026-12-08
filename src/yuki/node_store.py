@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -193,6 +193,43 @@ CREATE TABLE IF NOT EXISTS treasury_payouts (
     frozen_height INTEGER,
     confirmed_height INTEGER,
     UNIQUE (day, window_id, pool)
+);
+
+CREATE TABLE IF NOT EXISTS audit_pool (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day INTEGER NOT NULL,
+    window_id TEXT NOT NULL,
+    pool TEXT NOT NULL DEFAULT 'training',
+    source TEXT NOT NULL CHECK (source IN ('base', 'surcharge')),
+    amount TEXT NOT NULL,
+    created_height INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'paid', 'burned')),
+    UNIQUE (day, window_id, pool, source)
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+    account BLOB PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    created_height INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bans (
+    account BLOB PRIMARY KEY,
+    reason TEXT NOT NULL,
+    created_height INTEGER NOT NULL,
+    until_height INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS audit_payouts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day INTEGER NOT NULL,
+    window_id TEXT NOT NULL,
+    pool TEXT NOT NULL DEFAULT 'training',
+    account BLOB NOT NULL,
+    amount TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('junior', 'senior', 'solo')),
+    created_height INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS disputes (
@@ -539,12 +576,43 @@ class NodeStore:
                 f"UPDATE {table} SET pool = 'deployment' WHERE pool = 'inference'")
 
     @classmethod
+    def _migrate_to_11(cls, conn: sqlite3.Connection) -> None:
+        """Version 11: per-epoch audit pool ledger.
+
+        Audit fees are not minted at seal time.  The amount is recorded here until a
+        later payout step mints it to auditors; keeping it out of ``rewards`` and
+        ``treasury_payouts`` avoids counting a claim as spendable supply.
+        """
+        conn.execute("""CREATE TABLE IF NOT EXISTS audit_pool (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            day INTEGER NOT NULL, window_id TEXT NOT NULL,
+            pool TEXT NOT NULL DEFAULT 'training',
+            source TEXT NOT NULL CHECK (source IN ('base', 'surcharge')),
+            amount TEXT NOT NULL, created_height INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'paid', 'burned')),
+            UNIQUE (day, window_id, pool, source))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS devices (
+            account BLOB PRIMARY KEY, device_id TEXT NOT NULL,
+            created_height INTEGER NOT NULL)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS bans (
+            account BLOB PRIMARY KEY, reason TEXT NOT NULL,
+            created_height INTEGER NOT NULL, until_height INTEGER)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS audit_payouts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            day INTEGER NOT NULL, window_id TEXT NOT NULL,
+            pool TEXT NOT NULL DEFAULT 'training', account BLOB NOT NULL,
+            amount TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('junior', 'senior', 'solo')),
+            created_height INTEGER NOT NULL)""")
+
+    @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
         steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4,
                  5: cls._migrate_to_5, 6: cls._migrate_to_6, 7: cls._migrate_to_7,
                  8: cls._migrate_to_8, 9: cls._migrate_to_9,
-                 10: cls._migrate_to_10}
+                 10: cls._migrate_to_10, 11: cls._migrate_to_11}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1

@@ -1,8 +1,9 @@
 # Audit economy and recovery: proposed rules
 
-Status: **proposal, no code changed by this document.**  It records the rules agreed in
-discussion so the whitepaper, the coordinator and the tests can be changed against a
-fixed target.
+Status: **proposal with a partial implementation.**  The settlement split (1% protocol,
+1% audit, 4% new-account surcharge), audit-pool payouts, the 256-step limit, the
+challenge deadline, bans and device binding are implemented and tested.  Coordinator
+pairing, automatic audit assignment and the full timing state machine remain proposed.
 
 ## 1. Chain time
 
