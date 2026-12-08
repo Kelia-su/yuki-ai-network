@@ -61,6 +61,7 @@ import json
 import math
 import os
 import platform
+from collections.abc import Mapping
 import random
 import sys
 import tempfile
@@ -493,6 +494,47 @@ def configure_determinism(seed: int) -> dict[str, Any]:
             "and are not evidence of cheating"
         ),
     }
+
+
+def backend_fingerprint(device: str | None = "cpu") -> dict:
+    """Identity of an execution backend, used to match auditor against worker.
+
+    Two runs on the same device reproduce bitwise (measured on a 3070 and a 5060);
+    different models diverge by about 6e-05 after 32 steps.  An auditor may only
+    compare against evidence produced by the same fingerprint, so the identity has to
+    be recorded with the result rather than assumed.
+    """
+    torch = _torch()
+    resolved = resolve_device(device)
+    name = str(resolved)
+    info: dict = {
+        "device": name,
+        "torch": str(torch.__version__),
+        "cuda": None,
+        "cudnn": None,
+        "device_name": "cpu",
+        "capability": None,
+    }
+    if name.startswith("cuda"):
+        props = torch.cuda.get_device_properties(0)
+        info.update(
+            device_name=str(props.name),
+            capability=f"{props.major}.{props.minor}",
+            cuda=None if torch.version.cuda is None else str(torch.version.cuda),
+            cudnn=(
+                None
+                if torch.backends.cudnn.version() is None
+                else str(torch.backends.cudnn.version())
+            ),
+        )
+    else:
+        info["device_name"] = platform.processor() or "cpu"
+    return info
+
+
+def fingerprint_digest(fingerprint: Mapping[str, Any]) -> str:
+    """Stable digest of a backend fingerprint."""
+    return hashlib.sha256(canonical.canonical_json(dict(fingerprint))).hexdigest()
 
 
 def resolve_device(name: str | None):

@@ -130,8 +130,12 @@ class TextWorkAssignment:
                 raise TextWorkError(f"{name} must be a non-negative integer")
         if self.end_step <= self.start_step:
             raise TextWorkError("end_step must be greater than start_step")
-        if self.device != "cpu":
-            raise TextWorkError("phase-3 replay supports the same CPU environment only")
+        if self.device not in ("cpu", "cuda"):
+            raise TextWorkError("device must be 'cpu' or 'cuda'")
+        if self.device == "cuda" and self.config.precision != "float32":
+            raise TextWorkError(
+                "the cuda backend supports float32 only: float64 on a consumer GPU "
+                "is slower than cpu float32 and cannot be the cheaper option")
         if self.optimizer != "adamw":
             raise TextWorkError("fixed optimizer must be adamw")
         self.config.digest()
@@ -371,6 +375,7 @@ def encode_evidence(
         "optimizer": assignment.optimizer,
         "precision": assignment.config.precision,
         "device": assignment.device,
+        "backend": text_lm.backend_fingerprint(assignment.device),
         "result_checkpoint_sha256": checkpoint_digest,
         "losses": [canonical.decimal_text(float(loss)) for loss in losses],
         "tensors": _tensor_metadata(delta),
@@ -766,6 +771,22 @@ def audit_worker_result(
 
     header, submitted_delta = parse_evidence(evidence_bytes)
     _check_header_assignment(header, assignment)
+    # Refuse to audit evidence from another backend instead of failing an honest
+    # worker on a tolerance that only holds within one fingerprint.
+    expected_backend = text_lm.backend_fingerprint(assignment.device)
+    recorded_backend = header.get("backend")
+    if recorded_backend is None:
+        legacy = {"device": "cpu", "legacy": True}
+        expected_backend = dict(legacy)
+        recorded_backend = legacy
+    if canonical.canonical_json(dict(recorded_backend)) != canonical.canonical_json(
+        dict(expected_backend)
+    ):
+        raise TextWorkError(
+            "backend mismatch: evidence was produced on "
+            f"{recorded_backend.get('device')} ({recorded_backend.get('device_name')}) "
+            f"but this auditor runs {expected_backend.get('device')} "
+            f"({expected_backend.get('device_name')}); refusing to replay")
     worker_checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
     if not _is_digest(worker_checkpoint_sha):
         raise TextWorkError("evidence has no valid result checkpoint digest")
