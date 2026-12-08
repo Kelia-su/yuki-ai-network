@@ -7,7 +7,7 @@ question does not belong in the second.
 Current baseline: commit `fa564b2`. The working tree is clean and
 `pyflakes src scripts tests` reports nothing.
 
-Current suite (2026-12-08): **418 passed in 183 seconds**, single-host CPU,
+Current suite (2026-12-08): **422 passed in 190 seconds**, single-host CPU,
 temporary files on local D:. CI runs the same command on every push and has been
 green since the workflow was added. The 2026-12-06 training work was committed as
 `8546d07`; the node launcher, miner, dispatch and file-retry layer followed in

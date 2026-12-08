@@ -272,3 +272,24 @@ Two gaps, recorded rather than hidden: no work can be tagged `deployment` yet, s
 two-pool coexistence has no end-to-end path until inference work exists; and
 `freeze_day` still freezes a whole day rather than one pool, which differs from the
 intent in section 16A.7.
+
+## The second pool is called inference, and the migration is real
+
+Schema 8 renames the pool from `deployment` to `inference` so the database agrees with
+`issuance.PoolShares`. Two things made the migration harder than a rename:
+
+* a version-7 `works` table carries a CHECK that permits only `deployment`, so the
+  values cannot be updated in place - the table is rebuilt, mapping the old value
+  during the copy and recreating the index the drop removes;
+* dropping a parent table with foreign keys enforced leaves a violation SQLite cannot
+  re-evaluate, even with the check deferred. Migrations now run with enforcement off
+  for the schema transaction only, followed by `PRAGMA foreign_key_check`; the store
+  refuses to open if that reports anything.
+
+The failure appeared only against the real database from the morning's dual run, not
+in the unit test, which had also fabricated the version-7 shape by renaming the table
+- that rewrites the child foreign key, so the fixture now drops and recreates.
+Verified on that real file: version 7 to 8, 45 blocks and 11 rows in each settlement
+table unchanged, reward totals identical, index restored, integrity ok, no violations.
+A fresh dual-machine run then passed over TLS: eleven rounds in 6.73 minutes with the
+remote database at schema 8.
