@@ -669,11 +669,11 @@ class TextCoordinator:
                 (assignment_digest,)).fetchone()
 
     def _audit_epoch(self) -> int:
-        from .chain import BLOCKS_PER_DAY
+        from .chain import epoch_for_height
         with self.node.store.read() as conn:
             row = conn.execute("SELECT height FROM node_state WHERE id = 1").fetchone()
         height = 0 if row is None else int(row["height"])
-        return height // BLOCKS_PER_DAY
+        return epoch_for_height(height)
 
     def audit_seconds_used(self, account: bytes, epoch: int | None = None) -> float:
         current = self._audit_epoch() if epoch is None else int(epoch)
@@ -872,15 +872,15 @@ class TextCoordinator:
             # Each challenge buys a full replay.  The per-(work, challenger) unique
             # row stops repeats on one work, but an account could walk through new
             # work ids; cap how many it may buy per day.
-            from .chain import BLOCKS_PER_DAY
+            from .chain import epoch_for_height, epoch_start_height
 
             height_row = conn.execute(
                 "SELECT height FROM node_state WHERE id = 1").fetchone()
             height = 0 if height_row is None else int(height_row["height"])
-            day_start = (height // BLOCKS_PER_DAY) * BLOCKS_PER_DAY
+            epoch_start = epoch_start_height(epoch_for_height(height))
             used = conn.execute(
                 "SELECT COUNT(*) FROM challenges WHERE challenger = ? AND created_height >= ?",
-                (bytes(challenger), day_start)).fetchone()[0]
+                (bytes(challenger), epoch_start)).fetchone()[0]
             if used >= self.challenges_per_day:
                 raise DispatchConflict(
                     f"daily challenge limit reached ({self.challenges_per_day} per day)")

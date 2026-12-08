@@ -11,6 +11,9 @@ from yuki.chain import (
     BlockHeader,
     ChainError,
     build_block,
+    epoch_end_height,
+    epoch_for_height,
+    epoch_start_height,
     sign_block,
     verify_block,
     verify_chain,
@@ -109,3 +112,17 @@ def test_slot_must_increase():
     swapped = [headers[0], type(headers[1])(**{**headers[1].__dict__, "slot": -1})]
     with pytest.raises(ChainError):
         verify_chain(swapped)
+
+
+def test_epoch_boundaries_are_one_based():
+    assert epoch_for_height(0) == 0
+    assert epoch_for_height(1) == 0
+    assert epoch_for_height(100) == 0
+    assert epoch_for_height(101) == 1
+    assert epoch_for_height(200) == 1
+    assert epoch_start_height(0) == 1
+    assert epoch_start_height(1) == 101
+    assert epoch_end_height(0) == 100
+    assert epoch_end_height(1) == 200
+    with pytest.raises(ChainError):
+        epoch_for_height(-1)

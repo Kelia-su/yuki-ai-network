@@ -179,6 +179,24 @@ def test_promotion_turns_pending_into_audited_and_settles(tmp_path):
         node.store.close()
 
 
+def test_promotion_resets_the_challenge_clock(tmp_path):
+    node, assignment, worker, share, key, corpus_path, baseline_path = _fixture(tmp_path)
+    try:
+        stored, evidence = _store_pending(node, assignment, worker, share, key)
+        for _ in range(5):
+            node.produce_block()
+        outcome = node.promote_pending_review_work(
+            stored["work"]["work_id"], assignment=assignment, evidence_bytes=evidence,
+            signed_share=share, public_key=key.public_key,
+            baseline_path=baseline_path, corpus_path=corpus_path,
+            auditor_dir=tmp_path / "promote-audit-clock",
+            result_checkpoint_path=Path(worker.checkpoint_path))
+        assert outcome["promoted"] is True
+        assert outcome["work"]["accepted_height"] == node.status()["height"]
+    finally:
+        node.store.close()
+
+
 def test_promotion_after_a_seal_is_refused(tmp_path):
     node, assignment, worker, share, key, corpus_path, baseline_path = _fixture(tmp_path)
     try:

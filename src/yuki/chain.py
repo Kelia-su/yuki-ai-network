@@ -26,6 +26,33 @@ BLOCKS_PER_DAY = 100
 SECONDS_PER_BLOCK = 24 * 60 * 60 // BLOCKS_PER_DAY  # 864 s
 
 
+def epoch_for_height(height: int) -> int:
+    """Epoch index for a 1-based block height.
+
+    Heights 1..100 are epoch 0, 101..200 epoch 1, and so on.  Height 0 is
+    pre-genesis and belongs to epoch 0.
+    """
+    if isinstance(height, bool) or not isinstance(height, int):
+        raise ChainError("height must be an integer")
+    if height < 0:
+        raise ChainError("height must not be negative")
+    if height == 0:
+        return 0
+    return (height - 1) // BLOCKS_PER_DAY
+
+
+def epoch_start_height(epoch: int) -> int:
+    if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0:
+        raise ChainError("epoch must be a non-negative integer")
+    return 1 + epoch * BLOCKS_PER_DAY
+
+
+def epoch_end_height(epoch: int) -> int:
+    if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0:
+        raise ChainError("epoch must be a non-negative integer")
+    return (epoch + 1) * BLOCKS_PER_DAY
+
+
 class ChainError(ValueError):
     pass
 

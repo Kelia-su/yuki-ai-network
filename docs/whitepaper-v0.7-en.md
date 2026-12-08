@@ -337,7 +337,9 @@ The following is a reproducible parameter proposal, not evidence of issuance or 
 | Maximum supply | None | Tail: ≤18,250 per 365 epochs (nominal year); 18,300 over 366 epochs |
 | Protocol fee and audit fee | 1% protocol + 1% audit within actual gross contribution issuance | Work rewards 98%, audit 1%, treasury 1%; audit budget per block in 16A.2; rounding in 16.5 |
 
-Terminology: a settlement day is an **epoch of exactly 100 blocks**; the target block
+The epoch index is one-based on block height: `epoch = floor((height - 1) / 100)` for
+heights 1..; heights 1-100 are epoch 0, 101-200 epoch 1.  Height 0 is pre-genesis and
+belongs to epoch 0.  A settlement day is an **epoch of exactly 100 blocks**; the target block
 interval is 864 seconds and the producer may adjust it inside the published bounds. A
 protocol month is 30 epochs (3,000 blocks). Timestamps record real time but do not define
 the epoch, so a stalled producer lengthens an epoch instead of changing its block count.
@@ -670,6 +672,11 @@ block B+4   reward unlocks; a proven fraud is slashed before unlocking
 * the audit deadline is `max(B+3, assignment time + 25 minutes)` and the unlock is
   `max(B+4, verdict time)`. Four blocks is the target, but a fast producer must not
   truncate the replay: at 300 blocks per day three blocks are only 17.3 minutes;
+* a result that waits in `pending_review` gets its challenge clock reset when a matching
+  auditor promotes it: the B+2 deadline starts at promotion, not at the original upload,
+  so a 5060 card does not lose its challenge window while waiting for a 5060 auditor;
+* a window cannot be sealed while any challenge for it is still pending; the pending
+  reservation and the seal serialize, so a late verdict cannot meet a frozen reward;
 * fraud discovered after the unlock cannot claw the money back. The account is still
   banned and its unvested rewards are forfeited. This is the deliberate cost of the short
   window and must be stated to users;

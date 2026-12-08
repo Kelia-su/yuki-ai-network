@@ -241,7 +241,13 @@ later block fail `check_supply`.
 
 `YUKI_CHALLENGES_PER_DAY`, and an account with `YUKI_CHALLENGE_BAN_AFTER` false
 
-challenges is refused.
+challenges is refused.  The challenge clock starts when the work becomes auditable: a
+
+`pending_review` result gets `accepted_height` reset on promotion, so its B+2 deadline
+
+starts at promotion rather than at the original upload.  A window with any pending
+
+challenge row cannot be sealed.
 
 
 

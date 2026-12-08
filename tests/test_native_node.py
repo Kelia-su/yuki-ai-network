@@ -657,6 +657,40 @@ def test_legacy_database_without_faucet_ledger_is_not_claimed_reconciled(tmp_pat
     assert state["mint_sources_reconciled"] is None
     legacy.store.close()
 
+def test_seal_refuses_a_window_with_a_pending_challenge(tmp_path):
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    alice_key, treasury_key = HybridKeyPair.generate(), HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
+    )
+    node = make_node(db, producer=producer, window_cap=Decimal("10"),
+                     treasury_account=treasury)
+    try:
+        alice = register(node, alice_key)
+        assert register(node, treasury_key) == treasury
+        node.produce_block()
+        node.produce_block()
+        task = add_task(node, "race-task", alice, step_start=0)
+        work = audited_work(node, task["task_id"], alice, day=0, window="w-race")
+        node.advance_test_clock(8)
+        node.resolve_disputes(0)
+        with node.store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO challenges(work_id, challenger, verdict, created_height) "
+                "VALUES(?, ?, 'pending', ?)",
+                (work["work_id"], b"\x33" * 32, 0))
+        with pytest.raises(NativeNodeError, match="challenge is still pending"):
+            node.seal_training_window(0, "w-race", window_cap=Decimal("10"))
+        with node.store.transaction() as conn:
+            conn.execute("UPDATE challenges SET verdict = 'mismatch' WHERE work_id = ?",
+                         (work["work_id"],))
+        sealed = node.seal_training_window(0, "w-race", window_cap=Decimal("10"))
+        assert sealed["manifest"]["user_total"] == "9.400000000000"
+    finally:
+        node.store.close()
+
+
 def test_only_the_first_twenty_works_in_one_window_pay_the_surcharge(tmp_path):
     db = tmp_path / "node.db"
     producer = HybridKeyPair.generate()

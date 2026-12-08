@@ -1487,9 +1487,17 @@ class NativeNode:
                 (int(row["settlement_day"]), str(row["window_id"]))).fetchone() is not None:
                 raise FreezeNotAllowed(
                     "the settlement window is sealed; promotion would change a fixed denominator")
+            height_row = conn.execute(
+                "SELECT height FROM node_state WHERE id = 1").fetchone()
+            accepted_height = 0 if height_row is None else int(height_row["height"])
+            # Promotion is the moment this backend accepts the work.  Reset the
+            # challenge clock to that height; otherwise a 5060 work that waited
+            # for a matching auditor would lose its challenge window while it was
+            # still pending.
             conn.execute(
-                "UPDATE works SET status = 'audited', audit_digest = ? WHERE work_id = ?",
-                (verdict.audit_digest, work_id))
+                "UPDATE works SET status = 'audited', audit_digest = ?, "
+                "accepted_height = ? WHERE work_id = ?",
+                (verdict.audit_digest, accepted_height, work_id))
             promoted = conn.execute(
                 "SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
             return {"work": self._work_dict(promoted), "promoted": True,
@@ -1623,6 +1631,14 @@ class NativeNode:
                         f"day {day} cannot be sealed before test day "
                         f"{day + int(min_age_days)} (current manual day "
                         f"{int(state['current_day'])})")
+            pending_challenge = conn.execute(
+                "SELECT 1 FROM challenges c JOIN works w ON w.work_id = c.work_id "
+                "WHERE w.settlement_day = ? AND w.window_id = ? AND w.pool = ? "
+                "AND c.verdict = 'pending' LIMIT 1",
+                (day, window, pool)).fetchone()
+            if pending_challenge is not None:
+                raise NativeNodeError(
+                    "cannot seal: a challenge is still pending for this window")
             rows = conn.execute(
                 "SELECT w.*, t.kind AS task_kind FROM works w "
                 "JOIN tasks t ON t.task_id = w.task_id "

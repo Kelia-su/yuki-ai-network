@@ -1751,7 +1751,7 @@ def test_an_account_cannot_buy_unlimited_replays_per_day(tmp_path, fixture):
             for index in range(context.coordinator.challenges_per_day):
                 conn.execute(
                     "INSERT INTO challenges(work_id, challenger, verdict, created_height) "
-                    "VALUES(?, ?, 'mismatch', 0)",
+                    "VALUES(?, ?, 'mismatch', 1)",
                     (f"filler-{index}", fixture.wallet.address()))
         with pytest.raises(Exception, match="daily challenge limit"):
             context.coordinator.challenge_allowed(
