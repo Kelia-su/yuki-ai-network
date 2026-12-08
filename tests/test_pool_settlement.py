@@ -249,8 +249,11 @@ def test_migration_8_rebuilds_the_works_check_and_keeps_rewards(tmp_path):
     conn.execute("PRAGMA foreign_keys = OFF")
     # Rebuild works the way version 7 left it, then add a deployment work and a
     # reward that references it - the case that would break a naive rename.
+    # Rebuild works the way version 7 left it.  DROP + CREATE rather than RENAME,
+    # because RENAME rewrites the child foreign key to point at the old name and the
+    # resulting database would not resemble a real version-7 file.
     conn.executescript("""
-        ALTER TABLE works RENAME TO works_old;
+        DROP TABLE works;
         CREATE TABLE works (
             work_id TEXT PRIMARY KEY, assignment_key TEXT NOT NULL UNIQUE,
             task_id TEXT NOT NULL REFERENCES tasks(task_id), account BLOB NOT NULL,
@@ -267,7 +270,6 @@ def test_migration_8_rebuilds_the_works_check_and_keeps_rewards(tmp_path):
                                  1, 'audited', 'deployment');
         INSERT INTO rewards(work_id, account, day, window_id, pool, amount, status)
             VALUES('w1', zeroblob(32), 0, 'w0', 'deployment', '1', 'pending');
-        DROP TABLE works_old;
     """)
     conn.execute("UPDATE meta SET value = '7' WHERE key = 'schema_version'")
     conn.commit()

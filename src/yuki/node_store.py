@@ -279,10 +279,24 @@ class NodeStore:
             )
         self._conn.execute("PRAGMA synchronous = FULL")
         self._conn.executescript(SCHEMA)
-        with self.transaction() as conn:
-            self._ensure_schema_version(conn)
-            self._check_or_set(conn, "network", network)
-            self._check_or_set(conn, "mode", "native-testnet")
+        # Migrations may rebuild a parent table, which SQLite refuses with foreign
+        # keys enforced even when the check is deferred - the dropped parent leaves a
+        # violation that cannot be re-evaluated.  Enforcement is off for the schema
+        # transaction only and the database is checked for violations afterwards.
+        self._conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.transaction() as conn:
+                self._ensure_schema_version(conn)
+                self._check_or_set(conn, "network", network)
+                self._check_or_set(conn, "mode", "native-testnet")
+        finally:
+            self._conn.execute("PRAGMA foreign_keys = ON")
+        violations = self._conn.execute("PRAGMA foreign_key_check").fetchall()
+        if violations:
+            self._conn.close()
+            raise NodeStoreError(
+                "database has foreign key violations after migration: "
+                + repr([tuple(row) for row in violations[:3]]))
 
     # -- schema migration ---------------------------------------------------
 
@@ -436,7 +450,6 @@ class NodeStore:
         ).fetchone()
         works_sql = "" if row is None else (row["sql"] or "")
         if "'deployment'" in works_sql:
-            conn.execute("PRAGMA defer_foreign_keys = ON")
             conn.execute("""CREATE TABLE works_v8 (
                 work_id TEXT PRIMARY KEY,
                 assignment_key TEXT NOT NULL UNIQUE,
