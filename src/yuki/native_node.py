@@ -33,6 +33,7 @@ from decimal import Decimal
 from typing import Iterable
 
 from . import CHAIN_ID, canonical, issuance, units
+from .audit_economy import AUDIT_CU_RATE, audit_cu, split_audit_payment
 from .accounts import AccountRegistry, BadNonce, TransferEnvelope
 from .chain import BLOCKS_PER_DAY
 from .credits import CONFIRMATIONS
@@ -49,6 +50,7 @@ from .settlement import (
     POOL_TRAINING,
     ContributionEvent,
     SettlementEngine,
+    VALID_POOLS,
 )
 
 GENESIS_PREVIOUS = "0" * 64
@@ -1625,7 +1627,7 @@ class NativeNode:
                 "SELECT w.*, t.kind AS task_kind FROM works w "
                 "JOIN tasks t ON t.task_id = w.task_id "
                 "WHERE w.settlement_day = ? AND w.window_id = ? AND w.pool = ? AND w.status = 'audited' "
-                "ORDER BY w.work_id",
+                "ORDER BY w.accepted_height, w.work_id",
                 (day, window, pool),
             ).fetchall()
             if not rows:
@@ -1642,16 +1644,23 @@ class NativeNode:
                 ).fetchone() is not None:
                     raise NativeNodeError("work already has a reward; refusing double settlement")
 
-            surcharge_accounts = set()
+            # The surcharge is per work, not per account: the first 20 accepted
+            # works in an account's lifetime pay it, including works in this very
+            # window.  Count prior works outside the window, then walk the window
+            # in a deterministic order so the 21st work is not overcharged.
+            surcharge_work_units = set()
+            seen: dict[bytes, int] = {}
             for row in rows:
+                account = bytes(row["account"])
                 prior = conn.execute(
                     "SELECT COUNT(*) FROM works WHERE account = ? "
                     "AND status IN ('audited', 'confirmed') "
                     "AND NOT (settlement_day = ? AND window_id = ? AND pool = ?)",
-                    (bytes(row["account"]), day, window, pool),
+                    (account, day, window, pool),
                 ).fetchone()[0]
-                if int(prior) < 20:
-                    surcharge_accounts.add(bytes(row["account"]))
+                if int(prior) + seen.get(account, 0) < 20:
+                    surcharge_work_units.add(str(row["work_id"]))
+                seen[account] = seen.get(account, 0) + 1
             engine = SettlementEngine(
                 chain_id=self.chain_id,
                 fee_rate=issuance.PROTOCOL_FEE_RATE,
@@ -1682,7 +1691,7 @@ class NativeNode:
                 eligible=[bytes(row["account"]) for row in rows],
                 manifest_version=manifest_version,
                 cap_override=cap,
-                surcharge_accounts=surcharge_accounts,
+                surcharge_work_units=surcharge_work_units,
             )
             if manifest.treasury > units.ZERO:
                 if self.treasury_account is None:
@@ -1870,48 +1879,100 @@ class NativeNode:
             until = row["until_height"]
             return until is None or height < int(until)
 
-    def pay_auditor(self, account: bytes, amount, *, kind: str = "solo",
-                    day: int | None = None, window_id: str = "audit-pool",
-                    pool: str = POOL_TRAINING) -> dict:
-        """Mint a pending audit reward to an auditor.
+    def issue_audit_task(self, audit_task_id: str, *, day: int, window_id: str,
+                         cpu_seconds, account: bytes, senior: bytes | None = None,
+                         accuracy=1, audits=50, pool: str = POOL_TRAINING,
+                         cu_rate: Decimal = AUDIT_CU_RATE) -> dict:
+        """Create task-level audit rewards from measured CU.
 
-        The audit pool is a claim, not supply, until this call.  ``amount`` may not
-        exceed the pool's unspent balance; ``kind`` records whether the payment is for
-        a junior replay, a senior review or a solo audit.
+        The reward is frozen for four blocks and only spendable from the audit pool of
+        the exact ``(day, window_id, pool)`` window it audits.  A junior/senior pair
+        shares one task price through the same split used by the audit economy.
         """
-        if kind not in ("junior", "senior", "solo"):
-            raise NativeNodeError("audit payout kind must be junior, senior or solo")
-        value = units.floor8(units.parse(amount, field="audit payout"))
-        if value <= units.ZERO:
-            raise NativeNodeError("audit payout must be positive")
+        if not isinstance(audit_task_id, str) or not audit_task_id.strip() or len(audit_task_id) > 128:
+            raise NativeNodeError("audit task id must be 1..128 characters")
+        if day < 0:
+            raise NativeNodeError("audit task day must not be negative")
+        if not isinstance(window_id, str) or not window_id.strip():
+            raise NativeNodeError("audit task window is required")
+        if pool not in VALID_POOLS:
+            raise NativeNodeError(f"unknown pool: {pool!r}")
+        value_cu = audit_cu(cpu_seconds)
+        total = units.floor8(value_cu * units.parse(cu_rate, field="cu_rate"))
+        if total <= units.ZERO:
+            raise NativeNodeError("audit task CU value is zero")
+        if senior is not None and bytes(senior) == bytes(account):
+            raise NativeNodeError("an auditor cannot be both junior and senior")
         with self.store.transaction() as conn:
             state, registry = self._load(conn)
             account = bytes(account)
             if not registry.exists(account):
                 raise NativeNodeError("auditor account is not registered")
-            total = units.ZERO
-            for row in conn.execute("SELECT amount FROM audit_pool").fetchall():
-                total += Decimal(str(row["amount"]))
-            paid = units.ZERO
-            for row in conn.execute("SELECT amount FROM audit_payouts").fetchall():
-                paid += Decimal(str(row["amount"]))
-            available = total - paid
-            if value > available:
+            if senior is not None:
+                senior = bytes(senior)
+                if not registry.exists(senior):
+                    raise NativeNodeError("senior auditor account is not registered")
+                junior_amount, senior_amount = split_audit_payment(total, accuracy, audits)
+                rows = [("junior", account, junior_amount)]
+                if senior_amount > units.ZERO:
+                    rows.append(("senior", senior, senior_amount))
+            else:
+                rows = [("solo", account, total)]
+            if conn.execute("SELECT 1 FROM audit_rewards WHERE audit_task_id = ?",
+                            (audit_task_id,)).fetchone() is not None:
+                raise NativeNodeError("audit task already has a reward")
+            pool_total = units.ZERO
+            for row in conn.execute(
+                    "SELECT amount FROM audit_pool WHERE day = ? AND window_id = ? AND pool = ?",
+                    (int(day), window_id, pool)).fetchall():
+                pool_total += Decimal(str(row["amount"]))
+            committed = units.ZERO
+            for row in conn.execute(
+                    "SELECT amount FROM audit_rewards WHERE day = ? AND window_id = ? "
+                    "AND pool = ? AND status != 'forfeited'",
+                    (int(day), window_id, pool)).fetchall():
+                committed += Decimal(str(row["amount"]))
+            legacy = units.ZERO
+            for row in conn.execute(
+                    "SELECT amount FROM audit_payouts WHERE day = ? AND window_id = ? "
+                    "AND pool = ?", (int(day), window_id, pool)).fetchall():
+                legacy += Decimal(str(row["amount"]))
+            available = pool_total - committed - legacy
+            if total > available:
                 raise NativeNodeError(
-                    f"audit pool available {units.format_amount(available)} < "
-                    f"payout {units.format_amount(value)}")
-            registry.mint(account, value, reason="audit reward")
+                    f"audit pool for {day}/{window_id}/{pool} has "
+                    f"{units.format_amount(available)} available; task needs "
+                    f"{units.format_amount(total)}")
+            height = int(state["height"])
+            receipts = []
+            for role, beneficiary, amount in rows:
+                cursor = conn.execute(
+                    "INSERT INTO audit_rewards(audit_task_id, role, account, day, window_id, "
+                    "pool, cu, amount, status, created_height, frozen_height) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'frozen', ?, ?)",
+                    (audit_task_id, role, beneficiary, int(day), window_id, pool,
+                     units.format_amount(value_cu), units.format_amount(amount),
+                     height, height))
+                receipts.append({"reward_id": int(cursor.lastrowid), "role": role,
+                                 "account": beneficiary.hex(),
+                                 "amount": units.format_amount(amount)})
+            return {"audit_task_id": audit_task_id, "cu": units.format_amount(value_cu),
+                    "total": units.format_amount(total), "height": height,
+                    "rewards": receipts}
+
+    def forfeit_audit_task(self, audit_task_id: str) -> dict:
+        """Forfeit unconfirmed audit rewards, returning the amount to the window pool."""
+        with self.store.transaction() as conn:
+            rows = conn.execute(
+                "SELECT amount FROM audit_rewards WHERE audit_task_id = ? AND status = 'frozen'",
+                (audit_task_id,)).fetchall()
+            if not rows:
+                raise NativeNodeError("audit task has no frozen rewards to forfeit")
             conn.execute(
-                "INSERT INTO audit_payouts(day, window_id, pool, account, amount, kind, "
-                "created_height) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                (int(state["current_day"]) if day is None else int(day),
-                 window_id, pool, account, units.format_amount(value), kind,
-                 int(state["height"])))
-            self._save_state(conn, registry, height=int(state["height"]),
-                             day=int(state["current_day"]))
-            return {"account": account.hex(), "amount": units.format_amount(value),
-                    "kind": kind, "height": int(state["height"]),
-                    "pool_remaining": units.format_amount(available - value)}
+                "UPDATE audit_rewards SET status = 'forfeited' "
+                "WHERE audit_task_id = ? AND status = 'frozen'", (audit_task_id,))
+            total = sum((Decimal(str(row["amount"])) for row in rows), units.ZERO)
+            return {"audit_task_id": audit_task_id, "forfeited": units.format_amount(total)}
 
     @staticmethod
     def _treasury_dict(row: sqlite3.Row) -> dict:
@@ -2129,6 +2190,17 @@ class NativeNode:
                     Decimal(str(reward["amount"])),
                     reason="confirmed work reward",
                 )
+            due_audit = conn.execute(
+                "SELECT id, account, amount FROM audit_rewards WHERE status = 'frozen' "
+                "AND frozen_height IS NOT NULL AND frozen_height <= ? ORDER BY id",
+                (height - CONFIRMATIONS,),
+            ).fetchall()
+            for reward in due_audit:
+                registry.mint(
+                    bytes(reward["account"]),
+                    Decimal(str(reward["amount"])),
+                    reason="confirmed audit reward",
+                )
             due_treasury = conn.execute(
                 "SELECT id, account, amount FROM treasury_payouts WHERE status = 'frozen' "
                 "AND frozen_height IS NOT NULL AND frozen_height <= ? ORDER BY id",
@@ -2175,6 +2247,11 @@ class NativeNode:
                     "UPDATE rewards SET status = 'confirmed', credited_height = ?, "
                     "confirmed_height = ? WHERE id = ?",
                     (height, height, int(reward["id"])),
+                )
+            for reward in due_audit:
+                conn.execute(
+                    "UPDATE audit_rewards SET status = 'confirmed', confirmed_height = ? "
+                    "WHERE id = ?", (height, int(reward["id"])),
                 )
             for payout in due_treasury:
                 conn.execute(
@@ -2347,15 +2424,24 @@ class NativeNode:
             locked_bonds = units.ZERO
             for row in conn.execute("SELECT amount FROM bonds WHERE status = 'locked'").fetchall():
                 locked_bonds += Decimal(str(row["amount"]))
-            audit_pending = units.ZERO
+            audit_pool_total = units.ZERO
             for row in conn.execute(
                 "SELECT amount FROM audit_pool WHERE status = 'pending'").fetchall():
-                audit_pending += Decimal(str(row["amount"]))
-            audit_paid = units.ZERO
+                audit_pool_total += Decimal(str(row["amount"]))
+            audit_committed = units.ZERO
+            for row in conn.execute(
+                "SELECT amount FROM audit_rewards WHERE status != 'forfeited'").fetchall():
+                audit_committed += Decimal(str(row["amount"]))
+            audit_payout_legacy = units.ZERO
             for row in conn.execute("SELECT amount FROM audit_payouts").fetchall():
-                audit_paid += Decimal(str(row["amount"]))
-            audit_pending -= audit_paid
-            attributed = faucet + confirmed + confirmed_treasury + audit_paid
+                audit_payout_legacy += Decimal(str(row["amount"]))
+            audit_confirmed = units.ZERO
+            for row in conn.execute(
+                "SELECT amount FROM audit_rewards WHERE status = 'confirmed'").fetchall():
+                audit_confirmed += Decimal(str(row["amount"]))
+            audit_pending = audit_pool_total - audit_committed - audit_payout_legacy
+            attributed = (faucet + confirmed + confirmed_treasury
+                          + audit_confirmed + audit_payout_legacy)
             return {
                 "network": self.network,
                 "clock_mode": self.clock_mode,

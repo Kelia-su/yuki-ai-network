@@ -162,6 +162,14 @@ The surcharge is moved out of the work pool.  The epoch identity remains
 `D = work rewards + audit rewards + treasury + unissued`, with
 `audit rewards = 0.01 D + surcharges`.
 
+The 4% is charged per work: the first 20 accepted works in an account's lifetime pay
+5%, and the 21st work pays 1% even when it lands in the same window as the first 20.
+
+Audit rewards are issued as task-level vouchers: one `audit_task_id`, CU measured from
+the replay, price `CU x rate`, split by `alpha` for a junior/senior pair.  The voucher is
+frozen for four blocks and is confined to the `(day, window, pool)` audit pool it
+audits; a forfeited unconfirmed voucher returns to that window.
+
 ### Duty ledger
 
 ```

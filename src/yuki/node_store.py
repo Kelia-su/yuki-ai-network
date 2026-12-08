@@ -236,6 +236,23 @@ CREATE TABLE IF NOT EXISTS audit_usage (
     PRIMARY KEY (account, epoch)
 );
 
+CREATE TABLE IF NOT EXISTS audit_rewards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    audit_task_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('junior', 'senior', 'solo')),
+    account BLOB NOT NULL,
+    day INTEGER NOT NULL,
+    window_id TEXT NOT NULL,
+    pool TEXT NOT NULL DEFAULT 'training',
+    cu TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('frozen', 'confirmed', 'forfeited')),
+    created_height INTEGER NOT NULL,
+    frozen_height INTEGER NOT NULL,
+    confirmed_height INTEGER,
+    UNIQUE (audit_task_id, role)
+);
+
 CREATE TABLE IF NOT EXISTS audit_payouts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     day INTEGER NOT NULL,
@@ -620,6 +637,14 @@ class NodeStore:
         conn.execute("""CREATE TABLE IF NOT EXISTS audit_usage (
             account BLOB NOT NULL, epoch INTEGER NOT NULL,
             seconds REAL NOT NULL, PRIMARY KEY (account, epoch))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS audit_rewards (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, audit_task_id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('junior', 'senior', 'solo')),
+            account BLOB NOT NULL, day INTEGER NOT NULL, window_id TEXT NOT NULL,
+            pool TEXT NOT NULL DEFAULT 'training', cu TEXT NOT NULL, amount TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('frozen', 'confirmed', 'forfeited')),
+            created_height INTEGER NOT NULL, frozen_height INTEGER NOT NULL,
+            confirmed_height INTEGER, UNIQUE (audit_task_id, role))""")
         conn.execute("""CREATE TABLE IF NOT EXISTS audit_payouts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             day INTEGER NOT NULL, window_id TEXT NOT NULL,

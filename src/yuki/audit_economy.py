@@ -1,8 +1,8 @@
 """Audit units, junior/senior pairing and payment splitting (spec v1).
 
 This module is the pure part of the audit economy.  The database side lives in
-``node_store`` (audit_pool, audit_payouts) and ``native_node.pay_auditor``; keeping the
-formulas here makes them testable without a node.
+``node_store`` (audit_pool, audit_rewards) and ``native_node.issue_audit_task``; keeping
+the formulas here makes them testable without a node.
 
 Spec v1 fixes:
 
@@ -20,6 +20,8 @@ from . import units
 
 SPEC_VERSION = 1
 AUDIT_DIVISOR = Decimal("63")
+#: Nominal YUKI per CU.  The coordinator may override this when it funds a window.
+AUDIT_CU_RATE = Decimal("0.01")
 JUNIOR_MIN = Decimal("0.2")
 JUNIOR_MAX = Decimal("0.8")
 RAMP_AUDITS = 50

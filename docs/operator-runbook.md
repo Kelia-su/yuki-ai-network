@@ -326,7 +326,7 @@ The database carries `schema_version` in `meta` and migrates forward on open:
 | 8 | second pool renamed inference |
 | 9 | `pending_review` status for backend-mismatched results |
 | 10 | second pool renamed back to deployment |
-| 11 | `text_commitments`, `audit_pool`, `audit_payouts`, `audit_usage`, `bans`, `devices` |
+| 11 | `text_commitments`, `audit_pool`, `audit_rewards`, `audit_payouts`, `audit_usage`, `bans`, `devices` |
 
 
 

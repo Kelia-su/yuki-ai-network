@@ -589,6 +589,16 @@ The surcharge is transferred **out of the work pool**; it is not extra issuance.
 identity therefore remains `D = work rewards + audit rewards + treasury + unissued`, with
 `audit rewards = 0.01 D + surcharges`.
 
+The 4% surcharge is per **work**, not per account-window: an account pays it on its
+first 20 accepted works over its lifetime.  If it completes 25 works in one window, the
+first 20 pay 5% and the last 5 pay the mature 1%.
+
+Audit rewards are task-level vouchers.  Each task has one `audit_task_id`; its CU is
+measured from the replay, its price is `CU x rate`, and a junior/senior pair splits that
+price by `alpha`.  The voucher is frozen for four blocks, can only draw from the audit
+pool of the exact `(day, window, pool)` it audits, and an unconfirmed voucher can be
+forfeited back to that window.
+
 ```
 audit_debt += accepted_work_cu x q_effective
 audit_debt -= audited_work_cu

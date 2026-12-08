@@ -657,8 +657,41 @@ def test_legacy_database_without_faucet_ledger_is_not_claimed_reconciled(tmp_pat
     assert state["mint_sources_reconciled"] is None
     legacy.store.close()
 
-def test_audit_pool_pays_auditors_and_reconciles(tmp_path):
-    """The audit pool is a claim until pay_auditor mints it."""
+def test_only_the_first_twenty_works_in_one_window_pay_the_surcharge(tmp_path):
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    alice_key, treasury_key = HybridKeyPair.generate(), HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
+    )
+    node = make_node(db, producer=producer, window_cap=Decimal("10"),
+                     treasury_account=treasury)
+    try:
+        alice = register(node, alice_key)
+        assert register(node, treasury_key) == treasury
+        node.produce_block()
+        node.produce_block()
+        for index in range(25):
+            task = add_task(node, f"bulk-{index:02d}", alice,
+                            step_start=index * 10, step_end=index * 10 + 10)
+            audited_work(node, task["task_id"], alice, day=0, window="w-bulk")
+        node.advance_test_clock(8)
+        node.resolve_disputes(0)
+        sealed = node.seal_training_window(0, "w-bulk", window_cap=Decimal("10"))
+        manifest = sealed["manifest"]
+        assert Decimal(manifest["surcharge"]) == Decimal("0.32")
+        assert Decimal(manifest["audit"]) == Decimal("0.1")
+        assert Decimal(manifest["treasury"]) == Decimal("0.1")
+        assert Decimal(manifest["user_total"]) == Decimal("9.48")
+        allocations = [Decimal(entry["allocation"]) for entry in manifest["entries"]]
+        assert allocations.count(Decimal("0.376")) == 20
+        assert allocations.count(Decimal("0.392")) == 5
+    finally:
+        node.store.close()
+
+
+def test_audit_pool_pays_auditors_after_four_blocks_and_stays_in_window(tmp_path):
+    """Audit rewards are frozen, task-scoped and confined to their own window."""
     db = tmp_path / "node.db"
     producer = HybridKeyPair.generate()
     alice_key, treasury_key = HybridKeyPair.generate(), HybridKeyPair.generate()
@@ -679,20 +712,65 @@ def test_audit_pool_pays_auditors_and_reconciles(tmp_path):
         node.seal_training_window(0, "w-audit", window_cap=Decimal("10"))
         assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.5")
 
-        first = node.pay_auditor(alice, Decimal("0.2"), kind="junior")
-        assert first["amount"] == "0.200000000000"
-        assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.3")
-        node.pay_auditor(alice, Decimal("0.3"), kind="senior")
+        with pytest.raises(NativeNodeError, match="audit pool for"):
+            node.issue_audit_task("audit-wrong-window", day=0, window_id="w-other",
+                                  cpu_seconds=126, account=alice)
+        first = node.issue_audit_task("audit-1", day=0, window_id="w-audit",
+                                      cpu_seconds=126, account=alice)
+        assert first["cu"] == "2.000000000000"
+        assert first["total"] == "0.020000000000"
+        assert [row["role"] for row in first["rewards"]] == ["solo"]
+        assert Decimal(node.account(alice).balance) == units.ZERO
+        assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.48")
+
+        for _ in range(4):
+            node.produce_block()
         state = node.reconcile()
-        assert Decimal(state["audit_pool_pending"]) == Decimal("0")
         assert state["reconciled"] is True
         assert state["mint_sources_reconciled"] is True
-        assert Decimal(node.account(alice).balance) == Decimal("0.5")
-        assert Decimal(state["total_supply"]) == Decimal("0.5")
-        with pytest.raises(NativeNodeError, match="audit pool available"):
-            node.pay_auditor(alice, Decimal("0.1"), kind="solo")
+        assert Decimal(state["audit_pool_pending"]) == Decimal("0.48")
+        assert Decimal(node.account(alice).balance) == Decimal("9.42")
+        assert Decimal(state["total_supply"]) == Decimal("9.52")
     finally:
         node.store.close()
+
+
+def test_audit_pair_split_and_forfeit_return_to_the_window_pool(tmp_path):
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    alice_key, bob_key = HybridKeyPair.generate(), HybridKeyPair.generate()
+    treasury_key = HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
+    )
+    node = make_node(db, producer=producer, window_cap=Decimal("10"),
+                     treasury_account=treasury)
+    try:
+        alice = register(node, alice_key)
+        bob = register(node, bob_key)
+        assert register(node, treasury_key) == treasury
+        node.produce_block()
+        node.produce_block()
+        task = add_task(node, "pair-task", alice, step_start=0)
+        audited_work(node, task["task_id"], alice, day=0, window="w-pair")
+        node.advance_test_clock(8)
+        node.resolve_disputes(0)
+        node.seal_training_window(0, "w-pair", window_cap=Decimal("10"))
+
+        pair = node.issue_audit_task("audit-pair", day=0, window_id="w-pair",
+                                     cpu_seconds=126, account=alice, senior=bob,
+                                     accuracy=1, audits=50)
+        assert [row["role"] for row in pair["rewards"]] == ["junior", "senior"]
+        assert [row["amount"] for row in pair["rewards"]] == [
+            "0.016000000000", "0.004000000000"]
+        assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.48")
+        assert node.forfeit_audit_task("audit-pair")["forfeited"] == "0.020000000000"
+        assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.5")
+        assert Decimal(node.account(alice).balance) == units.ZERO
+        assert Decimal(node.account(bob).balance) == units.ZERO
+    finally:
+        node.store.close()
+
 
 def test_banned_account_keeps_rewards_frozen_until_unbanned(tmp_path):
     db = tmp_path / "node.db"

@@ -417,6 +417,7 @@ class SettlementEngine:
         manifest_version: int = 1,
         cap_override: Decimal | None = None,
         surcharge_accounts: Iterable[bytes] = (),
+        surcharge_work_units: Iterable[str] = (),
     ) -> SettlementManifest:
         """Freeze one (day, pool) batch.  Raises rather than silently adjusting."""
         if pool not in VALID_POOLS:
@@ -466,6 +467,7 @@ class SettlementEngine:
         user_total = units.ZERO
         surcharge_total = units.ZERO
         surcharge_set = {bytes(address) for address in surcharge_accounts}
+        surcharge_units = {str(unit) for unit in surcharge_work_units}
         if denominator > units.ZERO:
             with localcontext() as ctx:
                 ctx.prec = units.PRECISION
@@ -475,7 +477,8 @@ class SettlementEngine:
                     if is_eligible:
                         share = gross * event.weight / denominator
                         surcharge = units.ZERO
-                        if event.account in surcharge_set:
+                        if (event.account in surcharge_set
+                                or event.work_unit_id in surcharge_units):
                             surcharge = units.floor8(share * self.surcharge_rate)
                             surcharge_total += surcharge
                         rate = self.fee_rate + self.audit_rate
