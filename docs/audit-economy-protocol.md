@@ -38,12 +38,17 @@ block B+3   audit / canonical replay deadline, verdict recorded
 block B+4   reward unlocks; a proven fraud is slashed before unlocking
 ```
 
-* A segment longer than **512 steps** cannot be replayed inside the window (about 37.5
-  CPU-minutes) and must be split.
-* Fraud discovered **after** block B+4 cannot claw the money back.  The account is still
-  banned and its unvested rewards forfeited.  This is the deliberate cost of keeping the
-  window at four blocks and must be stated in the whitepaper.
-* The seven-day appeal remains a **hearing** window for disputes; it does not extend the
+* the maximum segment for four-block recovery is **256 steps**. A 256-step replay costs
+  about 18.8 CPU-minutes, while B+1 to B+3 is 22.1 minutes at 130 blocks per day and 28.8
+  at 100. A 512-step task is split into two 256-step units, each with its own audit and
+  unlock; a 512-step replay would need 37.5 minutes and does not fit;
+* the audit deadline is `max(B+3, assignment + 25 minutes)` and the unlock is
+  `max(B+4, verdict)`. Four blocks is the target, but a fast producer must not truncate the
+  replay: at 300 blocks per day three blocks are only 17.3 minutes;
+* Fraud discovered **after** the unlock cannot claw the money back.  The account is still
+  banned and its unvested rewards forfeited.  This is the deliberate cost of the short
+  window and must be stated in the whitepaper.
+* The seven-epoch appeal remains a **hearing** window for disputes; it does not extend the
   monetary recovery window.  A successful late appeal can punish the account but not
   reverse a released payout.
 
@@ -141,7 +146,20 @@ D_audit         = q × W_mature + 1.0 × W_new + dispute_replays
 
 Only mature accounts accrue proportional debt.  New-account demand is carried by mature
 accounts through the `D_audit` formula, which is why the audit fee for a new account is
-higher (5% instead of 1% for its first 20 works) until it matures.
+higher (5% instead of 1% for its first 20 works) until it matures.  The 5% is the base 1%
+plus a 4% surcharge; it is not a second charge on top of 1% and it is not extra issuance.
+For an accepted work with gross share `g`:
+
+| Recipient | New account | Mature account |
+| --- | --- | --- |
+| Protocol fee | 0.01 g | 0.01 g |
+| Base audit pool | 0.01 g | 0.01 g |
+| New-account surcharge | 0.04 g | 0 |
+| Work reward | 0.94 g | 0.98 g |
+
+The surcharge is moved out of the work pool.  The epoch identity remains
+`D = work rewards + audit rewards + treasury + unissued`, with
+`audit rewards = 0.01 D + surcharges`.
 
 ### Duty ledger
 
@@ -193,6 +211,22 @@ Examples at `P = 0.5`:
 
 The owner's example is reproduced at α = 0.4: a 1 YUKI pool, two tasks at `P = 0.5`,
 junior gets 0.2 and the senior gets 0.3 (review) + 0.5 (solo task) = 0.8.
+
+### Identity and sybil resistance
+
+Multiple wallets are not multiple miners, and replica count is not independence:
+
+* registration binds a device attestation (GPU UUID or TPM) or a short proof-of-work
+  challenge; there is no monetary deposit;
+* an account that cannot attest is capped to a small daily quota until its history is
+  established;
+* the coordinator caps accounts per device, IP and payout address and applies a velocity
+  limit to new accounts;
+* assignment seeds come from a future block hash, so a miner cannot grind addresses until
+  a task lands on its own cluster;
+* every new-account task needs a mature reviewer; the senior's liability is what prices
+  collusion, not the number of replicas;
+* deliberate collusion forfeits the senior's unvested rewards and bans both accounts.
 
 ### Senior obligations
 
@@ -254,8 +288,9 @@ The earlier `reputation.py` (0.9^n strikes, 700-block recovery, 5-block escrow) 
 | minimum mature duty | 3 tasks/day |
 | new-account audit fee | 5% for first 20 works |
 | inference share band | 5%–20% |
-| max segment for four-block recovery | 512 steps |
+| max segment for four-block recovery | 256 steps |
 | target block interval | 864 seconds |
+| audit deadline floor | 25 minutes after assignment |
 | block interval bounds | 600-1200 seconds |
 | audit divisor (spec v1) | 63 |
 

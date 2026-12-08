@@ -572,7 +572,20 @@ Duty by phase:
 | Mature | q = 1% | proportional share of D_audit, minimum 3 tasks per epoch |
 
 New-account demand is carried by mature accounts through `D_audit`, which is why a new
-account pays a 5% audit fee on its first 20 works instead of 1%.
+account pays a 5% audit fee on its first 20 works instead of 1%. The 5% is the **base 1%
+plus a 4% surcharge**, not a second charge on top of it. For an accepted work with gross
+share `g`:
+
+| Recipient | New account | Mature account |
+| --- | --- | --- |
+| Protocol fee | 0.01 g | 0.01 g |
+| Base audit pool | 0.01 g | 0.01 g |
+| New-account audit surcharge | 0.04 g | 0 |
+| Work reward | 0.94 g | 0.98 g |
+
+The surcharge is transferred **out of the work pool**; it is not extra issuance. The epoch
+identity therefore remains `D = work rewards + audit rewards + treasury + unissued`, with
+`audit rewards = 0.01 D + surcharges`.
 
 ```
 audit_debt += accepted_work_cu x q_effective
@@ -604,8 +617,24 @@ alpha = clamp(0.2 + 0.6 x accuracy x min(1, audits / 50), 0.2, 0.8)
 * `accuracy` is the fraction of correct verdicts in the last 50 reviewed audits;
 * a junior error resets `alpha` to 0.2; a second error bans the account;
 * a senior that misses its 20% review forfeits the task share; three misses suspend it;
-* a junior error the senior attested costs the senior its share and doubles its `q`;
-* pairing is random: no self-pairing, no same device or IP.
+* a junior error the senior attested costs the senior its share, doubles its `q`, and
+  forfeits the senior's unvested rewards if the collusion was deliberate;
+* pairing is random: no self-pairing, no same device or IP;
+* a senior that accepts a junior it cannot review is liable for that junior; the review
+  record is retained and spot-checked by the coordinator.
+
+Multiple wallets are not multiple miners. The identity rules are part of the security
+model, not an implementation detail:
+
+* registration binds a device attestation (GPU UUID or TPM) or a short proof-of-work
+  challenge; there is **no monetary deposit**. An account that cannot attest is limited to
+  a small daily quota until its history is established;
+* the coordinator caps accounts per device, IP and payout address, and applies a velocity
+  limit to new accounts;
+* assignment seeds come from a future block hash, so a miner cannot grind addresses until
+  a task lands on its own cluster;
+* replica count alone is never treated as proof of independence: every new-account task
+  needs a mature reviewer, and a senior's liability is what prices collusion.
 
 Example: with a 1 YUKI pool and two tasks at P = 0.5, a junior at alpha = 0.4 receives
 0.2 and the senior receives 0.3 for the review plus 0.5 for a solo task, 0.8 in total.
@@ -622,10 +651,15 @@ block B+3   audit and canonical replay deadline, verdict recorded
 block B+4   reward unlocks; a proven fraud is slashed before unlocking
 ```
 
-* a segment longer than 512 optimizer steps cannot be replayed inside the window and must
-  be split;
-* fraud discovered after block B+4 cannot claw the money back. The account is still banned
-  and its unvested rewards are forfeited. This is the deliberate cost of a four-block
+* the maximum segment for four-block recovery is **256 optimizer steps**. A 256-step
+  replay costs about 18.8 CPU-minutes, while B+1 to B+3 is 22.1 minutes at 130 blocks per
+  day and 28.8 at 100. A 512-step task is split into two 256-step units, each audited and
+  unlocked on its own timeline; a 512-step replay would need 37.5 minutes and does not fit;
+* the audit deadline is `max(B+3, assignment time + 25 minutes)` and the unlock is
+  `max(B+4, verdict time)`. Four blocks is the target, but a fast producer must not
+  truncate the replay: at 300 blocks per day three blocks are only 17.3 minutes;
+* fraud discovered after the unlock cannot claw the money back. The account is still
+  banned and its unvested rewards are forfeited. This is the deliberate cost of the short
   window and must be stated to users;
 * the seven-epoch appeal is a **hearing** window. It may punish an account but cannot
   reverse a released payout.

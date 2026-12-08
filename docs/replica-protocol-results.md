@@ -90,21 +90,22 @@ may only be an escalation trigger, never the judge.
   wrong result;
 * accepted consensus still needs an independent random CPU spot-check, with probability
   chosen so that `p^k * (1-q)` is negligible;
-* the arbitration bounty must be smaller than the slashed bond, otherwise disputes can be
-  farmed;
+* there is no posted bond; forfeits are unvested rewards moved into the audit pool, so a
+  dispute cannot farm a separate bounty;
 * identity cost and random reassignment matter more than the replica count: the attacker
   to defeat is one operator holding several wallets, not a single dishonest miner;
 * 2-of-3 stays rejected for settlement and is at most an optimistic continuation signal.
 
 ## Status
 
-* Prototype and 12 tests: assignment determinism, seed sensitivity, consensus, single
+* Prototype and 21 tests: assignment determinism, seed sensitivity, consensus, single
   outlier, two-colluder case, ambiguity, commit-reveal mismatch, missing commitment,
-  arbitration split.
-* Not yet wired to the coordinator tables, bonds or the settlement module; this is the
-  protocol core, not the integration.
-* The colleague review (Claude/Gemini) is queued; their answers will be appended when
-  they arrive rather than summarised from imagination.
+  audit-pool forfeit, plausibility filters, deterministic spot-check selection, spot-check
+  boundaries and the combined adjudication statuses.
+* Not yet wired to the coordinator tables or the settlement module; this is the protocol
+  core, not the integration.
+* The colleague reviews are recorded above. A later request to Claude failed at the API
+  and is not presented as an opinion; no queued review remains.
 
 ## The three defence layers, implemented
 
