@@ -46,7 +46,7 @@ Gross issuance is split before distribution:
 
 ```
 1%  protocol fee      -> treasury
-1%  audit pool        -> auditors
+1%  audit pool         -> auditors, per block, no refund
 98% work pool         -> training and inference, split dynamically
 ```
 
@@ -65,9 +65,31 @@ training_share  = 1 - inference_share
 * a single inference request is still served by one node; "no solo" means there is no
   separate solo pool or solo allocation, not that a request is split across nodes.
 
-Unused audit-pool balance is returned pro rata to that day's training/inference workers,
-so the effective audit fee never becomes a slush fund.  If demand exceeds the pool, the
-per-task price falls pro rata; nothing is minted to cover it.
+### Per-block audit budget, no refund
+
+The audit pool is spent **per block**, not reconciled at the end of the day:
+
+```
+A_block = 1% × that block's actual gross issuance
+        + unspent audit budget carried in from previous blocks
+
+P_unit(block) = A_block / audit_CU_assigned_to_that_block
+```
+
+* an audit task is attached to the block in which it is **assigned**, so the price is
+  known before the replay and an auditor cannot delay completion to a quieter block for
+  a better rate;
+* if a block has less audit demand than budget, the remainder is carried forward, never
+  returned to workers and never re-minted;
+* if demand exceeds the budget, every task in that block is paid pro rata at the lower
+  `P_unit`; nothing is minted to cover the shortfall;
+* unspent carry is a protocol reserve, not a refundable balance.  If it grows beyond a
+  governance threshold, the excess is burned rather than left as a permanent slush fund
+  (threshold and burn rule are open parameters).
+
+Tying the block budget to actual issuance, rather than to `D(m)/100`, matters because a
+day may contain 80 or 130 blocks: a fixed nominal share would over-allocate on long days
+and under-allocate on short ones.
 
 ## 4. Compute unit (CU)
 
@@ -199,13 +221,15 @@ The earlier `reputation.py` (0.9^n strikes, 700-block recovery, 5-block escrow) 
 
 1. §14.5: fee becomes 1% protocol + 1% audit (98% work pool), with unused audit balance
    returned.
-2. §16.4: add the audit-pool line to the distribution and reconciliation formula.
+2. §16.4: add the audit-pool line, the per-block budget and the no-refund/carry rule to
+   the distribution and reconciliation formula.
 3. §16A: remove the solo deployment pool; replace with one work pool and a dynamic
    training/inference share.
 4. §16A.5: state that monetary recovery is four blocks, while the seven-day appeal is a
    hearing window that cannot reverse a released payout.
 5. Add the CU definition and the versioned audit/GPU divisor.
 6. Add the junior/senior pairing, α formula and penalties.
+7. Remove any wording that returns unused audit fees to workers.
 
 ## 9. Open parameters
 
