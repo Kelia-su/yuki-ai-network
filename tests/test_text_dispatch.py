@@ -229,8 +229,10 @@ def test_wallet_and_task_commands_use_public_identity_and_encrypted_backup(tmp_p
         assert registered.returncode == 0, registered.stdout + registered.stderr
         assert json.loads(registered.stdout)["address"] == identity["address"]
         target = tmp_path / "descriptor.json"
+        # This fixture is a float64 CPU baseline; the CLI defaults to cuda.
         prepared = run("make-task", "--baseline", str(fixture.baseline), "--corpus", str(fixture.corpus),
-                       "--account", identity["address"], "--steps", "2", "--task-id", "new-task", "--out", str(target))
+                       "--account", identity["address"], "--steps", "2", "--device", "cpu",
+                       "--task-id", "new-task", "--out", str(target))
         assert prepared.returncode == 0, prepared.stdout + prepared.stderr
         from yuki.text_dispatch import assignment_from_dict
         assignment = assignment_from_dict(json.loads(target.read_text("utf-8")))
@@ -1673,5 +1675,18 @@ def test_an_account_cannot_buy_unlimited_replays_per_day(tmp_path, fixture):
         with pytest.raises(Exception, match="daily challenge limit"):
             context.coordinator.challenge_allowed(
                 receipt["work_id"], fixture.wallet.address())
+    finally:
+        stop(context)
+
+
+def test_cpu_training_is_refused_for_settlement(tmp_path, fixture, monkeypatch):
+    """CPU fixtures are a test convenience, not a settlement backend."""
+    context = setup(tmp_path, fixture)
+    try:
+        monkeypatch.delenv("YUKI_ALLOW_CPU_TRAINING", raising=False)
+        with pytest.raises(Exception, match="cpu training is disabled"):
+            context.coordinator.register_task(
+                fixture.assignment, baseline_path=fixture.baseline,
+                corpus_path=fixture.corpus, settlement_day=0, window_id="w-cpu")
     finally:
         stop(context)

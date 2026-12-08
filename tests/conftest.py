@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+import os
+
 import pytest
+
+# The suite trains tiny fixtures on CPU on purpose; the coordinator refuses that for
+# settlement unless this is set, so the opt-in lives here rather than in production.
+os.environ.setdefault("YUKI_ALLOW_CPU_TRAINING", "1")
 
 from yuki import canonical
 from yuki.accounts import AccountRegistry, registration_message

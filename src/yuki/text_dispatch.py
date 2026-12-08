@@ -423,6 +423,10 @@ class TextCoordinator:
             raise DispatchError("input exceeds local prototype size limit")
         if digest(baseline) != assignment.baseline_file_sha256 or digest(corpus) != assignment.corpus_sha256:
             raise DispatchError("fixed input digest mismatch")
+        if assignment.device == "cpu" and os.environ.get("YUKI_ALLOW_CPU_TRAINING") != "1":
+            raise DispatchError(
+                "cpu training is disabled for settlement; register a cuda assignment "
+                "instead. Set YUKI_ALLOW_CPU_TRAINING=1 only to run tests or a drill.")
         loaded = text_lm.load_checkpoint(baseline_path, expected_config=assignment.config,
                                          expected_corpus_sha256=assignment.corpus_sha256)
         if loaded.step != assignment.start_step or loaded.payload["weights_digest"] != assignment.baseline_weights_digest:
@@ -1567,8 +1571,8 @@ def task_command(argv):
     parser.add_argument("--account", required=True, help="registered worker address (hex)")
     parser.add_argument("--steps", type=int, required=True)
     parser.add_argument("--task-id", required=True)
-    parser.add_argument("--device", default="cpu", choices=("cpu", "cuda"),
-                        help="execution backend; cuda requires a float32 baseline")
+    parser.add_argument("--device", default="cuda", choices=("cpu", "cuda"),
+                        help="execution backend; default cuda, cpu is disabled for settlement")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     try:

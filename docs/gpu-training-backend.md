@@ -142,3 +142,21 @@ the GPU). The fixed cost is why step count matters: the GPU advantage only shows
 when the segment is long enough to amortize the process and cryptography overhead.
 A production unit should be hundreds of steps, not two; the number here is a plumbing
 proof, not a benchmark.
+
+## CPU training is off for settlement
+
+A CPU work unit is ten times slower than a GPU one at the size that matters, and the
+whole point of an audited training network is to spend compute where it pays. The
+coordinator now refuses to register a `cpu` assignment for settlement unless
+`YUKI_ALLOW_CPU_TRAINING=1` is set, and `make-task` defaults to `--device cuda`. The
+suite sets that variable in `tests/conftest.py` because its fixtures train tiny models
+on CPU on purpose; production leaves it unset.
+
+Nothing needs a separately installed CUDA toolkit. The `torch 2.10.0+cu128` wheel
+contains the CUDA 12.8 runtime and cuDNN 9; `nvcc` is only needed to compile custom
+kernels, which this project does not have. The interpreter at
+`X:\Yuki\runtime\py311-torch` is that environment and already drives the RTX 3070.
+
+What CPU still does, because it is good at it: structural checks before a replay
+(signatures, digests, checkpoint shapes), coordination and the ledger, data
+preparation, and auditing CPU units if any are ever produced by a drill.
