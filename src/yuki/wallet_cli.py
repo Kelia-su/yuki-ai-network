@@ -23,6 +23,7 @@ from . import canonical, units
 from .accounts import AccountRegistry, TransferEnvelope, registration_message
 from .crypto import Argon2Params
 from .crypto.address import format_address, parse_address
+from .crypto.bip39 import phrase_to_seed, seed_to_phrase
 from .recovery import open_keystore, parse_recovery_code, recovery_code, save_keystore
 
 
@@ -78,6 +79,8 @@ def cmd_create(args: argparse.Namespace) -> int:
     print(f"state        {args.state}")
     print("recovery code (write it down; it is not stored in plaintext anywhere):")
     print(f"  {recovery_code(seed)}")
+    print("mnemonic, 24 words (same seed; write it down and keep it offline):")
+    print(f"  {seed_to_phrase(seed)}")
     return 0
 
 
@@ -129,6 +132,42 @@ def cmd_send(args: argparse.Namespace) -> int:
     print(f"to           {args.to}")
     print(f"nonce        {receipt.nonce}")
     print(f"balance      {units.format_amount(registry.account(sender).balance)} YUKI")
+    return 0
+
+
+def cmd_export_mnemonic(args: argparse.Namespace) -> int:
+    """Print the 24-word mnemonic for an existing keystore (after the password)."""
+    wallet = open_keystore(Path(args.keystore), _password(args))
+    phrase = seed_to_phrase(wallet.export_master_seed())
+    print("Anyone who reads this phrase can spend the account. Write it down offline;",
+          file=sys.stderr)
+    print("do not paste it into a terminal you do not control.", file=sys.stderr)
+    print(phrase)
+    return 0
+
+
+def _read_mnemonic_file(path: Path) -> str:
+    """Read a phrase file regardless of the editor's encoding (UTF-8 or BOM'd UTF-16)."""
+    raw = path.read_bytes()
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        return raw.decode("utf-16")
+    text = raw.decode("utf-8-sig")
+    if "\x00" in text:
+        raise SystemExit("mnemonic file contains NUL bytes; save it as UTF-8 or UTF-16")
+    return text
+
+
+def cmd_restore_mnemonic(args: argparse.Namespace) -> int:
+    """Rebuild a keystore from a mnemonic file (not from the command line)."""
+    keystore = Path(args.keystore)
+    if keystore.exists() and not args.force:
+        raise SystemExit(f"refusing to overwrite {keystore} (use --force)")
+    phrase = _read_mnemonic_file(Path(args.mnemonic_file))
+    seed = phrase_to_seed(phrase)
+    wallet = save_keystore(
+        keystore, seed, _password(args), account=args.name, params=_fast_params(args))
+    print(f"restored     {keystore}")
+    print(f"address      {wallet.address(1).hex()}")
     return 0
 
 
@@ -401,6 +440,20 @@ def register(subparsers) -> None:
     restore.add_argument("--code", required=True)
     restore.add_argument("--name", default="default")
     restore.set_defaults(func=cmd_restore)
+
+    export_mnemonic = wallet_sub.add_parser(
+        "export-mnemonic", help="print the 24-word mnemonic for a keystore")
+    common(export_mnemonic)
+    export_mnemonic.set_defaults(func=cmd_export_mnemonic)
+
+    restore_mnemonic = wallet_sub.add_parser(
+        "restore-mnemonic", help="rebuild a keystore from a mnemonic file")
+    common(restore_mnemonic)
+    restore_mnemonic.add_argument("--mnemonic-file", required=True,
+                                  help="file containing the 24 words")
+    restore_mnemonic.add_argument("--name", default="default")
+    restore_mnemonic.add_argument("--force", action="store_true")
+    restore_mnemonic.set_defaults(func=cmd_restore_mnemonic)
 
     rotate = wallet_sub.add_parser("rotate", help="rotate to the next key version, address unchanged")
     common(rotate)
