@@ -8,15 +8,22 @@ fixed target.
 
 | Rule | Value |
 | --- | --- |
-| Day boundary | `day = floor(timestamp / 864)` |
-| Seconds per block (reference) | 864 (14 min 24 s) |
-| Blocks per day | **nominal** 100; production is on demand, so a day may have 80 or 130 |
-| Daily issuance cap | `D(m) = max(1000 × 0.98^(m-1), 50)` per natural day |
-| Enforcement | the sum of that day's sealed windows may not exceed `D(m)`; block count is not a cap |
+| Epoch (the unit called "day") | **exactly 100 blocks**: `epoch = floor((height - 1) / 100)` |
+| Target block interval | 864 seconds (14 min 24 s) |
+| Block interval range | dynamically adjusted, e.g. 600-1200 seconds |
+| Issuance cap | `D(m) = max(1000 × 0.98^(m-1), 50)` per **epoch** |
+| Month | 30 epochs = **3000 blocks** |
+| Enforcement | the sum of an epoch's sealed windows may not exceed `D(m)` |
 
-A day is a timestamp interval, not a block count.  A day with fewer blocks leaves part of
-`D(m)` unissued; a day with more blocks stops sealing at `D(m)`.  There is no forced
-production timer and no backfilling of missed blocks.
+An epoch is a block window, not a 24-hour interval.  The producer targets 864 seconds per
+block and may shorten or lengthen the interval inside the allowed range so that an epoch
+normally finishes near 24 hours, but the epoch ends after 100 blocks either way.  If the
+producer is offline, the epoch simply takes longer; blocks are never backfilled and the
+issuance of that epoch is not moved to another one.
+
+Timestamps record real time, must increase monotonically and may not be far in the
+future, but the epoch is **not** derived from the timestamp.  This removes the 80-versus-
+130-block ambiguity and makes `D(m)/100` an exact per-block budget.
 
 ## 2. Recovery window: four blocks
 
@@ -59,7 +66,7 @@ inference_share = clamp(base + k1 × training_queue_pressure + k2 × inference_l
 training_share  = 1 - inference_share
 ```
 
-* shares are frozen before the day and never changed retroactively;
+* shares are frozen before the epoch and never changed retroactively;
 * bounds and coefficients are governance parameters (starting band 5%–20% inference);
 * metrics come from coordinator observations, never from miner self-reports;
 * a single inference request is still served by one node; "no solo" means there is no
@@ -70,7 +77,7 @@ training_share  = 1 - inference_share
 The audit pool is spent **per block**, not reconciled at the end of the day:
 
 ```
-A_block = 1% × that block's actual gross issuance
+A_block = D(epoch) × 1% / 100
         + unspent audit budget carried in from previous blocks
 
 P_unit(block) = A_block / audit_CU_assigned_to_that_block
@@ -87,9 +94,10 @@ P_unit(block) = A_block / audit_CU_assigned_to_that_block
   governance threshold, the excess is burned rather than left as a permanent slush fund
   (threshold and burn rule are open parameters).
 
-Tying the block budget to actual issuance, rather than to `D(m)/100`, matters because a
-day may contain 80 or 130 blocks: a fixed nominal share would over-allocate on long days
-and under-allocate on short ones.
+Because an epoch is exactly 100 blocks, `D(epoch)/100` is exact and the audit budget can
+no longer over- or under-allocate on long and short days.  A block whose issuance is zero
+still carries the per-block audit budget, so auditing does not depend on whether that
+block happened to settle work.
 
 ## 4. Compute unit (CU)
 
@@ -227,9 +235,12 @@ The earlier `reputation.py` (0.9^n strikes, 700-block recovery, 5-block escrow) 
    training/inference share.
 4. §16A.5: state that monetary recovery is four blocks, while the seven-day appeal is a
    hearing window that cannot reverse a released payout.
-5. Add the CU definition and the versioned audit/GPU divisor.
-6. Add the junior/senior pairing, α formula and penalties.
-7. Remove any wording that returns unused audit fees to workers.
+5. Replace "UTC settlement day" with "100-block epoch" wherever it appears, and change
+   the protocol month from 30 wall-clock days to 30 epochs (3000 blocks); the theoretical
+   181-month schedule becomes 543,000 blocks.
+6. Add the CU definition and the versioned audit/GPU divisor.
+7. Add the junior/senior pairing, α formula and penalties.
+8. Remove any wording that returns unused audit fees to workers.
 
 ## 9. Open parameters
 
@@ -243,6 +254,8 @@ The earlier `reputation.py` (0.9^n strikes, 700-block recovery, 5-block escrow) 
 | new-account audit fee | 5% for first 20 works |
 | inference share band | 5%–20% |
 | max segment for four-block recovery | 512 steps |
+| target block interval | 864 seconds |
+| block interval bounds | 600-1200 seconds |
 | audit divisor (spec v1) | 63 |
 
 Every parameter above is a governance value, not a constant of the code.
