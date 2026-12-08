@@ -209,6 +209,16 @@ def _evidence_with_checkpoint(fixture, checkpoint_sha256: str):
     return evidence, signed
 
 
+def test_assignment_enforces_the_256_step_recovery_limit(text_fixture):
+    """Longer segments cannot be replayed inside four blocks; split them instead."""
+    from dataclasses import replace
+
+    allowed = replace(text_fixture.assignment, start_step=1, end_step=1 + 256)
+    assert allowed.steps == 256
+    with pytest.raises(text_work.TextWorkError, match="exceeds 256 steps"):
+        replace(text_fixture.assignment, start_step=1, end_step=1 + 257)
+
+
 def test_real_segment_audits_and_settles_with_treasury(tmp_path, text_fixture):
     node, producer = _prepare_node(tmp_path, text_fixture)
     submitted = _submit(node, text_fixture, "audit-success")

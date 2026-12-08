@@ -46,6 +46,11 @@ from .crypto.hybrid import HybridKeyPair, HybridPublicKey
 from .shares import Share, SignedShare
 
 FORMAT_ASSIGNMENT = "yuki-text-work-assignment/v1"
+#: Longest segment that can be replayed inside the four-block recovery window.
+#: A 256-step replay costs about 18.8 CPU-minutes; 512 steps would need 37.5 minutes and
+#: does not fit at 130 blocks per day.  Longer work must be split before assignment.
+MAX_RECOVERY_STEPS = 256
+
 FORMAT_EVIDENCE = "yuki-text-work-evidence/v1"
 FORMAT_AUDIT = "yuki-text-work-audit/v1"
 EVIDENCE_MAGIC = b"YUKI/text-work-evidence/v1\n"
@@ -138,6 +143,12 @@ class TextWorkAssignment:
                 raise TextWorkError(f"{name} must be a non-negative integer")
         if self.end_step <= self.start_step:
             raise TextWorkError("end_step must be greater than start_step")
+        steps = self.end_step - self.start_step
+        if steps > MAX_RECOVERY_STEPS:
+            raise TextWorkError(
+                f"segment length {steps} exceeds {MAX_RECOVERY_STEPS} steps: "
+                "split the work into shorter assignments so it can be replayed "
+                "inside the four-block recovery window")
         if self.device not in ("cpu", "cuda"):
             raise TextWorkError("device must be 'cpu' or 'cuda'")
         if self.device == "cuda" and self.config.precision != "float32":
