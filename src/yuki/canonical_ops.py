@@ -50,7 +50,7 @@ def split_exponent(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return mantissa, exponent
 
 
-def recip(x: torch.Tensor) -> torch.Tensor:
+def _recip_raw(x: torch.Tensor) -> torch.Tensor:
     """1/x from the normalised mantissa; tiny inputs cannot overflow the iteration."""
     mantissa, exponent = split_exponent(x)
     y = 2.0 - mantissa
@@ -59,7 +59,7 @@ def recip(x: torch.Tensor) -> torch.Tensor:
     return torch.ldexp(y, 127 - exponent)
 
 
-def sqrt_fixed(x: torch.Tensor) -> torch.Tensor:
+def _sqrt_raw(x: torch.Tensor) -> torch.Tensor:
     """sqrt(x) from a normalised mantissa and Newton for the reciprocal square root."""
     mantissa, exponent = split_exponent(x)
     e2 = exponent - 127
@@ -76,7 +76,7 @@ def sqrt_fixed(x: torch.Tensor) -> torch.Tensor:
     return torch.ldexp(mantissa * y, e2 // 2)
 
 
-def sum_fixed(x: torch.Tensor, dim: int) -> torch.Tensor:
+def _sum_raw(x: torch.Tensor, dim: int) -> torch.Tensor:
     """Sum one axis in explicit index order; no parallel tree reduction."""
     if dim == 1:
         total = torch.zeros((x.shape[0],), dtype=DTYPE, device=x.device)
@@ -91,7 +91,7 @@ def sum_fixed(x: torch.Tensor, dim: int) -> torch.Tensor:
     raise ValueError("only dim 0 or 1 is part of the canonical specification")
 
 
-def mm(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+def _mm_raw(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     """Matrix product with a fixed accumulation order (k = 0, 1, 2, ...)."""
     out = torch.zeros((a.shape[0], b.shape[1]), dtype=DTYPE, device=a.device)
     for k in range(a.shape[1]):
@@ -99,7 +99,7 @@ def mm(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     return out
 
 
-def exp_fixed(x: torch.Tensor) -> torch.Tensor:
+def _exp_raw(x: torch.Tensor) -> torch.Tensor:
     """exp in float32 from range reduction and a Horner polynomial."""
     x = torch.clamp(x, -20.0, 20.0)
     k = torch.round(x * (1.0 / LN2))
@@ -110,7 +110,7 @@ def exp_fixed(x: torch.Tensor) -> torch.Tensor:
     return torch.ldexp(p, k.to(torch.int32))
 
 
-def log_fixed(x: torch.Tensor) -> torch.Tensor:
+def _log_raw(x: torch.Tensor) -> torch.Tensor:
     """Natural log from the exponent split and an atanh series."""
     raw = bits(x)
     exponent = ((raw >> 23) & 0xFF).to(DTYPE) - 127.0
@@ -124,11 +124,11 @@ def log_fixed(x: torch.Tensor) -> torch.Tensor:
     return exponent * LN2 + series
 
 
-def softmax_fixed(logits: torch.Tensor) -> torch.Tensor:
+def _softmax_raw(logits: torch.Tensor) -> torch.Tensor:
     shifted = logits - logits.max(dim=1, keepdim=True).values
     exps = exp_fixed(shifted)
     total = sum_fixed(exps, 1).unsqueeze(1)
-    return exps * recip(total)
+    return exps * _recip_raw(total)
 
 
 def adamw_step(param, grad, *, lr: float, beta1: float, beta2: float,
@@ -145,3 +145,310 @@ def adamw_step(param, grad, *, lr: float, beta1: float, beta2: float,
     denom = sqrt_fixed(vhat) + eps
     decayed = param - (lr * weight_decay) * param
     return decayed - (lr * mhat) * recip(denom)
+
+
+# -- autograd-aware wrappers -------------------------------------------------
+#
+# The bit-level tricks in the raw implementations reinterpret float bits as integers,
+# which breaks the autograd graph.  Each primitive therefore gets a Function whose
+# forward runs the canonical implementation and whose backward is expressed with
+# canonical operations as well, so gradients stay device-independent.
+
+
+class _Recip(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x):
+        y = _recip_raw(x.detach())
+        ctx.save_for_backward(y)
+        return y
+
+    @staticmethod
+    def backward(ctx, grad):
+        (y,) = ctx.saved_tensors
+        return -grad * y * y
+
+
+class _Sqrt(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x):
+        y = _sqrt_raw(x.detach())
+        ctx.save_for_backward(y)
+        return y
+
+    @staticmethod
+    def backward(ctx, grad):
+        (y,) = ctx.saved_tensors
+        return grad * 0.5 * _recip_raw(y)
+
+
+class _Exp(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x):
+        y = _exp_raw(x.detach())
+        ctx.save_for_backward(y)
+        return y
+
+    @staticmethod
+    def backward(ctx, grad):
+        (y,) = ctx.saved_tensors
+        return grad * y
+
+
+class _Log(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x):
+        y = _log_raw(x.detach())
+        ctx.save_for_backward(x.detach())
+        return y
+
+    @staticmethod
+    def backward(ctx, grad):
+        (x,) = ctx.saved_tensors
+        return grad * _recip_raw(x)
+
+
+class _Softmax(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, logits):
+        y = _softmax_raw(logits.detach())
+        ctx.save_for_backward(y)
+        return y
+
+    @staticmethod
+    def backward(ctx, grad):
+        (y,) = ctx.saved_tensors
+        inner = grad - _sum_raw(grad * y, 1).unsqueeze(1)
+        return y * inner
+
+
+def recip(x: torch.Tensor) -> torch.Tensor:
+    """1/x, differentiable, built from canonical operations."""
+    return _Recip.apply(x)
+
+
+def sqrt_fixed(x: torch.Tensor) -> torch.Tensor:
+    """sqrt(x), differentiable, built from canonical operations."""
+    return _Sqrt.apply(x)
+
+
+def exp_fixed(x: torch.Tensor) -> torch.Tensor:
+    """exp(x), differentiable, built from canonical operations."""
+    return _Exp.apply(x)
+
+
+def log_fixed(x: torch.Tensor) -> torch.Tensor:
+    """log(x), differentiable, built from canonical operations."""
+    return _Log.apply(x)
+
+
+def softmax_fixed(logits: torch.Tensor) -> torch.Tensor:
+    """Row softmax, differentiable, built from canonical operations."""
+    return _Softmax.apply(logits)
+
+
+
+class _MatMul(torch.autograd.Function):
+    """2-D matmul whose backward is a fixed-order loop, never an atomic accumulation."""
+
+    @staticmethod
+    def forward(ctx, a, b):
+        ctx.save_for_backward(a.detach(), b.detach())
+        return _mm_raw(a.detach(), b.detach())
+
+    @staticmethod
+    def backward(ctx, grad):
+        a, b = ctx.saved_tensors
+        grad = grad.detach().contiguous()
+        return _mm_raw(grad, b.transpose(0, 1)), _mm_raw(a.transpose(0, 1), grad)
+
+
+class _SumFixed(torch.autograd.Function):
+    """Sum over one axis; backward broadcasts by a deterministic copy."""
+
+    @staticmethod
+    def forward(ctx, x, dim):
+        ctx.dim = dim
+        ctx.shape = x.shape
+        return _sum_raw(x.detach(), dim)
+
+    @staticmethod
+    def backward(ctx, grad):
+        if ctx.dim == 1:
+            return grad.detach().unsqueeze(1).expand(ctx.shape).contiguous(), None
+        return grad.detach().unsqueeze(0).expand(ctx.shape).contiguous(), None
+
+
+class _Embedding(torch.autograd.Function):
+    """Row gather with a deterministic scatter in index order (no atomics)."""
+
+    @staticmethod
+    def forward(ctx, weight, indices):
+        ctx.save_for_backward(indices.detach())
+        ctx.weight_shape = weight.shape
+        flat = indices.detach().reshape(-1)
+        gathered = weight.detach().index_select(0, flat)
+        return gathered.reshape(*indices.shape, weight.shape[1])
+
+    @staticmethod
+    def backward(ctx, grad):
+        (indices,) = ctx.saved_tensors
+        flat = indices.reshape(-1)
+        accumulated = torch.zeros(ctx.weight_shape, dtype=grad.dtype, device=grad.device)
+        grad_flat = grad.detach().reshape(-1, ctx.weight_shape[1])
+        for position in range(flat.shape[0]):
+            row = int(flat[position].item())
+            accumulated[row] = accumulated[row] + grad_flat[position]
+        return accumulated, None
+
+
+def mm(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Fixed-order matrix product, differentiable."""
+    if a.dim() != 2 or b.dim() != 2:
+        raise ValueError("canonical mm is defined for 2-D tensors")
+    return _MatMul.apply(a, b)
+
+
+def sum_fixed(x: torch.Tensor, dim: int) -> torch.Tensor:
+    """Fixed-order sum, differentiable."""
+    return _SumFixed.apply(x, dim)
+
+
+def embedding(weight: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
+    """Deterministic embedding lookup, differentiable."""
+    return _Embedding.apply(weight, indices)
+
+
+
+class _AffineRows(torch.autograd.Function):
+    """y = x * gamma + beta for 1-D gamma/beta over the last axis.
+
+    The backward reductions over leading axes go through ``_sum_raw`` so they cannot be
+    replaced by a device-specific parallel reduction.
+    """
+
+    @staticmethod
+    def forward(ctx, x, gamma, beta):
+        ctx.save_for_backward(x.detach(), gamma.detach())
+        return x.detach() * gamma.detach() + beta.detach()
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, gamma = ctx.saved_tensors
+        grad = grad.detach()
+        flat_grad = grad.reshape(-1, grad.shape[-1])
+        d_gamma = _sum_raw(flat_grad * x.reshape(-1, x.shape[-1]), 0)
+        return grad * gamma, d_gamma, _sum_raw(flat_grad, 0)
+
+
+def affine_rows(x: torch.Tensor, gamma: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:
+    """Deterministic per-row affine transform, differentiable."""
+    return _AffineRows.apply(x, gamma, beta)
+
+
+
+class _Attention(torch.autograd.Function):
+    """Scaled dot-product attention with a manual, fixed-order backward.
+
+    q, k, v: (batch, seq, heads, head_dim); mask: (seq, seq) additive.
+    The backward writes every head's gradients in a fixed loop, so no reduction can be
+    reordered by the device.
+    """
+
+    @staticmethod
+    def forward(ctx, q, k, v, mask, scale):
+        qd, kd, vd, md = q.detach(), k.detach(), v.detach(), mask.detach()
+        batch, seq, heads, head_dim = qd.shape
+        out = torch.empty((batch, seq, heads, head_dim), dtype=qd.dtype, device=qd.device)
+        probs_all = torch.empty((batch, seq, heads, seq), dtype=qd.dtype, device=qd.device)
+        for item in range(batch):
+            for head in range(heads):
+                qh = qd[item, :, head, :]
+                kh = kd[item, :, head, :]
+                vh = vd[item, :, head, :]
+                scores = _mm_raw(qh, kh.transpose(0, 1)) * scale + md
+                probs = _softmax_raw(scores)
+                probs_all[item, :, head, :] = probs
+                out[item, :, head, :] = _mm_raw(probs, vh)
+        ctx.save_for_backward(qd, kd, vd, probs_all)
+        ctx.scale = scale
+        return out
+
+    @staticmethod
+    def backward(ctx, grad):
+        q, k, v, probs_all = ctx.saved_tensors
+        scale = ctx.scale
+        grad = grad.detach()
+        batch, seq, heads, head_dim = q.shape
+        dq = torch.zeros_like(q)
+        dk = torch.zeros_like(k)
+        dv = torch.zeros_like(v)
+        for item in range(batch):
+            for head in range(heads):
+                qh = q[item, :, head, :]
+                kh = k[item, :, head, :]
+                vh = v[item, :, head, :]
+                probs = probs_all[item, :, head, :]
+                d_out = grad[item, :, head, :]
+                dv[item, :, head, :] = _mm_raw(probs.transpose(0, 1), d_out)
+                d_probs = _mm_raw(d_out, vh.transpose(0, 1))
+                inner = d_probs - _sum_raw(d_probs * probs, 1).unsqueeze(1)
+                d_scores = probs * inner
+                dq[item, :, head, :] = _mm_raw(d_scores, kh) * scale
+                dk[item, :, head, :] = _mm_raw(d_scores.transpose(0, 1), qh) * scale
+        return dq, dk, dv, None, None
+
+
+def attention_heads(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
+                    mask: torch.Tensor, scale: float) -> torch.Tensor:
+    """Attention over (batch, seq, heads, head_dim), differentiable and deterministic."""
+    return _Attention.apply(q, k, v, mask, scale)
+
+
+
+class _LayerNorm(torch.autograd.Function):
+    """LayerNorm over the last axis with a manual backward.
+
+    Every reduction in both directions goes through ``_sum_raw``; the alternative is
+    torch's native reduction, which is ordered differently on CPU and GPU.
+    """
+
+    @staticmethod
+    def forward(ctx, x, gamma, beta, eps):
+        xd, gd, bd = x.detach(), gamma.detach(), beta.detach()
+        shape = xd.shape
+        n = shape[-1]
+        flat = xd.reshape(-1, n)
+        mean = _sum_raw(flat, 1) * (1.0 / n)
+        centred = flat - mean.unsqueeze(1)
+        variance = _sum_raw(centred * centred, 1) * (1.0 / n)
+        inv = _recip_raw(_sqrt_raw(variance + eps))
+        normal = centred * inv.unsqueeze(1)
+        ctx.save_for_backward(xd, gd, centred, inv)
+        ctx.n = n
+        ctx.x_shape = shape
+        ctx.eps = eps
+        return (gd * normal + bd).reshape(shape)
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, gamma, centred, inv = ctx.saved_tensors
+        grad = grad.detach()
+        n = int(ctx.n)
+        flat_grad = grad.reshape(-1, x.shape[-1])
+        d_normal = flat_grad * gamma
+        d_inv = _sum_raw(d_normal * centred, 1)
+        d_variance = d_inv * (-0.5 * inv * inv * inv)
+        d_mean = _sum_raw(-d_normal * inv.unsqueeze(1), 1) + d_variance * (
+            _sum_raw(-2.0 * centred, 1) * (1.0 / n))
+        d_x = (d_normal * inv.unsqueeze(1)
+               + d_variance.unsqueeze(1) * (2.0 * centred * (1.0 / n))
+               + d_mean.unsqueeze(1) * (1.0 / n))
+        d_gamma = _sum_raw(flat_grad * (centred * inv.unsqueeze(1)), 0)
+        d_beta = _sum_raw(flat_grad, 0)
+        return d_x.reshape(ctx.x_shape), d_gamma, d_beta, None
+
+
+def layer_norm_fixed(x: torch.Tensor, gamma: torch.Tensor, beta: torch.Tensor,
+                     eps: float = 1e-5) -> torch.Tensor:
+    """LayerNorm over the last axis, differentiable and deterministic."""
+    return _LayerNorm.apply(x, gamma, beta, eps)

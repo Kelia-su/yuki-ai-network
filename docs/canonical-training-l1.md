@@ -79,3 +79,43 @@ intermediates but runs with normal GPU efficiency.
    poor.
 3. Versioned test vectors published with each spec version, so a node can prove
    conformance before joining.
+
+## From one step to a transformer block
+
+`src/yuki/canonical_model.py` extends the result to a real layer: token and position
+embeddings, LayerNorm, masked multi-head attention with softmax, a GELU feed-forward
+network, residual connections, an output projection, cross-entropy and one AdamW step.
+
+```
+CPU (Windows)      3abe31d105b6457f0f231231e86298ad0c51ea2f72dd96798bf6ae763ed7a892
+RTX 3070 (Windows) 3abe31d105b6457f0f231231e86298ad0c51ea2f72dd96798bf6ae763ed7a892
+RTX 5060 (Windows) 3abe31d105b6457f0f231231e86298ad0c51ea2f72dd96798bf6ae763ed7a892
+RTX 5060 (Linux)   3abe31d105b6457f0f231231e86298ad0c51ea2f72dd96798bf6ae763ed7a892
+loss               6.825744152069092
+```
+
+### The backward pass was the hard part
+
+The forward pass was already identical once every primitive was canonical, but autograd's
+backward pass was not, and the reason is structural rather than numerical:
+
+* gradients into slices are accumulated with `index_put_`, which uses atomics on CUDA, so
+  the addition order is not fixed;
+* broadcasting a bias over rows makes autograd reduce with its native `sum`, which is a
+  parallel tree on GPU and sequential on CPU;
+* LayerNorm and softmax gradients contain reductions over axes, with the same problem.
+
+The fix is a hand-written backward for every operation that reduces or scatters:
+matmul, sum, embedding, per-row affine, attention and LayerNorm are now
+`torch.autograd.Function`s whose backward only uses the fixed-order primitives.  After
+that the hashes coincide.
+
+### What this means
+
+* A canonical training step is not just "write the forward with the right primitives"; the
+  autograd engine has to be kept out of every reduction.
+* The price is speed: the reference implementation runs one op per inner-dimension step
+  and is not a training backend.  A production kernel must reproduce the same order with
+  normal GPU efficiency.
+* The audit consequence is unchanged and now stronger: for canonical work the verifier
+  compares a hash, not a tolerance.
