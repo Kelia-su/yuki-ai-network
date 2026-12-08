@@ -255,3 +255,20 @@ And one operational mistake: the worker process was started before the base URL
 changed, and a long-lived Python worker keeps the module-level constant it imported.
 The pings kept failing with 401 until the worker was restarted, even though the CLI
 worked when run by hand. Restart the worker after changing provider settings.
+
+## Morning session: challenges and per-pool settlement
+
+Schema moved from 5 to 7. `challenges` (6) records one attempt per work and
+challenger, reserved before the replay so a crash cannot leave a challenger blocked
+and a repeat cannot buy a second free replay. `works` and `rewards` gained a `pool`
+column (7), and sealing now takes a pool: it selects only that pool's audited work,
+writes the pool into the window, rewards and treasury rows, and keys its duplicate
+and budget checks per pool.
+
+A six-minute dual-machine run after all of it passed: eleven rounds in 6.45 minutes
+over TLS, with the remote database migrated from 6 to 7 on open.
+
+Two gaps, recorded rather than hidden: no work can be tagged `deployment` yet, so
+two-pool coexistence has no end-to-end path until inference work exists; and
+`freeze_day` still freezes a whole day rather than one pool, which differs from the
+intent in section 16A.7.
