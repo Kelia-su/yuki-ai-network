@@ -1908,6 +1908,12 @@ class NativeNode:
             account = bytes(account)
             if not registry.exists(account):
                 raise NativeNodeError("auditor account is not registered")
+            banner = conn.execute(
+                "SELECT 1 FROM bans WHERE account = ? AND "
+                "(until_height IS NULL OR until_height > ?)",
+                (account, int(state["height"]))).fetchone()
+            if banner is not None:
+                raise NativeNodeError("auditor account is banned")
             if senior is not None:
                 senior = bytes(senior)
                 if not registry.exists(senior):
@@ -1923,7 +1929,8 @@ class NativeNode:
                 raise NativeNodeError("audit task already has a reward")
             pool_total = units.ZERO
             for row in conn.execute(
-                    "SELECT amount FROM audit_pool WHERE day = ? AND window_id = ? AND pool = ?",
+                    "SELECT amount FROM audit_pool WHERE day = ? AND window_id = ? "
+                    "AND pool = ? AND status = 'pending'",
                     (int(day), window_id, pool)).fetchall():
                 pool_total += Decimal(str(row["amount"]))
             committed = units.ZERO
@@ -2190,11 +2197,11 @@ class NativeNode:
                     Decimal(str(reward["amount"])),
                     reason="confirmed work reward",
                 )
-            due_audit = conn.execute(
+            due_audit = [row for row in conn.execute(
                 "SELECT id, account, amount FROM audit_rewards WHERE status = 'frozen' "
                 "AND frozen_height IS NOT NULL AND frozen_height <= ? ORDER BY id",
                 (height - CONFIRMATIONS,),
-            ).fetchall()
+            ).fetchall() if bytes(row["account"]) not in banned]
             for reward in due_audit:
                 registry.mint(
                     bytes(reward["account"]),
