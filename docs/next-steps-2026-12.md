@@ -88,3 +88,13 @@ and any transfer that spent the reward.
   `bond-locked-balances-design.md` explains why it is not a small change.
 * Do not sync only the files you think changed when deploying - a stale `shares.py`
   cost one failed dual-machine run already.
+
+## Replicated segments, after the prototype
+
+The comparison works and the measurements are recorded in `docs/replicated-segments.md`;
+the economic limits are in the same file. The next concrete step, spelled out in
+`docs/replica-assignment-protocol.md`, is schema 10: replica slots per coordinate. Until
+that exists, replication is an offline check on evidence files rather than a settlement
+path. It should land before any heterogeneous audit policy, because replication removes
+the need to decide that a 2060 is "close enough" to a 5090 - a decision the measurements
+say cannot be made honestly at useful segment lengths.
