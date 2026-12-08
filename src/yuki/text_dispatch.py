@@ -1389,7 +1389,7 @@ def _remove_stale_training_dirs(output):
 
 
 def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_version=1,
-                allow_lan=False, cafile=None):
+                allow_lan=False, cafile=None, lan_token=None):
     url = validate_endpoint(url, allow_lan=allow_lan)
     tls_context = None
     if cafile is not None:
@@ -1405,6 +1405,8 @@ def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_
 
     def call(path, payload=None):
         headers = {"Content-Type": "application/json"}
+        if lan_token is not None:
+            headers[LAN_TOKEN_HEADER] = lan_token
         data = None if payload is None else json.dumps(payload).encode()
         stamp = int(time.time())
         if payload is None:
@@ -1485,6 +1487,8 @@ def main(argv=None):
     parser.add_argument("--password-env", help="name of environment variable, never the password itself")
     parser.add_argument("--key-version", type=int, default=1)
     parser.add_argument("--allow-lan", action="store_true")
+    parser.add_argument("--lan-token-file", type=Path,
+                        help="shared token for a coordinator started in LAN mode")
     parser.add_argument("--cafile", type=Path,
                         help="trust this certificate for an https controller")
     args = parser.parse_args(argv)
@@ -1499,9 +1503,10 @@ def main(argv=None):
         seed = decrypt_backup(blob, password)
         metadata = inspect_backup(blob)  # authenticated by the successful decrypt
         wallet = Wallet(seed, account=metadata["account"], network=metadata["network"])
+        lan_token = read_lan_token(args.lan_token_file) if args.lan_token_file else None
         print(json.dumps(worker_once(args.url, args.assignment, wallet, args.out,
                              key_version=args.key_version, allow_lan=args.allow_lan,
-                             cafile=args.cafile), sort_keys=True))
+                             cafile=args.cafile, lan_token=lan_token), sort_keys=True))
         return 0
     except (ValueError, OSError, KeyError) as exc:
         print(json.dumps({"error": str(exc)}))
