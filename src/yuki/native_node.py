@@ -1303,6 +1303,123 @@ class NativeNode:
                 "idempotent": False,
             }
 
+    def record_pending_review_work(
+        self,
+        assignment,
+        *,
+        evidence_bytes: bytes,
+        signed_share,
+        public_key,
+        settlement_day: int,
+        window_id: str,
+        reason: str,
+    ) -> dict:
+        """Persist a result whose backend this node cannot replay.
+
+        The share is verified so the stored row is attributable to a signature, but no
+        audit verdict is claimed and no reward exists.  Settlement reads only
+        ``audited`` rows, so this work simply waits for an auditor that shares the
+        worker's backend; it is never treated as a failure.
+        """
+        import hashlib as _hashlib
+
+        from .text_work import TextWorkAssignment
+
+        if not isinstance(assignment, TextWorkAssignment):
+            raise NativeNodeError("assignment must be a TextWorkAssignment")
+        share = signed_share.share
+        if share.account != assignment.account:
+            raise NativeNodeError("share account does not match the assignment")
+        if share.task_id != assignment.task_id:
+            raise NativeNodeError("share task_id does not match the assignment")
+        if share.spec_digest != assignment.digest:
+            raise NativeNodeError("share spec_digest does not match the assignment")
+        if share.work_unit_id != assignment.work_unit_id:
+            raise NativeNodeError("share work_unit_id does not match the coordinate")
+        if share.tokens != assignment.work_units:
+            raise NativeNodeError("share token count does not match fixed work units")
+        evidence_digest = _hashlib.sha256(evidence_bytes).hexdigest()
+        if bytes(share.evidence_digest).hex() != evidence_digest:
+            raise NativeNodeError("share evidence digest does not match the result bytes")
+        signed_share.verify(public_key)
+
+        window = _window_id(window_id)
+        if settlement_day < 0:
+            raise NativeNodeError("settlement_day must not be negative")
+        base_digest = bytes.fromhex(assignment.coordinate_digest)
+        assignment_key = _assignment_key(
+            kind="training", round_no=0, shard=0,
+            step_start=assignment.start_step, step_end=assignment.end_step - 1,
+            base_digest=base_digest,
+        )
+        weight = Decimal(assignment.work_units)
+        expected_task = {
+            "kind": "training",
+            "account": bytes(assignment.account),
+            "round": 0,
+            "shard": 0,
+            "step_start": assignment.start_step,
+            "step_end": assignment.end_step - 1,
+            "base_digest": base_digest,
+            "units_per_step": assignment.targets_per_step,
+            "assignment_key": assignment_key,
+            "work_id": f"wu-{assignment_key}",
+            "weight": str(weight),
+        }
+        audit_digest = _hashlib.sha256(
+            b"pending-review:" + bytes.fromhex(evidence_digest)).hexdigest()
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            if settlement_day > int(state["current_day"]):
+                raise NativeNodeError("settlement day is in the future of the test clock")
+            if conn.execute(
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
+                (settlement_day, window)).fetchone() is not None:
+                raise FreezeNotAllowed("the settlement window is already sealed")
+            if not registry.exists(bytes(assignment.account)):
+                raise NativeNodeError("text-work beneficiary is not registered")
+            stored_key = registry.account(bytes(assignment.account)).public_key.to_bytes()
+            if stored_key != public_key.to_bytes():
+                raise NativeNodeError("share public key is not the registered account key")
+            task = conn.execute(
+                "SELECT * FROM tasks WHERE task_id = ?", (assignment.task_id,)).fetchone()
+            if task is None:
+                conn.execute(
+                    "INSERT INTO tasks(task_id, kind, account, round, shard, step_start, "
+                    "step_end, base_digest, units_per_step, assignment_key, work_id, weight) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (assignment.task_id, expected_task["kind"], expected_task["account"],
+                     expected_task["round"], expected_task["shard"],
+                     expected_task["step_start"], expected_task["step_end"],
+                     expected_task["base_digest"], expected_task["units_per_step"],
+                     expected_task["assignment_key"], expected_task["work_id"],
+                     expected_task["weight"]))
+                task = conn.execute(
+                    "SELECT * FROM tasks WHERE task_id = ?", (assignment.task_id,)).fetchone()
+            else:
+                for key, value in expected_task.items():
+                    if task[key] != value:
+                        raise TaskExists(
+                            f"task {assignment.task_id} exists with different fixed inputs")
+            existing = conn.execute(
+                "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)).fetchone()
+            if existing is not None:
+                if (str(existing["status"]) == "pending_review"
+                        and str(existing["result_digest"]) == evidence_digest):
+                    return {"work": self._work_dict(existing),
+                            "review_reason": reason, "idempotent": True}
+                raise DuplicateWork("this fixed text-work coordinate already has a result")
+            conn.execute(
+                "INSERT INTO works(work_id, assignment_key, task_id, account, weight, "
+                "result_digest, audit_digest, settlement_day, window_id, accepted_height, "
+                "status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review')",
+                (str(task["work_id"]), str(task["assignment_key"]), assignment.task_id,
+                 bytes(assignment.account), str(task["weight"]), evidence_digest,
+                 audit_digest, settlement_day, window, int(state["height"])))
+            row = conn.execute(
+                "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)).fetchone()
+            return {"work": self._work_dict(row), "review_reason": reason, "idempotent": False}
+
     def seal_training_window(
         self,
         day: int,

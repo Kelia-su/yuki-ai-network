@@ -673,11 +673,19 @@ class TextCoordinator:
                 # Cached inputs are rehashed after any filesystem changes.
                 self.input_blob(row["baseline_sha"])
                 self.input_blob(row["corpus_sha"])
-                result = self.node.submit_text_work_result(assignment,
-                    baseline_path=self.objects / row["baseline_sha"], corpus_path=self.objects / row["corpus_sha"],
-                    evidence_bytes=evidence, signed_share=signed, public_key=public,
-                    auditor_dir=run / "auditor", settlement_day=row["settlement_day"], window_id=row["window_id"],
-                    result_checkpoint_path=checkpoint_path)
+                try:
+                    result = self.node.submit_text_work_result(assignment,
+                        baseline_path=self.objects / row["baseline_sha"], corpus_path=self.objects / row["corpus_sha"],
+                        evidence_bytes=evidence, signed_share=signed, public_key=public,
+                        auditor_dir=run / "auditor", settlement_day=row["settlement_day"],
+                        window_id=row["window_id"], result_checkpoint_path=checkpoint_path)
+                except text_work.BackendMismatch as exc:
+                    # Honest work, wrong auditor.  Store it for a later replay rather
+                    # than rejecting a result this node cannot judge.
+                    result = self.node.record_pending_review_work(
+                        assignment, evidence_bytes=evidence, signed_share=signed,
+                        public_key=public, settlement_day=row["settlement_day"],
+                        window_id=row["window_id"], reason=str(exc))
                 result = dict(result)
                 result["sampled"] = would_sample(assignment.digest, self.audit_rate)
                 _log_audit_stats(self.runtime, result)
@@ -690,7 +698,10 @@ class TextCoordinator:
                 share_sha = digest(share_bytes)
                 self._put_object(archive, share_sha, share_bytes)
                 self.node.record_work_share(result["work"]["work_id"], share_sha)
-                return self._receipt(result["work"], key, checkpoint_sha)
+                status = ("pending_review"
+                          if str(result["work"].get("status")) == "pending_review"
+                          else "audited_pass")
+                return self._receipt(result["work"], key, checkpoint_sha, status=status)
             finally:
                 target = run.resolve()
                 if target.parent != (self.runtime / "submissions").resolve() or len(target.name) != 32:
@@ -729,6 +740,10 @@ class TextCoordinator:
             work = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
             if work is None:
                 raise DispatchError("unknown work")
+            if str(work["status"]) == "pending_review":
+                raise DispatchConflict(
+                    "work is pending review: this coordinator cannot replay its backend, "
+                    "so a challenge cannot settle it either")
 
             # Check if work already has a reward (sealed or confirmed)
             reward = conn.execute("SELECT 1 FROM rewards WHERE work_id = ?", (work_id,)).fetchone()
@@ -869,8 +884,8 @@ class TextCoordinator:
             raise
 
     @staticmethod
-    def _receipt(work, assignment_digest, checkpoint_sha):
-        return {"status": "audited_pass", "work_id": work["work_id"], "weight": str(work["weight"]),
+    def _receipt(work, assignment_digest, checkpoint_sha, status="audited_pass"):
+        return {"status": status, "work_id": work["work_id"], "weight": str(work["weight"]),
                 "assignment_digest": assignment_digest, "evidence_digest": work["result_digest"],
                 "checkpoint_sha256": checkpoint_sha, "settlement_day": int(work["settlement_day"]),
                 "window_id": work["window_id"]}

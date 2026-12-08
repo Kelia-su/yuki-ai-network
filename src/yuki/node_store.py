@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS works (
     settlement_day INTEGER NOT NULL,
     window_id TEXT NOT NULL,
     accepted_height INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('audited', 'reverted')),
+    status TEXT NOT NULL CHECK (status IN ('audited', 'reverted', 'pending_review')),
     pool TEXT NOT NULL DEFAULT 'training' CHECK (pool IN ('training', 'inference'))
 );
 
@@ -441,40 +441,13 @@ class NodeStore:
         ``rewards`` are deferred to commit, when the renamed table is back in place,
         and the index that the drop removes is recreated.
         """
-        # `works` as created by version 7 carries a CHECK that permits only
-        # 'deployment', which would reject the rename outright.  Rebuild that one
-        # table first; deferred foreign keys let the drop and rename happen inside
-        # the same transaction while `rewards` still references it by name.
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'works'"
         ).fetchone()
         works_sql = "" if row is None else (row["sql"] or "")
         if "'deployment'" in works_sql:
-            conn.execute("""CREATE TABLE works_v8 (
-                work_id TEXT PRIMARY KEY,
-                assignment_key TEXT NOT NULL UNIQUE,
-                task_id TEXT NOT NULL REFERENCES tasks(task_id),
-                account BLOB NOT NULL,
-                weight TEXT NOT NULL,
-                result_digest TEXT NOT NULL,
-                audit_digest TEXT NOT NULL,
-                settlement_day INTEGER NOT NULL,
-                window_id TEXT NOT NULL,
-                accepted_height INTEGER NOT NULL,
-                status TEXT NOT NULL CHECK (status IN ('audited', 'reverted')),
-                pool TEXT NOT NULL DEFAULT 'training'
-                    CHECK (pool IN ('training', 'inference'))
-            )""")
-            conn.execute(
-                "INSERT INTO works_v8 SELECT work_id, assignment_key, task_id, account, "
-                "weight, result_digest, audit_digest, settlement_day, window_id, "
-                "accepted_height, status, "
-                "CASE WHEN pool = 'deployment' THEN 'inference' ELSE pool END FROM works")
-            conn.execute("DROP TABLE works")
-            conn.execute("ALTER TABLE works_v8 RENAME TO works")
-            # Dropping the table dropped its index too; recreate what schema defines.
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS ix_works_task ON works(task_id)")
+            cls._rebuild_works(
+                conn, status_check="('audited', 'reverted')", map_deployment=True)
 
         for table in ("works", "rewards", "sealed_windows", "treasury_payouts"):
             if "pool" not in cls._column_names(conn, table):
@@ -483,12 +456,70 @@ class NodeStore:
                 f"UPDATE {table} SET pool = 'inference' WHERE pool = 'deployment'"
             )
 
+
+    @classmethod
+    def _rebuild_works(
+        cls,
+        conn: sqlite3.Connection,
+        *,
+        status_check: str,
+        map_deployment: bool = False,
+    ) -> None:
+        """Rebuild ``works`` with new CHECK constraints, keeping rows and the index.
+
+        SQLite cannot alter a CHECK, and foreign keys are disabled for the schema
+        transaction (see ``__init__``), so the table is recreated and copied.  The
+        index the drop removes is recreated because the schema expects it.
+        """
+        conn.execute(
+            "CREATE TABLE works_rebuild ("
+            "work_id TEXT PRIMARY KEY, "
+            "assignment_key TEXT NOT NULL UNIQUE, "
+            "task_id TEXT NOT NULL REFERENCES tasks(task_id), "
+            "account BLOB NOT NULL, weight TEXT NOT NULL, "
+            "result_digest TEXT NOT NULL, audit_digest TEXT NOT NULL, "
+            "settlement_day INTEGER NOT NULL, window_id TEXT NOT NULL, "
+            "accepted_height INTEGER NOT NULL, "
+            f"status TEXT NOT NULL CHECK (status IN {status_check}), "
+            "pool TEXT NOT NULL DEFAULT 'training' "
+            "CHECK (pool IN ('training', 'inference')))")
+        pool_expr = (
+            "CASE WHEN pool = 'deployment' THEN 'inference' ELSE pool END"
+            if map_deployment else "pool"
+        )
+        conn.execute(
+            "INSERT INTO works_rebuild SELECT work_id, assignment_key, task_id, account, "
+            "weight, result_digest, audit_digest, settlement_day, window_id, "
+            f"accepted_height, status, {pool_expr} FROM works")
+        conn.execute("DROP TABLE works")
+        conn.execute("ALTER TABLE works_rebuild RENAME TO works")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_works_task ON works(task_id)")
+
+    @classmethod
+    def _migrate_to_9(cls, conn: sqlite3.Connection) -> None:
+        """Version 9: a result may wait for an auditor that shares its backend.
+
+        A work trained on a GPU cannot be replayed by a CPU-only coordinator, and
+        calling that a failed audit would punish an honest worker.  The status set
+        gains ``pending_review`` so such a result is stored until an auditor with the
+        same backend exists; settlement only ever selects ``audited`` rows.
+        """
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'works'"
+        ).fetchone()
+        works_sql = "" if row is None else (row["sql"] or "")
+        if "pending_review" not in works_sql:
+            cls._rebuild_works(
+                conn,
+                status_check="('audited', 'reverted', 'pending_review')",
+            )
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
         steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4,
                  5: cls._migrate_to_5, 6: cls._migrate_to_6, 7: cls._migrate_to_7,
-                 8: cls._migrate_to_8}
+                 8: cls._migrate_to_8, 9: cls._migrate_to_9}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1

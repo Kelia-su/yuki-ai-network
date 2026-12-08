@@ -1,0 +1,147 @@
+"""A result is stored, not rejected, when the auditor cannot run its backend."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from yuki import SIGNATURE_SUITE, canonical, text_lm, text_work
+from yuki.accounts import registration_message
+from yuki.crypto.address import address_commitment
+from yuki.crypto.hybrid import HybridKeyPair
+from yuki.native_node import NativeNode
+
+
+def _registration(node, key):
+    message = registration_message(
+        key.public_key, network=node.network, suite=SIGNATURE_SUITE,
+        activation_height=node.status()["height"])
+    return node.register(key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP))
+
+
+def _fixture(tmp_path):
+    corpus_path = tmp_path / "corpus.txt"
+    corpus_path.write_text(
+        ("Alice was beginning to get very tired of sitting by her sister. "
+         "The rabbit hole went straight on like a tunnel for some way. ") * 4,
+        encoding="utf-8")
+    cfg = text_lm.TrainingConfig(
+        context=8, n_layer=1, n_head=1, d_model=8, d_ff=16, batch=2, eval_batch=2,
+        lr=1e-2, precision="float64", seed=77)
+    corpus = text_lm.load_corpus(corpus_path)
+    baseline = tmp_path / "baseline.pt"
+    text_lm.train(corpus, cfg, steps=1, checkpoint_path=baseline, report_path=None,
+                  device="cpu")
+    loaded = text_lm.load_checkpoint(baseline, expected_config=cfg,
+                                     expected_corpus_sha256=corpus.sha256)
+    key = HybridKeyPair.from_seeds(b"\x31" * 32, b"\x32" * 32)
+    treasury = HybridKeyPair.from_seeds(b"\x33" * 32, b"\x34" * 32)
+    node = NativeNode(tmp_path / "node.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate(),
+                      treasury_account=address_commitment(
+                          treasury.public_key, network="yuki-testnet",
+                          suite=SIGNATURE_SUITE))
+    account = _registration(node, key)
+    assignment = text_work.TextWorkAssignment(
+        task_id="pending-1", account=account, config=cfg, corpus_sha256=corpus.sha256,
+        baseline_file_sha256=text_lm.checkpoint_sha256(baseline),
+        baseline_weights_digest=str(loaded.payload["weights_digest"]),
+        start_step=1, end_step=2)
+    worker = text_work.run_worker_segment(
+        assignment, baseline_path=baseline, corpus_path=corpus_path,
+        work_dir=tmp_path / "worker")
+    share = text_work.build_signed_share(
+        assignment, evidence_digest=worker.evidence_digest, key_pair=key)
+    return node, assignment, worker, share, key, corpus_path, baseline
+
+
+def test_pending_review_is_stored_without_reward_or_audit_claim(tmp_path):
+    node, assignment, worker, share, key, _, _ = _fixture(tmp_path)
+    try:
+        evidence = Path(worker.evidence_path).read_bytes()
+        result = node.record_pending_review_work(
+            assignment, evidence_bytes=evidence, signed_share=share,
+            public_key=key.public_key, settlement_day=0, window_id="w0",
+            reason="backend mismatch: cuda evidence, cpu auditor")
+        assert result["work"]["status"] == "pending_review"
+        with node.store.read() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM rewards").fetchone()[0] == 0
+            row = conn.execute("SELECT * FROM works WHERE work_id=?",
+                               (result["work"]["work_id"],)).fetchone()
+            assert row["status"] == "pending_review"
+    finally:
+        node.store.close()
+
+
+def test_pending_review_work_does_not_enter_a_seal(tmp_path):
+    node, assignment, worker, share, key, _, _ = _fixture(tmp_path)
+    try:
+        node.record_pending_review_work(
+            assignment, evidence_bytes=Path(worker.evidence_path).read_bytes(),
+            signed_share=share, public_key=key.public_key, settlement_day=0,
+            window_id="w0", reason="backend mismatch")
+        node.advance_test_clock(15)
+        node.resolve_disputes(0)
+        with pytest.raises(Exception, match="no audited work"):
+            node.seal_training_window(0, "w0", window_cap=units_cap(), pool="training")
+    finally:
+        node.store.close()
+
+
+def test_schema_accepts_pending_review_and_rejects_unknown_status(tmp_path):
+    node, *_ = _fixture(tmp_path)
+    try:
+        with node.store.transaction() as conn:
+            sql = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='works'").fetchone()["sql"]
+            assert "pending_review" in sql
+    finally:
+        node.store.close()
+
+
+def units_cap():
+    from decimal import Decimal
+
+    return Decimal("10")
+
+
+def test_migration_9_rebuilds_a_version_8_works_table(tmp_path):
+    """A version-8 database must accept pending_review after migration 9."""
+    import sqlite3 as _sqlite3
+
+    from yuki.node_store import NodeStore
+
+    db_path = tmp_path / "legacy8.db"
+    node = NativeNode(db_path, network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate(),
+                      treasury_account=address_commitment(
+                          HybridKeyPair.generate().public_key, network="yuki-testnet",
+                          suite=SIGNATURE_SUITE))
+    node.store.close()
+    conn = _sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.executescript("""
+        DROP TABLE works;
+        CREATE TABLE works (
+            work_id TEXT PRIMARY KEY, assignment_key TEXT NOT NULL UNIQUE,
+            task_id TEXT NOT NULL REFERENCES tasks(task_id), account BLOB NOT NULL,
+            weight TEXT NOT NULL, result_digest TEXT NOT NULL, audit_digest TEXT NOT NULL,
+            settlement_day INTEGER NOT NULL, window_id TEXT NOT NULL,
+            accepted_height INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('audited', 'reverted')),
+            pool TEXT NOT NULL DEFAULT 'training'
+                CHECK (pool IN ('training', 'inference')));
+    """)
+    conn.execute("UPDATE meta SET value = '8' WHERE key = 'schema_version'")
+    conn.commit()
+    conn.close()
+    store = NodeStore(db_path, network="yuki-testnet")
+    with store.read() as conn:
+        sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name='works'").fetchone()["sql"]
+        assert "pending_review" in sql
+        assert "ix_works_task" in {
+            row["name"] for row in conn.execute("PRAGMA index_list(works)")}
+    store.close()

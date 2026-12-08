@@ -57,6 +57,14 @@ class TextWorkError(ValueError):
     """Fixed assignment, evidence or replay failure."""
 
 
+class BackendMismatch(TextWorkError):
+    """The evidence was produced on a backend this auditor cannot reproduce.
+
+    This is not a failed verdict: the worker did nothing wrong.  The caller stores
+    the work for a later auditor instead of rejecting it.
+    """
+
+
 class TextWorkBindingError(TextWorkError):
     """The signed share is not bound to this assignment/result."""
 
@@ -778,7 +786,7 @@ def audit_worker_result(
         expected_backend = text_lm.backend_fingerprint(assignment.device)
     except Exception as exc:  # noqa: BLE001 - unavailable backend is a refusal, not a crash
         recorded = recorded_backend or {}
-        raise TextWorkError(
+        raise BackendMismatch(
             "backend mismatch: evidence was produced on "
             f"{recorded.get('device')} ({recorded.get('device_name')}) but this auditor "
             f"cannot run the {assignment.device} backend: {exc}") from exc
@@ -789,7 +797,7 @@ def audit_worker_result(
     if canonical.canonical_json(dict(recorded_backend)) != canonical.canonical_json(
         dict(expected_backend)
     ):
-        raise TextWorkError(
+        raise BackendMismatch(
             "backend mismatch: evidence was produced on "
             f"{recorded_backend.get('device')} ({recorded_backend.get('device_name')}) "
             f"but this auditor runs {expected_backend.get('device')} "
