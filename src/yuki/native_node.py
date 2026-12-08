@@ -1311,6 +1311,7 @@ class NativeNode:
         window_cap: Decimal,
         manifest_version: int = 1,
         min_age_days: int = 0,
+        pool: str = POOL_TRAINING,
     ) -> dict:
         """Seal one training window from stored weights and the 99%/1% rules.
 
@@ -1321,8 +1322,15 @@ class NativeNode:
         day.  Entries, user rewards and the treasury payout are written in one
         transaction.  Retrying the same inputs returns the stored receipt;
         changing cap/version after sealing is rejected.
+
+        The pool parameter determines which pool to seal (training or deployment).
+        Two pools can seal the same (day, window_id) independently.
         """
         from .issuance import PoolShares
+
+        # Validate pool
+        if pool not in ("training", "deployment"):
+            raise NativeNodeError(f"pool must be 'training' or 'deployment', got {pool!r}")
 
         window = _window_id(window_id)
         if day < 0:
@@ -1344,8 +1352,8 @@ class NativeNode:
                 raise DisputeOpen(f"day {day} still has unresolved disputes")
 
             existing = conn.execute(
-                "SELECT * FROM sealed_windows WHERE day = ? AND window_id = ?",
-                (day, window),
+                "SELECT * FROM sealed_windows WHERE day = ? AND window_id = ? AND pool = ?",
+                (day, window, pool),
             ).fetchone()
             if existing is not None:
                 if (
@@ -1362,8 +1370,8 @@ class NativeNode:
                 current_works = sorted(
                     str(row["work_id"])
                     for row in conn.execute(
-                        "SELECT work_id FROM works WHERE settlement_day = ? AND window_id = ?",
-                        (day, window),
+                        "SELECT work_id FROM works WHERE settlement_day = ? AND window_id = ? AND pool = ?",
+                        (day, window, pool),
                     ).fetchall()
                 )
                 if stored_works != current_works:
@@ -1371,12 +1379,13 @@ class NativeNode:
                         "sealed window denominator changed; late work is not allowed"
                     )
                 treasury = conn.execute(
-                    "SELECT * FROM treasury_payouts WHERE day = ? AND window_id = ?",
-                    (day, window),
+                    "SELECT * FROM treasury_payouts WHERE day = ? AND window_id = ? AND pool = ?",
+                    (day, window, pool),
                 ).fetchone()
                 return {
                     "day": day,
                     "window_id": window,
+                    "pool": pool,
                     "cap": units.format_amount(cap),
                     "manifest_version": manifest_version,
                     "manifest_digest": str(existing["manifest_digest"]),
@@ -1425,12 +1434,12 @@ class NativeNode:
             rows = conn.execute(
                 "SELECT w.*, t.kind AS task_kind FROM works w "
                 "JOIN tasks t ON t.task_id = w.task_id "
-                "WHERE w.settlement_day = ? AND w.window_id = ? AND w.status = 'audited' "
+                "WHERE w.settlement_day = ? AND w.window_id = ? AND w.pool = ? AND w.status = 'audited' "
                 "ORDER BY w.work_id",
-                (day, window),
+                (day, window, pool),
             ).fetchall()
             if not rows:
-                raise NativeNodeError("cannot seal a settlement window with no audited work")
+                raise NativeNodeError(f"cannot seal {pool} pool: no audited work in this window")
             for row in rows:
                 if str(row["task_kind"]) != "training":
                     raise NativeNodeError(
@@ -1452,7 +1461,7 @@ class NativeNode:
                         event_id=str(row["work_id"]),
                         work_unit_id=str(row["work_id"]),
                         account=bytes(row["account"]),
-                        pool=POOL_TRAINING,
+                        pool=pool,
                         weight=Decimal(str(row["weight"])),
                         evidence_digest=bytes.fromhex(str(row["result_digest"])),
                         settlement_day=day,
@@ -1463,7 +1472,7 @@ class NativeNode:
             height = int(state["height"])
             manifest = engine.freeze(
                 day=day,
-                pool=POOL_TRAINING,
+                pool=pool,
                 shares=PoolShares.l0(),
                 current_day=current_day,
                 height=height,
@@ -1482,7 +1491,7 @@ class NativeNode:
             sealed_digest = _sha256(
                 b"YUKI/native/v2/sealed-window",
                 canonical.canonical_json(
-                    {"window_id": window, "manifest": manifest.to_dict()}
+                    {"window_id": window, "pool": pool, "manifest": manifest.to_dict()}
                 ),
             )
             if setting is None:
@@ -1491,12 +1500,13 @@ class NativeNode:
                     (day, window, units.format_amount(cap)),
                 )
             conn.execute(
-                "INSERT INTO sealed_windows(day, window_id, cap, manifest_version, "
+                "INSERT INTO sealed_windows(day, window_id, pool, cap, manifest_version, "
                 "manifest_digest, sealed_digest, manifest_json, sealed_height, status) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'sealed')",
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'sealed')",
                 (
                     day,
                     window,
+                    pool,
                     units.format_amount(cap),
                     manifest_version,
                     manifest.digest.hex(),
@@ -1510,13 +1520,14 @@ class NativeNode:
                 if entry.allocation <= units.ZERO:
                     continue
                 cursor = conn.execute(
-                    "INSERT INTO rewards(work_id, account, day, window_id, amount, status, "
-                    "frozen_height) VALUES(?, ?, ?, ?, ?, 'frozen', ?)",
+                    "INSERT INTO rewards(work_id, account, day, window_id, pool, amount, status, "
+                    "frozen_height) VALUES(?, ?, ?, ?, ?, ?, 'frozen', ?)",
                     (
                         entry.work_unit_id,
                         entry.account,
                         day,
                         window,
+                        pool,
                         units.format_amount(entry.allocation),
                         height,
                     ),
@@ -1532,11 +1543,12 @@ class NativeNode:
             treasury = None
             if manifest.treasury > units.ZERO:
                 cursor = conn.execute(
-                    "INSERT INTO treasury_payouts(day, window_id, account, amount, status, "
-                    "frozen_height) VALUES(?, ?, ?, ?, 'frozen', ?)",
+                    "INSERT INTO treasury_payouts(day, window_id, pool, account, amount, status, "
+                    "frozen_height) VALUES(?, ?, ?, ?, ?, 'frozen', ?)",
                     (
                         day,
                         window,
+                        pool,
                         bytes(self.treasury_account),
                         units.format_amount(manifest.treasury),
                         height,
@@ -1553,6 +1565,7 @@ class NativeNode:
             return {
                 "day": day,
                 "window_id": window,
+                "pool": pool,
                 "cap": units.format_amount(cap),
                 "manifest_version": manifest_version,
                 "manifest_digest": manifest.digest.hex(),
@@ -1633,13 +1646,14 @@ class NativeNode:
                     f"day {day} window {window} cap {units.format_amount(cap)} would be exceeded"
                 )
             cursor = conn.execute(
-                "INSERT INTO rewards(work_id, account, day, window_id, amount, status) "
-                "VALUES(?, ?, ?, ?, ?, 'pending')",
+                "INSERT INTO rewards(work_id, account, day, window_id, pool, amount, status) "
+                "VALUES(?, ?, ?, ?, ?, ?, 'pending')",
                 (
                     str(work_id),
                     bytes(work["account"]),
                     day,
                     window,
+                    str(work["pool"]),
                     units.format_amount(value),
                 ),
             )

@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -112,7 +112,8 @@ CREATE TABLE IF NOT EXISTS works (
     settlement_day INTEGER NOT NULL,
     window_id TEXT NOT NULL,
     accepted_height INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('audited', 'reverted'))
+    status TEXT NOT NULL CHECK (status IN ('audited', 'reverted')),
+    pool TEXT NOT NULL DEFAULT 'training' CHECK (pool IN ('training', 'deployment'))
 );
 
 CREATE TABLE IF NOT EXISTS settlement_windows (
@@ -128,6 +129,7 @@ CREATE TABLE IF NOT EXISTS rewards (
     account BLOB NOT NULL,
     day INTEGER NOT NULL,
     window_id TEXT NOT NULL,
+    pool TEXT NOT NULL DEFAULT 'training',
     amount TEXT NOT NULL,
     status TEXT NOT NULL
         CHECK (status IN ('pending', 'frozen', 'confirmed', 'reverted')),
@@ -397,10 +399,24 @@ class NodeStore:
             UNIQUE (work_id, challenger))""")
 
     @classmethod
+    def _migrate_to_7(cls, conn: sqlite3.Connection) -> None:
+        """Version 7: add pool column to works and rewards tables for independent pool settlement.
+
+        Two pools (training, deployment) can seal the same (day, window_id) independently.
+        All existing works and rewards are backfilled with 'training'.
+        """
+        if "pool" not in cls._column_names(conn, "works"):
+            conn.execute(
+                "ALTER TABLE works ADD COLUMN pool TEXT NOT NULL DEFAULT 'training' "
+                "CHECK (pool IN ('training', 'deployment'))"
+            )
+        cls._add_pool_column(conn, "rewards")
+
+    @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
         steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4,
-                 5: cls._migrate_to_5, 6: cls._migrate_to_6}
+                 5: cls._migrate_to_5, 6: cls._migrate_to_6, 7: cls._migrate_to_7}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
