@@ -58,6 +58,44 @@ All-agree alone is not sufficient, and the numbers say why:
 5. **Keep the CPU arbiter.** The CPU is no longer in the common path, but it remains the
    only entity that can settle a disagreement; the common path is GPU-only.
 
+## Colleague review
+
+Both reviews were requested independently and both rejected 2-of-3 for settlement.
+
+**Gemini** named three failure modes: a colluding operator can train once and submit
+slightly perturbed results to claim several rewards, and if its keys fill all three slots
+the all-agree rule never triggers arbitration; a single miner can veto progress by
+withholding a reveal, and deliberately conflicting results can flood the CPU arbiter,
+especially if the arbitration bounty exceeds the slashed bond; and if the commitment does
+not bind the miner id, salt and delta, a late revealer can see the others, notice a
+mismatch and simply refuse to reveal to avoid the penalty. Its verdict: 2-of-3 must never
+settle or slash, because two colluders would take the reward and the honest miner's bond,
+and because a floating-point boundary can make two same-model cards outvote an honest
+heterogeneous one. At most it may advance training optimistically, while settlement stays
+with the CPU replay.
+
+**Claude** named three overlapping modes: reveal-order copying (a miner who sees another
+delta can agree without computing, so reveals must be an all-or-nothing batch and
+non-computation must be observable through spot checks); one operator holding two or three
+wallets, which all-agree cannot detect by construction because agreement is exactly what
+the attacker produces, leaving only independent stake and random reassignment as
+defences; and honest cross-vendor divergence turning every segment into CPU arbitration,
+which an adversary can trigger deliberately as a cheap denial of service. Its verdict:
+2-of-3 is indistinguishable from a two-way collusion against an honest minority, so it
+may only be an escalation trigger, never the judge.
+
+## What this changes
+
+* reveal must be a simultaneous batch, and a missing reveal must be penalised like a
+  wrong result;
+* accepted consensus still needs an independent random CPU spot-check, with probability
+  chosen so that `p^k * (1-q)` is negligible;
+* the arbitration bounty must be smaller than the slashed bond, otherwise disputes can be
+  farmed;
+* identity cost and random reassignment matter more than the replica count: the attacker
+  to defeat is one operator holding several wallets, not a single dishonest miner;
+* 2-of-3 stays rejected for settlement and is at most an optimistic continuation signal.
+
 ## Status
 
 * Prototype and 12 tests: assignment determinism, seed sensitivity, consensus, single
