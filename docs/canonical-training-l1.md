@@ -149,3 +149,35 @@ Two things stand out:
 So the economics are clear: workers train with normal fast kernels, and the canonical
 implementation is the auditor's reference.  The gap to close next is a fast kernel that
 keeps this exact order, or a sampling policy that only replays a fraction of segments.
+
+## Is the canonical implementation a real trainer?
+
+A deterministic implementation is worthless if it trains badly, so the reference was
+compared with ordinary PyTorch on the same corpus, architecture, initial weights and
+batches (`scripts/canonical_train.py`, `scripts/torch_baseline.py`).  Both use the
+whitepaper text as a byte corpus, 2 layers, width 64, 4 heads, context 48, batch 8,
+800 steps, and the same learning-rate schedule.
+
+| Metric | Canonical | PyTorch baseline |
+| --- | --- | --- |
+| Train loss (last 10) | 3.1691 | 3.1493 |
+| Held-out loss | 3.0911 | 3.09 |
+| Greedy sample | `The proposed a a a …` | `The proposed a a a …` |
+| Time for 800 steps | 606 s | 11 s |
+
+The curves coincide within 0.02 nats and the greedy samples are identical, so the
+hand-written backward is behaviourally correct.  The plateau is **not** an arithmetic
+bug: a 130k-parameter byte model on 60 kB of text learns the unigram distribution and
+little else, in both implementations.
+
+At the real configuration the standard trainer takes about 0.07 s per step against
+11.65 s for the canonical reference, roughly **160x**.  A model that is actually pleasant
+to sample from needs more layers, more data and tens of thousands of steps - hours or
+days of standard training, and months of canonical training.  That is the wrong division
+of labour:
+
+```
+workers train with normal kernels; auditors replay sampled segments canonically
+```
+
+The canonical implementation is the referee, not the player.
