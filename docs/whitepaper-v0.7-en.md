@@ -4,9 +4,14 @@ PROJECT WHITEPAPER — Concept, Issuance and Technical Feasibility
 
 A Community-Driven Distributed AI Network
 
-Whitepaper v0.7 — December 2026 — English Edition — Security Revision 1
+Whitepaper v0.7, Revision 2 — December 2026 — English Edition — Security Revision 1
 
 This edition uses YUKI as its sole asset. Contribution statistics are not assets; free quotas are rate limits. Security Revision 1 adds a proposed native self-custody wallet, post-quantum hybrid authorization and lightweight settlement. There is no custody, issuance or settlement partner. These additions are engineering designs, not implemented features. Sections 4–6, 14, 16 and 20–25 define their boundaries; Appendix B records outstanding validation.
+
+Revision 2 (proposal): the settlement day is a 100-block epoch; gross issuance splits
+1% protocol and 1% audit, leaving 98% for work; monetary recovery is four blocks; the solo
+deployment pool is replaced by one work pool with a dynamic training/inference split and
+the audit-duty economy of Section 16A. No code implements these changes yet.
 
 | Document Status |
 | --- |
@@ -249,37 +254,37 @@ Table 5. Contribution Statistics, YUKI and Free Quotas
 
 ### 14.1 Measurement and Acceptance
 
-Initially, each settlement day has one comparable rewarded training family with the same model, sequence length, effective batch, local steps and configuration. Accepted effective training tokens determine shares; steps are supplementary statistics. Padding, verification reruns and retries receive no rewards. Evaluation, data processing, research and verification remain non-asset statistics funded by operating budgets, outside the training denominator.
+Initially, each settlement epoch has one comparable rewarded training family with the same model, sequence length, effective batch, local steps and configuration. Accepted effective training tokens determine shares; steps are supplementary statistics. Padding, verification reruns and retries receive no rewards. Evaluation, data processing, research and verification remain non-asset statistics funded by operating budgets, outside the training denominator.
 
 A work unit contains complete optimizer steps. Partial progress counts only if predefined as an independently acceptable subunit. Record work-unit ID, task configuration, lease generation, submission ID and settlement-manifest version separately. Verification copies have separate execution IDs; changing IDs cannot create duplicate training rewards.
 
-Submissions move through pending verification, quarantine or acceptance, appeal, freeze, pending execution, and confirmation or non-issuance. Acceptance recognizes labor, not immediate minting. Participants may appeal within seven days of the initial decision. Freeze only after at least seven days have elapsed from day-end and all disputes for that day are resolved. Unresolved disputes delay the whole day's settlement under its original cap; delayed execution creates no new issuance allowance.
+Submissions move through pending verification, quarantine or acceptance, appeal, freeze, pending execution, and confirmation or non-issuance. Acceptance recognizes labor, not immediate minting. Participants may appeal within seven epochs of the initial decision. Freeze only after at least seven epochs have elapsed from epoch-end and all disputes for that epoch are resolved. Unresolved disputes delay the whole epoch's settlement under its original cap; delayed execution creates no new issuance allowance.
 
 ### 14.2 Reward Pools and Shares
 
-At L0, all contribution issuance goes to training. Once a separately accepted inference-reward module takes effect prospectively, split contribution issuance 85% to training and 15% to inference. This is a reward split, distinct from Section 10's resource-time allocation. Each pool's issuance includes a 1% protocol fee; the remaining 99% is distributed by eligible weight within that pool.
+At L0, all contribution issuance goes to training. Once a separately accepted inference-reward module takes effect prospectively, split contribution issuance dynamically between training and inference within one work pool, starting at a 5%-20% inference band and frozen per epoch; Section 16A.1 defines the split. This is a reward split, distinct from Section 10's resource-time allocation. Gross issuance includes a 1% protocol fee and a 1% audit pool; the remaining 98% is distributed by eligible weight within the work pool.
 
 Training uses effective tokens within one task family. Future inference rewards count only gateway-metered effective output tokens actually delivered for real requests. Exclude input tokens, undelivered output after cancellation, self-generated reward traffic and capacity probes. Initially there is no standby reward. Heterogeneous models require published buckets and budgets before their work may be combined.
 
-After inference pools activate, a pool with zero effective work issues nothing, charges no fee and does not automatically transfer its budget to the other pool. L0's all-training configuration must be fixed before that day's tasks begin, never changed retrospectively to favor a pool. Unissued allowances expire without carryover or catch-up.
+After inference pools activate, a pool with zero effective work issues nothing, charges no fee and does not automatically transfer its budget to the other pool. L0's all-training configuration must be fixed before that epoch's tasks begin, never changed retrospectively to favor a pool. Unissued allowances expire without carryover or catch-up.
 
-Shares use the frozen denominator for the same day and pool. Rewards vary with total network contributions; the daily issuance cap is not a fixed unit price. Node counts, registered accounts and uptime do not directly earn rewards.
+Shares use the frozen denominator for the same epoch and pool. Rewards vary with total network contributions; the per-epoch issuance cap is not a fixed unit price. Node counts, registered accounts and uptime do not directly earn rewards.
 
 ### 14.3 Statistics, Settlement and Execution
 
-Contribution events are append-only; corrections reference the original events. A frozen snapshot includes evidence digests, recipients, pool, denominator, cap, fee version and rounding rules. Each work_unit_id has one final beneficiary. Each execution instruction for a (day, pool, account, manifest version) has a unique idempotency key and is reconciled with on-chain transactions.
+Contribution events are append-only; corrections reference the original events. A frozen snapshot includes evidence digests, recipients, pool, denominator, cap, fee version and rounding rules. Each work_unit_id has one final beneficiary. Each execution instruction for an (epoch, pool, account, manifest version) has a unique idempotency key and is reconciled with on-chain transactions.
 
-Check eligibility before task claiming. Shares for expired eligibility, restricted jurisdictions or accounts still ineligible at freeze are not redistributed. Retain the denominator and mark that account's share unissued, without indefinite token debt. Temporary execution failures retry the same frozen instruction without cross-day additional issuance. Reorganizations, uncertain minting or reconciliation discrepancies pause affected execution while historical statistics remain available.
+Check eligibility before task claiming. Shares for expired eligibility, restricted jurisdictions or accounts still ineligible at freeze are not redistributed. Retain the denominator and mark that account's share unissued, without indefinite token debt. Temporary execution failures retry the same frozen instruction without cross-epoch additional issuance. Reorganizations, uncertain minting or reconciliation discrepancies pause affected execution while historical statistics remain available.
 
 ### 14.4 Off-Chain Records and Batch Commitments
 
-Proposed: retain accepted contribution events and evidence off-chain and commit only frozen settlement batches on-chain. A canonical leaf binds the domain and ChainID, assigned day, pool, account, work/evidence digest, manifest version, allocation and unique claim identifier. Specify leaf/internal-node domain separation, byte encoding, tree ordering and proof rules before implementation. Commit the root together with the gross budget, fee totals, manifest digest and authorization-policy version. Independent signatures by the required authorities must be verified individually; no ML-DSA signature aggregation is assumed.
+Proposed: retain accepted contribution events and evidence off-chain and commit only frozen settlement batches on-chain. A canonical leaf binds the domain and ChainID, assigned epoch, pool, account, work/evidence digest, manifest version, allocation and unique claim identifier. Specify leaf/internal-node domain separation, byte encoding, tree ordering and proof rules before implementation. Commit the root together with the gross budget, fee totals, manifest digest and authorization-policy version. Independent signatures by the required authorities must be verified individually; no ML-DSA signature aggregation is assumed.
 
 A Merkle proof establishes inclusion relative to an accepted root, not truthful training, fair allocation or available evidence. Publish authorized recipients’ records, proofs and an accessible audit manifest before final execution, with retention and replication sufficient for disputes. Root authorization cannot bypass issuance caps or Section 14’s frozen denominator. Do not publish private training data, identity documents or secrets in leaves. Privacy of public rewards and linkable account records needs separate assessment.
 
-Choose and test either protocol batch crediting or user claims before launch. Batch crediting must make each allocation idempotent and enforce the total. Claims additionally require proof validation, account authorization where required, spent-claim state and atomic duplicate prevention. Root replacement, reorganization, expiry and uncertain execution must never create a second issuance entitlement. The daily appeal/freeze period remains unchanged; transport batches do not create hourly reward caps.
+Choose and test either protocol batch crediting or user claims before launch. Batch crediting must make each allocation idempotent and enforce the total. Claims additionally require proof validation, account authorization where required, spent-claim state and atomic duplicate prevention. Root replacement, reorganization, expiry and uncertain execution must never create a second issuance entitlement. The seven-epoch appeal/freeze period remains unchanged; transport batches do not create hourly reward caps.
 
-Illustrative upper-bound comparison only: 100 workers submitting every 10 seconds create 864,000 records/day; one signed hourly summary per worker creates 2,400. At 2,484 signature bytes each, those hypothetical on-chain signature payloads are 2.146176 GB versus 5.9616 MB/day, a 99.72% reduction (decimal units). This compares two assumed recording policies, not measured network traffic or protocol signature aggregation. Actual costs include authority signatures, proofs, claims, root transactions, availability, retries and off-chain authenticated traffic. Production issuance remains daily under Section 16.
+Illustrative upper-bound comparison only: 100 workers submitting every 10 seconds create 864,000 records/day; one signed hourly summary per worker creates 2,400. At 2,484 signature bytes each, those hypothetical on-chain signature payloads are 2.146176 GB versus 5.9616 MB/day, a 99.72% reduction (decimal units). This compares two assumed recording policies, not measured network traffic or protocol signature aggregation. Actual costs include authority signatures, proofs, claims, root transactions, availability, retries and off-chain authenticated traffic. Production issuance remains per epoch under Section 16.
 
 ## 15. Free Quotas and Service Budgets
 
@@ -319,27 +324,32 @@ The following is a reproducible parameter proposal, not evidence of issuance or 
 
 | Parameter | Proposal | Explanation |
 | --- | --- | --- |
-| Settlement day / month | UTC day; 30 days/month | Activation starts at d=0; m=floor(d/30)+1 |
-| Initial daily gross cap | 1,000 YUKI | Includes treasury; not net user rewards |
-| Monthly decay / tail cap | 2% / 50 YUKI/day | First reaches 50 in protocol month 150; not calendar-month extrapolation |
-| 181 months | 5,430 days | About 14.88 years of 365 days |
+| Epoch / protocol month | 100 blocks; 30 epochs (3,000 blocks)/month | Activation starts at d=0; m=floor(d/30)+1, where d counts epochs |
+| Initial epoch gross cap | 1,000 YUKI | Includes the 1% audit pool and 1% treasury; not net user rewards |
+| Monthly decay / tail cap | 2% / 50 YUKI per epoch | First reaches 50 in protocol month 150; not calendar-month extrapolation |
+| 181 protocol months | 543,000 blocks (181 x 30 x 100) | About 14.88 years at the 864-second target interval; a slow producer lengthens the calendar |
 | Contribution upper bound | 1,474,077.51850486 | Full pools, all eligible, before rounding |
 | Genesis allocation | 306,300.00 | Separate from contribution schedule; pending review |
 | Total supply upper bound | 1,780,377.51850486 | No burns; actual issuance may be lower |
 | Maximum supply | None | Tail: ≤18,250 per 365 days; 18,300 per leap year |
-| Protocol fee | 1% within actual gross contribution issuance | Users 99%, treasury 1%; rounding in 16.5 |
+| Protocol fee and audit fee | 1% protocol + 1% audit within actual gross contribution issuance | Work rewards 98%, audit 1%, treasury 1%; audit budget per block in 16A.2; rounding in 16.5 |
+
+Terminology: a settlement day is an **epoch of exactly 100 blocks**; the target block
+interval is 864 seconds and the producer may adjust it inside the published bounds. A
+protocol month is 30 epochs (3,000 blocks). Timestamps record real time but do not define
+the epoch, so a stalled producer lengthens an epoch instead of changing its block count.
 
 Table 6. Proposed Parameters (Simulation; Freeze Before Mainnet)
 
 ### 16.2 Issuance Schedule
 
-Use UTC settlement days. Every 30 days from production activation form one protocol issuance month: m=1+floor(d/30), where d starts at zero. D(m)=max(1000×0.98^(m−1),50) is the daily gross cap across contribution pools, including the 1% protocol fee. It declines monthly and stays fixed within each month, rather than being continuously smooth. The testnet has a separate starting point.
+Use 100-block epochs. Every 30 epochs from production activation form one protocol issuance month: m=1+floor(d/30), where d counts epochs and starts at zero. D(m)=max(1000×0.98^(m−1),50) is the epoch gross cap across contribution pools, including the 1% protocol fee and 1% audit pool. It declines monthly and stays fixed within each month, rather than being continuously smooth. The testnet has a separate starting point.
 
-![Daily gross YUKI issuance cap](assets/issuance-schedule-v0.7.png)
+![Epoch gross YUKI issuance cap](assets/issuance-schedule-v0.7.png)
 
-Figure 1. Daily Cap over 181 Protocol Months (30 Days per Month)
+Figure 1. Epoch Gross Cap over 181 Protocol Months (30 Epochs per Month)
 
-| Protocol Month | Daily Gross Cap (YUKI) | Monthly Cap (YUKI) | Cumulative Contribution Cap (YUKI) |
+| Protocol Month | Epoch Gross Cap (YUKI) | Monthly Cap (30 epochs, YUKI) | Cumulative Contribution Cap (YUKI) |
 | --- | --- | --- | --- |
 | 1 | 1,000.00000000 | 30,000.00000000 | 30,000.00000000 |
 | 3 | 960.40000000 | 28,812.00000000 | 88,212.00000000 |
@@ -356,12 +366,12 @@ Table 7. Schedule Milestones (Theoretical Full Issuance, Including Fees)
 
 ### 16.3 Allocation
 
-Genesis allocations total 306,300 YUKI and are accounted for separately from contribution caps. Activation still requires legal and funding checks. Table 8 gives the theoretical contribution maximum over 181 protocol months, including the treasury's 1%; treasury issuance is not added again. Lack of accepted work or eligible recipients reduces actual issuance. Perpetual tail issuance means there is no maximum supply.
+Genesis allocations total 306,300 YUKI and are accounted for separately from contribution caps. Activation still requires legal and funding checks. Table 8 gives the theoretical contribution maximum over 181 protocol months, including the 1% audit pool and the treasury's 1%; neither is added again as a separate budget. Lack of accepted work or eligible recipients reduces actual issuance. Perpetual tail issuance means there is no maximum supply.
 
 | Category | Theoretical Quantity (YUKI) | Reference Share | Release / Purpose |
 | --- | --- | --- | --- |
-| Contribution issuance incl. treasury | 1,474,077.51850486 | 82.80% | Upper bound over 181 protocol months; user rewards 99%, treasury 1% |
-| Team and advisers | 120,000.00 | 6.74% | Lock for 12×30 days from genesis, then linear release over 48×30 days |
+| Contribution issuance incl. audit and treasury | 1,474,077.51850486 | 82.80% | Upper bound over 181 protocol months; work rewards 98%, audit 1%, treasury 1% |
+| Team and advisers | 120,000.00 | 6.74% | Lock for 12×30 epochs from genesis, then linear release over 48×30 epochs |
 | Ecosystem/community | 120,000.00 | 6.74% | Approved grants with disclosure; not funded cash |
 | Proposed liquidity | 40,000.00 | 2.25% | Locked until arrangements are established; no listing promise |
 | Compliance/emergency reserve | 26,300.00 | 1.48% | Audits, legal and emergencies; no retroactive test rewards |
@@ -369,38 +379,38 @@ Genesis allocations total 306,300 YUKI and are accounted for separately from con
 
 Table 8. YUKI Allocation
 
-### 16.4 Daily Settlement
+### 16.4 Epoch Settlement
 
-(1) Aggregate accepted weights by each work unit's assigned settlement day. Allow seven days for appeals after the initial decision. Freeze the whole day's manifest only after at least seven days from that day's end and resolution of every dispute. Assign cross-day tasks to a day at creation; recipients cannot select a more favorable cap afterward.
+(1) Aggregate accepted weights by each work unit's assigned epoch. Allow seven epochs for appeals after the initial decision; the appeal is a hearing window and does not extend the four-block monetary recovery of Section 16A.5. Freeze the whole epoch's manifest only after at least seven epochs from that epoch's end and resolution of every dispute. Assign cross-epoch tasks to an epoch at creation; recipients cannot select a more favorable cap afterward.
 
-(2) Read the original day's D(m), pool version and eligibility status. A pool without effective weight issues zero. An empty training pool must not cause eligible inference work to be skipped.
+(2) Read the original epoch's D(m), side share and eligibility status. A side without effective weight issues zero. An empty training side must not cause eligible inference work to be skipped.
 
-(3) For a pool with effective work, its gross budget is D(m)×pool share. Distribute after the 1% fee using the frozen denominator. Ineligible shares remain unissued, never redistributed. The fee is included only in proportion to actual issuance, as specified below.
+(3) A side with effective work has gross budget D(m) x side share. Split it into a 1% protocol fee, a 1% audit pool and a 98% work pool. The audit budget of each block is D(m) x 1% / 100 plus carry, split by audit CU assigned to that block (Section 16A.2). Ineligible shares remain unissued, never redistributed. The audit fee is included only in proportion to actual issuance.
 
-(4) Round down to units of 10^−12 YUKI (twelve decimals). Twelve places are required because tail issuance is 50 YUKI per day shared by 100 blocks and by every miner in a block: at eight places a share of 1e-9 floors to zero and the work is paid nothing. Remainders are unissued and never carried over. Check eligibility and previously executed instructions for every account and hash the frozen manifest.
+(4) Round down to units of 10^-12 YUKI. Twelve places are required because tail issuance is 50 YUKI per epoch shared by 100 blocks and by every miner in a block: at eight places a share of 1e-9 floors to zero and the work is paid nothing. Remainders are unissued and never carried over. Check eligibility and previously executed instructions for every account and hash the frozen manifest.
 
-(5) Execute minting or transfer and mark it pending. Confirm only after the chosen network's preannounced finality conditions pass. On timeout, inspect the original transaction and retry idempotently; local failure must not cause duplicate minting.
+(5) Execute minting or transfer and mark it pending. Confirm only after four blocks under Section 16A.5. On timeout, inspect the original transaction and retry idempotently; local failure must not cause duplicate minting.
 
-(6) Record assigned day, execution day, pool, manifest version, cap, denominator, rewards, treasury, unissued amount and transaction hash. Several delayed days may execute together, but each original day's cap remains independent.
+(6) Record assigned epoch, execution height, side, manifest version, cap, denominator, work rewards, audit rewards, treasury, unissued amount and transaction hash. Several delayed epochs may execute together, but each original epoch's cap remains independent.
 
-(7) Reconcile daily: contribution issuance=user contribution rewards+treasury issuance. Total supply=actual genesis minting+cumulative contribution minting−confirmed burns. Pending, unissued and burned amounts are separate. Pending execution is not a received balance.
+(7) Reconcile per epoch: D(m) = work rewards + audit rewards + treasury + unissued. Total supply = actual genesis minting + cumulative contribution minting - confirmed burns. Audit carry is a protocol reserve, not supply. Pending, unissued and burned amounts are separate. Pending execution is not a received balance.
 
 ### 16.5 Settlement Examples
 
-The examples assume L0, all recipients eligible, a 1% fee and one training family. Effective training tokens determine shares. Weights such as 100/1000 illustrate a consistent unit, not universal comparability across models.
+The examples assume L0, all recipients eligible, a 1% protocol fee, a 1% audit pool and one training family. Effective training tokens determine shares. Weights such as 100/1000 illustrate a consistent unit, not universal comparability across models.
 
-| Scenario | Protocol Month | My / Network Weight | Gross Issuance | Treasury | My Net Reward |
-| --- | --- | --- | --- | --- | --- |
-| D1 | 1 | 100 / 1000 | 1000 | 10 | 99 |
-| D2 | 1 | 100 / 5000 | 1000 | 10 | 19.8 |
-| D3 | 1 | 0 / 0 | 0 | 0 | 0 |
-| D4 | 1 | 0 / 1000 | 1000 | 10 | 0 |
-| D5 | 2 | 100 / 1000 | 980 | 9.8 | 97.02 |
-| D6 | 150 | 100 / 1000 | 50 | 0.5 | 4.95 |
+| Scenario | Protocol Month | My / Network Weight | Gross Issuance | Treasury | Audit | My Net Reward |
+| --- | --- | --- | --- | --- | --- | --- |
+| D1 | 1 | 100 / 1000 | 1000 | 10 | 10 | 98 |
+| D2 | 1 | 100 / 5000 | 1000 | 10 | 10 | 19.6 |
+| D3 | 1 | 0 / 0 | 0 | 0 | 0 | 0 |
+| D4 | 1 | 0 / 1000 | 1000 | 10 | 10 | 0 |
+| D5 | 2 | 100 / 1000 | 980 | 9.8 | 9.8 | 96.04 |
+| D6 | 150 | 100 / 1000 | 50 | 0.5 | 0.5 | 4.9 |
 
 Table 9. Six Settlement Scenarios
 
-Let G_p be a nonempty pool's gross budget and s_i=w_i/Σw. An eligible account receives R_i=floor12(0.99×G_p×s_i); an ineligible account receives zero but remains in the denominator. Treasury issuance is F_p=floor12(ΣR_i/99), so actual gross issuance A_p=ΣR_i+F_p≤G_p and unissued allowance=G_p−A_p. Here floor12 rounds down to twelve decimal places. With all accounts eligible and no rounding, the treasury receives 1% of G_p. D1 pays the example user 99, rather than 100, YUKI.
+Let G be gross issuance. `Treasury=floor12(0.01 x G)`, `Audit=floor12(0.01 x G)`, and the work pool is the remainder. An eligible account receives `R_i=floor12((G-Treasury-Audit) x s_i)`; an ineligible account receives zero but remains in the denominator. Unissued allowance is the work pool minus the sum of rewards. With all accounts eligible and no rounding, work rewards are 98%, the audit pool 1% and the treasury 1%. D1 pays the example user 98, not 100, YUKI. The audit pool is spent per block under Section 16A.2; this table shows the epoch total only.
 
 ### 16.6 Recognizing Effective Work
 
@@ -408,7 +418,7 @@ Recognize complete work units, not the claimed length of loss curves. Complete o
 
 | Check | Acceptance and Measurement | Exception Handling |
 | --- | --- | --- |
-| Task identity | Full configuration hash, signature, assigned day and valid lease generation | Reject unauthorized/expired submissions; preserve evidence |
+| Task identity | Full configuration hash, signature, assigned epoch and valid lease generation | Reject unauthorized/expired submissions; preserve evidence |
 | Numbers and format | Safe tensors, bounded size/shape, finite values and revision match | Quarantine or reject; never run untrusted code |
 | Execution evidence | Checkpoints and controlled step recomputation; claimed curves alone are insufficient | Risk-based review with numerical tolerances |
 | Work | Effective training tokens within one family; complete units | Exclude padding, partial or unverifiable work |
@@ -428,7 +438,7 @@ Token price alone cannot determine network size. Participation depends on electr
 
 All monetary cost and hypothetical-price examples are stated in USDT. They are planning assumptions, not verified supplier quotations or earnings forecasts. USDT is a reporting denomination, while YUKI remains the sole proposed network reward asset.
 
-| Assumed Price (USDT/YUKI) | Initial Net Rewards: 990 YUKI/day | Tail Net Rewards: 49.5 YUKI/day |
+| Assumed Price (USDT/YUKI) | Initial Net Rewards: 990 YUKI/epoch | Tail Net Rewards: 49.5 YUKI/epoch |
 | --- | --- | --- |
 | 0.00714286 | approx. 15.5 devices | approx. 0.8 devices |
 | 0.07142857 | approx. 155.0 devices | approx. 7.8 devices |
@@ -436,29 +446,33 @@ All monetary cost and hypothetical-price examples are stated in USDT. They are p
 
 Table 11. Cost Sensitivity (Neither a Price Forecast nor Hardware Advice)
 
-The theoretical equivalent-device upper bound is net contributor rewards×assumed price/daily device cost. This predicts neither actual online nodes nor reward liquidity. Table 11 uses 990 net YUKI/day in month one and approximately USDT 0.4561/device/day. Device-equivalent figures use unrounded cost and price assumptions. Tail rewards are only 49.5 net YUKI/day. Long-term availability depends on voluntary supply and funded operations; perpetual capacity is not promised.
+The theoretical equivalent-device upper bound is net contributor rewards×assumed price/daily device cost, where the reward side is per nominal epoch (about 24 hours at the 864-second target). This predicts neither actual online nodes nor reward liquidity. Table 11 uses 990 net YUKI/epoch in month one and approximately USDT 0.4561/device/day. Device-equivalent figures use unrounded cost and price assumptions. Tail rewards are only 49.5 net YUKI/epoch. Long-term availability depends on voluntary supply and funded operations; perpetual capacity is not promised.
 
 ### 16.8 Supply and Inflation
 
-With full issuance and no burns, the supply upper bound is genesis allocation plus daily caps. The end of protocol month 181 is day 5,430, approximately 14.88 years of 365 days, not exactly year 15. Thereafter, at most 18,250 YUKI is issued per 365 days, or 18,300 over a 366-day leap year. Actual issuance depends on effective contributions and eligibility.
+With full issuance and no burns, the supply upper bound is genesis allocation plus per-epoch caps. The end of protocol month 181 is epoch 5,430 (block 543,000), approximately 14.88 nominal years at the 864-second target, not exactly year 15. Thereafter, at most 18,250 YUKI is issued per 365 epochs (nominal year), or 18,300 over a 366-epoch leap year at the 864-second target. Actual issuance depends on effective contributions and eligibility.
 
-| Time | Total Supply Upper Bound (YUKI) | Next 365-Day Gross Issuance / Opening Supply |
+| Time | Total Supply Upper Bound (YUKI) | Next 365-Epoch Gross Issuance / Opening Supply |
 | --- | --- | --- |
 | End of protocol month 181 | 1,780,377.51850486 | 1.03% |
-| 5 further 365-day years | 1,871,627.52 | 0.98% |
-| 15 further 365-day years | 2,054,127.52 | 0.89% |
-| 35 further 365-day years | 2,419,127.52 | 0.75% |
-| 85 further 365-day years | 3,331,627.52 | 0.55% |
+| 5 further 365-epoch nominal years | 1,871,627.52 | 0.98% |
+| 15 further 365-epoch nominal years | 2,054,127.52 | 0.89% |
+| 35 further 365-epoch nominal years | 2,419,127.52 | 0.75% |
+| 85 further 365-epoch nominal years | 3,331,627.52 | 0.55% |
 
-Table 12. Tail-Issuance Supply Upper Bounds (365-Day Years, No Burns)
+Table 12. Tail-Issuance Supply Upper Bounds (365-Epoch Nominal Years, No Burns)
 
 Total supply change=actual minting−confirmed burns. Circulating supply also depends on locks and transferability and is not synonymous with total supply. Net supply growth uses opening total supply as its denominator. Unissued allowances are not burns; locks and lost private keys do not automatically reduce total supply.
 
 Tail issuance does not guarantee coverage of maintenance, node electricity or depreciation. Cash shortfalls for free inference, verification and compliance require funded resources under Section 26. A no-fee design cannot silently assume future service revenue will cover them.
 
-### 16.9 Protocol Fee and Treasury
+### 16.9 Protocol Fee, Audit Fee and Treasury
 
-The protocol fee is 1% within gross contribution issuance, leaving 99% for users, without extra issuance. Eligibility gaps and rounding follow Section 16.5. If service redemption opens, burned YUKI goes neither to the treasury nor back to nodes, so it cannot directly pay fiat operating expenses.
+Gross contribution issuance splits into a 1% protocol fee, a 1% audit pool and a 98% work
+pool, without additional issuance. The audit pool is spent per block under Section 16A.2;
+unused budget is carried as a protocol reserve, never returned to workers and never
+re-minted, and reserve above a governance threshold is burned. Eligibility gaps and
+rounding follow Section 16.5.
 
 Four treasury rules apply:
 
@@ -470,163 +484,168 @@ Four treasury rules apply:
 
 - No discretionary market sales: sales require an approved budget and at least 30 days' advance notice.
 
-At full issuance, the treasury cap is 10 YUKI/day in month one and 0.5/day in the tail. Without a price and lawful realization route, these are not certain cash income. Initially budget against funded team resources or grants without promised returns. Do not count treasury and ecosystem allocations twice as spendable funds.
+At full issuance, the treasury cap is 10 YUKI per epoch in month one and 0.5 per epoch in
+the tail. Without a price and lawful realization route, these are not certain cash income.
+Initially budget against funded team resources or grants without promised returns. Do not
+count treasury and ecosystem allocations twice as spendable funds.
 
 ### 16.10 Issuance Authority Without Custody
 
-No partner is delegated minting, settlement or asset custody. The proposed protocol must check frozen-manifest authorization, original-day and pool caps, fee/rounding rules, unique execution identifiers and finality before recognizing issuance. A valid operator signature alone cannot authorize arbitrary supply. Define independent approval roles, validator enforcement and treasury spending policies before production; two algorithms controlled by one signer do not provide two-person approval. If these roles cannot be safely staffed and reviewed, remain in valueless testing. Protocol authorities must have no general ability to sign transfers from user wallets.
+No partner is delegated minting, settlement or asset custody. The proposed protocol must check frozen-manifest authorization, original-epoch and pool caps, fee/rounding rules, unique execution identifiers and finality before recognizing issuance. A valid operator signature alone cannot authorize arbitrary supply. Define independent approval roles, validator enforcement and treasury spending policies before production; two algorithms controlled by one signer do not provide two-person approval. If these roles cannot be safely staffed and reviewed, remain in valueless testing. Protocol authorities must have no general ability to sign transfers from user wallets.
 
-## 16A. Deployment Pool: Solo Serving and Two-Pool Settlement
+## 16A. Work Pool, Audit Pool and Recovery
 
-**Status: proposed, not implemented, and disabled at L0.** Section 14.2 permits no
-inference or availability reward before a separately accepted inference module
-takes effect, so nothing in this section is active. It is written down so the
-parameters can be reviewed before any code exists.
+**Status: proposed, not implemented.** At L0 all contribution issuance goes to training;
+the inference side activates only through a separately accepted module. This section
+replaces the earlier solo deployment pool and fixes the settlement rules that the rest of
+the document refers to.
 
-What does exist is the part settlement needs from the database. Schema version 3
-keys `sealed_windows` by `(day, window_id, pool)` and gives `treasury_payouts` the
-same unique key, so two pools can seal the same window without colliding; earlier
-rows backfill to the `training` pool. The migration runs on open inside one
-transaction and refuses a database newer than the build. Whether a rollback or a
-freeze should act per pool or per day is still an open decision, and no sealing
-code takes a pool argument yet, which is why this section remains proposed rather
-than partially active.
+### 16A.1 One work pool, dynamic split
 
-### 16A.1 Solo assignment
+There is one work pool, not a solo pool. Its training/inference split is frozen at the
+start of each 100-block epoch from the previous seven epochs:
 
-Serving is assigned *solo*: one request belongs to exactly one node, and that
-node receives the request's whole budget. There is no standby share, no
-readiness allowance and no split. Availability comes from rotation, not from
-paying a second node to wait.
+```
+inference_share = clamp(base + k1 * training_queue_pressure
+                             + k2 * inference_latency_pressure,
+                        min_share, max_share)
+training_share  = 1 - inference_share
+```
 
-* A node serving a request must hold the whole model. Layer-sharded pipelines are
-  allowed only when the model does not fit one device, and then the pipeline
-  participates as a **single virtual identity** with one beneficiary; internal
-  splitting is outside the protocol.
-* Assignment order is derived from the hash of a **future** block, so the
-  requester cannot grind identifiers until the request lands on its own node.
-* The assigned node submits the generated tokens and the sampler parameters. The
-  auditor replays the sequence with teacher forcing: the logits must match within
-  the workload's epsilon and every sampled token must be inside the declared
-  top-p set. Greedy decoding is not required and not assumed.
-* If the node misses the deadline the request is reassigned; the first node earns
-  zero. A request that nobody completes leaves its budget unissued.
-* The pool opens only while daily requests are at least ten times the number of
-  registered serving nodes; below that, rotation variance starves operators and
-  the pool stays shut.
+* the starting band is 5%-20% inference; bounds and coefficients are governance values;
+* metrics come from coordinator observation, never from miner self-reports;
+* the split is frozen before the epoch and never changed retroactively;
+* a single inference request is still served by one node. "No solo" means there is no
+  separate solo pool or solo allocation, not that one request is split across nodes;
+* a side with no effective work issues nothing and does not transfer its budget.
 
-### 16A.2 Three levels of budget
+### 16A.2 Per-block audit budget, no refund
 
-| Level | Formula | Note |
+Gross issuance splits into a 1% protocol fee, a 1% audit pool and a 98% work pool.
+
+```
+A_block = D(epoch) x 1% / 100 + carry_in
+P_unit(block) = A_block / audit_CU_assigned_to_that_block
+```
+
+* an audit task is attached to the block in which it is **assigned**, so its price is
+  known before the replay; an auditor cannot delay completion into a quieter block;
+* unspent budget is carried into later blocks as a protocol reserve. It is never
+  returned to workers and never re-minted;
+* demand above the budget is paid pro rata at a lower `P_unit`; nothing is minted to
+  cover the shortfall;
+* reserve above a governance threshold is burned, so it cannot become an unbounded
+  discretionary fund.
+
+An epoch is exactly 100 blocks (Section 16.1), so `D(epoch)/100` is exact and does not
+over- or under-allocate on long and short epochs.
+
+### 16A.3 Audit units and duty
+
+One compute unit (CU) is one reference GPU-second of canonical training. Audit work is
+measured in the same unit:
+
+```
+audit CU = audit CPU seconds / audit_divisor
+```
+
+The divisor is 63 for specification version 1 (141 CPU-seconds to replay a 32-step
+segment against 2.24 GPU-seconds to train it). A faster reference implementation changes
+the divisor and therefore the specification version; it is never retuned silently.
+
+```
+D_audit = q x W_mature + 1.0 x W_new + dispute_replays
+```
+
+Duty by phase:
+
+| Phase | Own results | Audit duty |
 | --- | --- | --- |
-| Day | `D(m)` | Unchanged from Section 16.2 |
-| Pool | `D(m) x pool share` | Shares sum to one; deployment band 5-15% |
-| Block | `D(m) x pool share / 100` | Training settles per block |
+| New (first 20 accepted works) | q = 1 | 3 tasks per epoch, concurrency 1 |
+| Growing (20-100 works) | q = 10% | max(1, work_cu / 10) tasks per epoch |
+| Mature | q = 1% | proportional share of D_audit, minimum 3 tasks per epoch |
 
-Deployment settles **once per day** while it is young, because a block with a
-single request would hand that request the entire block budget, which makes
-self-dealing profitable. It moves to per-block settlement after the median
-requests per block stays at or above 20 for seven consecutive days.
-
-### 16A.3 Two pools in one block
-
-A block carries one settlement per pool. Each pool has its own denominator,
-because training tokens within a family and delivered output tokens are not
-comparable (Section 16.4). The header carries, per pool, `cap`, `denominator`,
-`user_total`, `treasury`, `unissued`, `manifest_digest` and `leaf_root`, plus
-`pools_root = H(training_digest || deployment_digest)`. A single merged tree is
-rejected: with pool tags on the leaves, a replayed leaf can be relabelled into the
-higher-priced pool and the root alone will not show it.
-
-The 1% fee is floored **per pool** and the two results are added. Taking the fee
-on the combined total lets one quantum of rounding drift between pools and breaks
-per-pool conservation; the difference is at most 1e-12 per block.
-
-An empty pool still writes a manifest: `entries = []`, `denominator = 0`,
-`user_total = 0`, `treasury = 0`, `unissued = cap`. Omitting it removes a row from
-the daily reconciliation and makes "not issued" indistinguishable from
-"misappropriated".
-
-### 16A.4 Conservation
-
-Per pool and per day:
+New-account demand is carried by mature accounts through `D_audit`, which is why a new
+account pays a 5% audit fee on its first 20 works instead of 1%.
 
 ```
-cap = user rewards + treasury + unissued
+audit_debt += accepted_work_cu x q_effective
+audit_debt -= audited_work_cu
 ```
 
-Across pools and days:
+Debt carries across epochs, has a cap, and blocks new training assignments when the cap
+is exceeded. The three-task minimum is a floor, not a ceiling: a miner producing 38,500
+work units per epoch owes about 385 audit units, which costs only 0.63 CPU-cores.
+
+### 16A.4 Pairing model A: junior primary, mature reviewer
+
+Every audit assigned to a new or growing account pairs it with a mature reviewer:
 
 ```
-sum(all block payouts) + sum(unissued) = D(m)
+junior performs the replay
+senior reviews at least 20% of the junior's tasks and attests
+junior receives alpha x P
+senior receives (1 - alpha) x P
 ```
 
-Because deployment settles daily while training settles per block, the identity
-`sum(cap of one block) = B` no longer holds and must not be asserted. Conservation
-moves up to the day.
+`P` is the task price in YUKI; a mature auditor working alone receives `P`. The junior
+share rises with demonstrated accuracy:
 
-The existing schema assumes one pool: `sealed_windows(day, window_id)` and
-`treasury_payouts(day, window_id)` must gain a `pool` column before this section
-can be implemented, and `reconcile()` must run per pool and then aggregate.
+```
+alpha = clamp(0.2 + 0.6 x accuracy x min(1, audits / 50), 0.2, 0.8)
+```
 
-### 16A.5 Confirmation
+* `accuracy` is the fraction of correct verdicts in the last 50 reviewed audits;
+* a junior error resets `alpha` to 0.2; a second error bans the account;
+* a senior that misses its 20% review forfeits the task share; three misses suspend it;
+* a junior error the senior attested costs the senior its share and doubles its `q`;
+* pairing is random: no self-pairing, no same device or IP.
 
-Deployment rewards follow the same four-block confirmation and seven-day appeal
-window as training. A pool that fails audit in one block only revokes that
-pool's rows; the other pool's confirmation is unaffected.
+Example: with a 1 YUKI pool and two tasks at P = 0.5, a junior at alpha = 0.4 receives
+0.2 and the senior receives 0.3 for the review plus 0.5 for a solo task, 0.8 in total.
 
-The appeal window governs when a claim can be *heard*, not when a payout can be
-*undone*. Before its settlement day is frozen a reward is pending, is not supply, and
-minting has not happened, so it can be withdrawn. Once the window is sealed its
-manifest commits the amount, and once confirmed the coins are in the worker's
-balance; neither is reversible without breaking the state root and any transfer that
-already spent them. A post-seal failure can therefore only be answered by slashing a
-separate stake, which is why sealing must either wait until the appeal period ends or
-be paired with a long-lived worker bond.
+### 16A.5 Four-block recovery
 
-The first option is the one the node implements: sealing accepts a minimum age, so an
-operator can require a day to be a full appeal period old before it is committed. Its
-default is zero - an immediate seal - which is appropriate for a test network where
-no value is at stake and wrong for anything else. A challenge that fails its replay
-sets the work to `reverted` before sealing, and sealing pays only works that are still
-`audited`, so the penalty is exclusion from the manifest rather than a clawback from a
-balance.
+Rewards are credited pending and become spendable after four blocks:
 
-### 16A.6 Known limits
+```
+block B     result submitted, reward credited as pending
+block B+1   audit assignment and challenge window open
+block B+2   challenge deadline
+block B+3   audit and canonical replay deadline, verdict recorded
+block B+4   reward unlocks; a proven fraud is slashed before unlocking
+```
 
-* A single GPU can answer readiness-style probes for several identities by
-  batching; rotation, a per-shard slot cap and staking bound the profit but do
-  not remove it.
-* Relaying a request to a machine that holds the weights cannot be detected when
-  latency and bandwidth are good enough.
-* Heterogeneous precision needs a per-workload epsilon; the measured split-K
-  divergence of 1.8e-3 is too loose to separate a wrong model from a different
-  reduction order.
-* The coordinator alone decides that a deadline was missed, so a colluding
-  coordinator and standby can force reassignment.
-* Requesters that are also operators can bias assignment unless the seed comes
-  from a future block and per-requester budgets are capped.
+* a segment longer than 512 optimizer steps cannot be replayed inside the window and must
+  be split;
+* fraud discovered after block B+4 cannot claw the money back. The account is still banned
+  and its unvested rewards are forfeited. This is the deliberate cost of a four-block
+  window and must be stated to users;
+* the seven-epoch appeal is a **hearing** window. It may punish an account but cannot
+  reverse a released payout.
 
-### 16A.7 Freeze, confirmation and revert are split deliberately
+### 16A.6 Conservation
 
-The three settlement operations do not share a unit, and conflating them breaks
-one pool or the other:
+Per epoch:
 
-* **Sealing, freezing and appeals act per `(day, window_id, pool)`.** A single
-  disputed deployment request must not hold the training pool, which carries most
-  of the budget, hostage for seven days.
-* **Confirmation and prefix reverts act per block height, across pools.** Once a
-  block is four deep the chain has already committed to both pools at that height;
-  reverting one pool alone would leave the state root describing something the
-  chain never agreed to, and could strand a transfer whose inputs mixed the two
-  pools' credits.
-* **Balances and total supply are not partitioned by pool.** The token is
-  fungible; per-pool accounting is an aggregation over `pool` in
-  `sealed_windows` and `treasury_payouts`, checked by `reconcile()` per pool and
-  then summed.
+```
+D(m) = work rewards + audit rewards + treasury + unissued
+```
 
-This is the intended behaviour, not implemented behaviour: no sealing call takes
-a pool argument yet, and the revert path still treats a window as one unit.
+Audit carry is a protocol reserve, not supply and not a refundable balance. Audit fees
+are transfers inside gross issuance, never additional minting. Sealing, freezing and
+appeals act per `(epoch, window_id, pool)`; confirmation and prefix reverts act per block
+height, across pools; balances and total supply are not partitioned by pool.
+
+### 16A.7 Known limits
+
+* one operator holding several wallets can fill all replicas of a task; identity cost and
+  random pairing reduce but do not remove this;
+* a junior and its senior can collude; coordinator spot-checks and bans bound the damage;
+* dynamic split metrics can be gamed by generating demand; smoothing, bounds and
+  coordinator-only observation limit it;
+* a single producer can stall an epoch; there is no backfilling;
+* fraud found after four blocks is unrecoverable by design.
 
 ## 17. YUKI Uses and Transfers
 
@@ -678,7 +697,7 @@ Entity- and activity-specific legal advice determines identity checks, sanctions
 
 ### 18.3 Disclosure
 
-Before production, disclose the entity, control, self-custody responsibilities, execution protocol, asset rights, allocations, locks, treasury and risks. Issuance and burns must be verifiable daily; funds and related-party transactions are disclosed at least quarterly. Material security, funding or legal events require timely disclosure rather than waiting for quarter-end. Every claim of completion needs evidence.
+Before production, disclose the entity, control, self-custody responsibilities, execution protocol, asset rights, allocations, locks, treasury and risks. Issuance and burns must be verifiable per epoch; funds and related-party transactions are disclosed at least quarterly. Material security, funding or legal events require timely disclosure rather than waiting for quarter-end. Every claim of completion needs evidence.
 
 ### 18.4 Testnet and Mainnet Separation
 
@@ -799,7 +818,7 @@ Future changes to issuance, pool shares and asset permissions require legal revi
 | --- | --- | --- |
 | Local prototype | CPU simulation, owned GPUs, isolated testing | Lease fencing, unique settlement, event replay, ledger/quota concurrency and recovery |
 | External GPU tests | ≥2 independent external nodes plus verification resources | Same-round/base training; single-node quality comparison, communication costs, recovery and attack/honest-error tests |
-| Public testnet | Valueless test YUKI; non-sensitive public/synthetic data | Pools, 1% fee, rounding, appeal freezes, eligibility expiry, repeated execution, post-burn recovery, reorganizations/failures and resets |
+| Public testnet | Valueless test YUKI; non-sensitive public/synthetic data | Pools, 1% + 1% fees, rounding, appeal freezes, eligibility expiry, repeated execution, post-burn recovery, reorganizations/failures and resets |
 | Production issuance assessment | Entity/legal, execution layer, security and 90-day funds | Reproducible settlement, separated authority, no test migration; otherwise remain testing |
 | L1 chat | Four gates; C_d≥5,000 for 14 complete days | Evidence of load/privacy/agreements/budgets/missing-sample handling/immediate circuit breaking; redemption not automatic |
 | YUKI redemption pilot | Separate legal, native-protocol and fulfillment budget | Reserve capacity first; authorize idempotently after finality; executable compensation, no assumed burn rollback |
@@ -936,7 +955,7 @@ December 6, 2026 Security Revision 1: no partner custody, issuance or settlement
 | 5, 13 | Equal batches called equivalent updates; stale results rolled forward | Frozen family/optimizer; weighted averaging; no stale cross-round updates |
 | 6, 16 | Manifests treated as proof; verification duplicated rewards | Limited verification claims, controlled review, separate budgets/execution IDs |
 | 10, 22 | Peak extrapolation and inconsistent daily capacity | Synchronized P10×0.7, missing means unavailable, four gates and immediate circuit breakers |
-| 14, 16 | Immediate settlement, corrections and eligibility debt conflicted | Seven-day appeals, daily freeze, original-day caps, idempotency, ineligible shares unissued |
+| 14, 16 | Immediate settlement, corrections and eligibility debt conflicted | Seven-epoch appeals, per-epoch freeze, original-epoch caps, idempotency, ineligible shares unissued |
 
 Table 17. v0.7 Mechanism and Technical Changes
 
@@ -944,7 +963,7 @@ The following lists economic and operating changes against original locations. A
 
 | Original Location | Finding | v0.7 Revision |
 | --- | --- | --- |
-| 16, Tables 6–12, Figure 1 | 30.4-day illustration mixed horizons/supply; fees omitted | 30-day protocol months; recalculate schedule, allocation, supply and net 99% rewards |
+| 16, Tables 6–12, Figure 1 | 30.4-day illustration mixed horizons/supply; fees omitted | 30-epoch protocol months; recalculate schedule, allocation, supply and net 98% rewards |
 | 17; technical-design 9.2 | Burning described as reversible | Capacity reservation, finality, idempotent recovery and separate compensation |
 | 10, 18, 21 | Screening/encryption implied runtime secrecy | State plaintext access, sensitive-data limits and separate training authorization |
 | 18 | Location/licensing and partner architecture unresolved in earlier text | No custody/issuance/settlement partners; entity/legal gates retained; native self-custody proposed |
@@ -975,7 +994,7 @@ The original broad vision remains. Where older sections conflict, v0.7 defines t
 | Effective-work statistics | Correctable work events/measurements, not balances or service claims |
 | Free quota | Non-asset service rate limit; no balance, rollover or claim on assets |
 | YUKI | Sole proposed reward asset; test identifiers confer no production rights |
-| Protocol issuance month | 30 consecutive UTC settlement days from activation |
+| Protocol issuance month | 30 consecutive 100-block epochs from activation |
 | Accepted / frozen / confirmed | Labor accepted / dispute-resolved manifest fixed / execution finality reached |
 | Gross issuance / net reward | Gross includes treasury; user rewards are after fees |
 | Total / circulating supply | Minted minus confirmed burns / additionally depends on locks and non-circulating states |
@@ -1003,7 +1022,7 @@ The review covered all 283 body paragraphs, 22 tables and one figure in Whitepap
 
 A01. The earlier abstract and Section 14.1 excluded evaluation/inference from YUKI, while 14.2 introduced an inference pool. Section 16.4 stopped when training was empty, omitting valid inference. The revision uses training only at L0, future explicit 85/15 pools, and per-pool issuance decisions.
 
-A02. Indefinitely pending minting in former Section 14.3 contradicted daily caps without carryover. Retries now execute the original frozen day's manifest, while ineligible shares remain unissued. Delays create no additional assigned-day allowance.
+A02. Indefinitely pending minting in former Section 14.3 contradicted per-epoch caps without carryover. Retries now execute the original frozen epoch's manifest, while ineligible shares remain unissued. Delays create no additional assigned-day allowance.
 
 A03. Whitepaper Section 6 and technical-design Section 7 treated curves, digests or hidden-set performance as proof of computation. The revision separates claims from evidence. Honest local updates need not each reduce independent-set loss; direction thresholds do not replace execution review.
 
@@ -1027,7 +1046,7 @@ A11. Former Sections 1/14–15 promised fixed service rewards, preserved histori
 
 A12. Former Table 6 described both roughly 1.49 million and 1.8 million contribution issuance over 181 months, mixing genesis and contributions. Examples also omitted fees. Tables 6–12 and Figure 1 now use 30-day protocol months. Genesis is separately 306,300; treasury issuance is inside the curve; the example 100 becomes 99 net YUKI.
 
-A13. Tail issuance after 181 months conflicted with entering the tail in month 150. The cap now first reaches 50/day in protocol month 150; month 181 is only a reporting horizon. Perpetual issuance guarantees neither a perpetual network nor fixed inflation.
+A13. Tail issuance after 181 months conflicted with entering the tail in month 150. The cap now first reaches 50 per epoch in protocol month 150; month 181 is only a reporting horizon. Perpetual issuance guarantees neither a perpetual network nor fixed inflation.
 
 A14. One universal training-step unit could reward tasks with very different costs. Initially only one comparable rewarded task family is allowed, using effective tokens. Heterogeneous pooling and multi-model inference buckets require separate validation.
 
@@ -1081,7 +1100,7 @@ Evidence needed: honest cross-device tolerances; poisoning, collusion, copying, 
 
 ### B04. Economic Parameters
 
-Hypothesis: the 1,000/day cap, 2% decay, 50/day tail and 1% fee attract long-term voluntary supply.
+Hypothesis: the 1,000-per-epoch cap, 2% decay, 50-per-epoch tail and 1% + 1% fees attract long-term voluntary supply.
 
 Only arithmetic consistency has been checked, not price, liquidity, supply or profit. Production proposals need cost and participant research, without promised cost recovery.
 
@@ -1099,9 +1118,9 @@ Consensus, validators and production execution are not specified or implemented.
 
 ### B07. Settlement Delay
 
-Hypothesis: operations can support a seven-day appeal window and whole-day dispute freezes.
+Hypothesis: operations can support a seven-epoch appeal window and whole-epoch dispute freezes.
 
-Test multi-day backlogs, restricted eligibility, denominator corrections, ownership conflicts and replay. Publish expected delays; do not force settlement through unresolved disputes.
+Test multi-epoch backlogs, restricted eligibility, denominator corrections, ownership conflicts and replay. Publish expected delays; do not force settlement through unresolved disputes.
 
 ### B08. Capacity Thresholds
 
@@ -1155,7 +1174,7 @@ Unverified: the native wallet, derivation/mnemonic format, encrypted backups and
 
 ### B17. Batch Settlement and Availability
 
-Unverified: leaf encoding, authority policy, batch-credit versus claim mode, availability, proof retrieval, spent-claim state and root/reorganization handling. Demonstrate original-day caps and exactly-once economic effects. A Merkle root alone is not training verification.
+Unverified: leaf encoding, authority policy, batch-credit versus claim mode, availability, proof retrieval, spent-claim state and root/reorganization handling. Demonstrate original-epoch caps and exactly-once economic effects. A Merkle root alone is not training verification.
 
 ### B18. Hybrid Node Sessions
 
