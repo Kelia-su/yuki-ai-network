@@ -58,10 +58,10 @@ def freeze(engine: SettlementEngine, day: int, *, eligible=None, shares=None, cu
 @pytest.mark.parametrize(
     "day, accounts, weight, expected_cap, expected_gross, expected_mine, expected_treasury",
     [
-        (0, 10, 100, "1000", "1000", "99", "10"),          # D1
-        (0, 50, 100, "1000", "1000", "19.8", "10"),        # D2
-        (30, 10, 100, "980", "980", "97.02", "9.8"),       # D5
-        (4470, 10, 100, "50", "50", "4.95", "0.5"),        # D6
+        (0, 10, 100, "1000", "1000", "98", "10"),          # D1
+        (0, 50, 100, "1000", "1000", "19.6", "10"),        # D2
+        (30, 10, 100, "980", "980", "96.04", "9.8"),       # D5
+        (4470, 10, 100, "50", "50", "4.9", "0.5"),         # D6
     ],
 )
 def test_table_9_scenarios(day, accounts, weight, expected_cap, expected_gross, expected_mine, expected_treasury):
@@ -122,10 +122,11 @@ def test_d3_empty_pool_issues_nothing():
 def test_d4_zero_weight_earns_zero_but_pool_still_issues():
     engine = build_engine(0, accounts=10, weight_each=100)
     manifest = freeze(engine, 0, eligible=[fake_address(0)])
-    assert manifest.entries[0].allocation == Decimal("99")
+    assert manifest.entries[0].allocation == Decimal("98")
     assert all(entry.allocation == units.ZERO for entry in manifest.entries[1:])
     # Ineligible shares stay unissued; they are not redistributed.
-    assert manifest.user_total == Decimal("99")
+    assert manifest.user_total == Decimal("98")
+    assert manifest.audit == Decimal("1")
     assert manifest.treasury == Decimal("1")
     assert manifest.unissued == Decimal("900")
 
@@ -134,12 +135,13 @@ def test_ineligible_accounts_stay_in_the_denominator():
     engine = build_engine(0, accounts=4, weight_each=100)
     manifest = freeze(engine, 0, eligible=[fake_address(0), fake_address(1)])
     assert [entry.allocation for entry in manifest.entries] == [
-        Decimal("247.5"),
-        Decimal("247.5"),
+        Decimal("245"),
+        Decimal("245"),
         units.ZERO,
         units.ZERO,
     ]
-    assert manifest.user_total == Decimal("495")
+    assert manifest.user_total == Decimal("490")
+    assert manifest.audit == Decimal("5")
     assert manifest.treasury == Decimal("5")
     assert manifest.unissued == Decimal("500")
 
@@ -150,7 +152,7 @@ def test_issuance_never_exceeds_the_pool_budget():
         manifest = freeze(engine, 0)
         assert manifest.actual_issuance <= manifest.gross_budget
         assert manifest.unissued >= units.ZERO
-        assert manifest.user_total + manifest.treasury + manifest.unissued == manifest.gross_budget
+        assert manifest.user_total + manifest.treasury + manifest.audit + manifest.unissued == manifest.gross_budget
 
 
 def test_every_recipient_has_a_valid_inclusion_proof():
@@ -232,7 +234,7 @@ def test_other_pool_is_not_skipped_when_training_is_empty():
     )
     assert training.user_total == units.ZERO
     assert inference.gross_budget == Decimal("150")
-    assert inference.user_total == Decimal("148.5")
+    assert inference.user_total == Decimal("147")
 
 
 # --- execution ledger ------------------------------------------------------
@@ -289,7 +291,7 @@ def test_revert_confirmed_instruction_does_not_underflow_pending_supply():
         ledger.bind_transaction(item.key, tx_hash)
         ledger.confirm(tx_hash)
     assert ledger.supply.pending == units.ZERO
-    assert ledger.supply.contribution_user == Decimal("990")
+    assert ledger.supply.contribution_user == Decimal("980")
     assert ledger.supply.contribution_treasury == Decimal("10")
 
     for index, _ in enumerate(instructions):
@@ -304,7 +306,7 @@ def test_revert_confirmed_instruction_does_not_underflow_pending_supply():
         ledger.bind_transaction(retried.key, tx_hash)
         ledger.confirm(tx_hash)
     assert ledger.supply.pending == units.ZERO
-    assert ledger.supply.contribution_user == Decimal("990")
+    assert ledger.supply.contribution_user == Decimal("980")
     assert ledger.supply.contribution_treasury == Decimal("10")
 
 

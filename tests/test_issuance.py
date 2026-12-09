@@ -34,7 +34,11 @@ def test_table_7_schedule(month, daily, monthly, cumulative):
 
 
 def test_total_scheduled_cap_matches_published_upper_bound():
-    # The published figure is a 2-decimal display of the exact cumulative sum.\n    assert units.format_yuki(issuance.total_scheduled_cap(), places=2) == "1474077.52"\n    assert issuance.CONTRIBUTION_UPPER_BOUND == Decimal("1474077.52")
+    # The published figure is a 2-decimal display of the exact cumulative sum.
+    assert units.format_yuki(issuance.total_scheduled_cap(), places=2) == "1474077.52"
+    assert issuance.CONTRIBUTION_UPPER_BOUND == Decimal("1474077.52")
+    assert issuance.GENESIS_ALLOCATION == units.ZERO
+    assert issuance.TOTAL_SUPPLY_UPPER_BOUND == issuance.CONTRIBUTION_UPPER_BOUND
     assert (
         issuance.GENESIS_ALLOCATION + issuance.CONTRIBUTION_UPPER_BOUND
         == issuance.TOTAL_SUPPLY_UPPER_BOUND

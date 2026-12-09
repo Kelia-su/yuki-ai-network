@@ -69,7 +69,8 @@ def test_manifest_totals_are_internally_consistent(stack):
     _registry, _ledger, _chain, _runner, manifest, _addresses, _treasury = stack
     assert verify_manifest_digest(manifest)
     assert manifest.gross_budget == Decimal("1000")
-    assert manifest.user_total == Decimal("990")
+    assert manifest.user_total == Decimal("980")
+    assert manifest.audit == Decimal("10")
     assert manifest.treasury == Decimal("10")
     assert manifest.unissued == units.ZERO
 
@@ -86,15 +87,15 @@ def test_submit_mine_and_confirm(stack):
     for address in addresses[:2]:
         instruction = ledger.get(ledger.instruction_key(0, POOL_TRAINING, address, 1))
         assert instruction.status == STATUS_CONFIRMED
-    assert registry.account(addresses[0]).balance == Decimal("495")
+    assert registry.account(addresses[0]).balance == Decimal("490")
     assert registry.account(treasury).balance == GENESIS + Decimal("10")
 
     report = ledger.reconcile()
-    assert report["confirmed_user"] == "990.000000000000"
+    assert report["confirmed_user"] == "980.000000000000"
     assert report["confirmed_treasury"] == "10.000000000000"
-    assert report["confirmed_issuance"] == "1000.000000000000"
+    assert report["confirmed_issuance"] == "990.000000000000"
     assert report["pending"] == "0.000000000000"
-    assert registry.minted == GENESIS + Decimal("1000")
+    assert registry.minted == GENESIS + Decimal("990")
     registry.check_supply()
 
 
@@ -103,14 +104,14 @@ def test_reorg_before_finality_reverts_and_retries_once(stack):
 
     runner.submit_manifest(manifest)
     chain.mine()  # mined but only 1 confirmation, finality needs 3
-    assert registry.account(addresses[0]).balance == Decimal("495")
+    assert registry.account(addresses[0]).balance == Decimal("490")
 
     retried = runner.handle_reorg(1)
     assert len(retried) == 3  # two recipients plus treasury
     # Reverted and then re-paid under the same idempotency key: exactly one
     # credit per account, never two.  (A revert on its own zeroes the balance;
     # that path is covered by test_reorg_reverts_to_reverted_status.)
-    assert registry.account(addresses[0]).balance == Decimal("495")
+    assert registry.account(addresses[0]).balance == Decimal("490")
     for address in addresses[:2]:
         instruction = ledger.get(ledger.instruction_key(0, POOL_TRAINING, address, 1))
         assert instruction.status == STATUS_PENDING
@@ -118,11 +119,11 @@ def test_reorg_before_finality_reverts_and_retries_once(stack):
 
     runner.mine_until_final()
     # Paid exactly once, not twice.
-    assert registry.account(addresses[0]).balance == Decimal("495")
-    assert registry.account(addresses[1]).balance == Decimal("495")
+    assert registry.account(addresses[0]).balance == Decimal("490")
+    assert registry.account(addresses[1]).balance == Decimal("490")
     assert registry.account(treasury).balance == GENESIS + Decimal("10")
     registry.check_supply()
-    assert ledger.reconcile()["confirmed_issuance"] == "1000.000000000000"
+    assert ledger.reconcile()["confirmed_issuance"] == "990.000000000000"
 
 
 def test_confirm_is_idempotent(stack):

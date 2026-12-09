@@ -3,11 +3,13 @@
 Implements Section 14 and Section 16.4-16.5 of the whitepaper as an in-process
 simulation:
 
-    R_i     = floor8(0.99 * G_p * w_i / sum(w))        eligible accounts
+    base    = 1 - fee_rate - audit_rate
+    R_i     = floor8(base * G_p * w_i / sum(w))        eligible accounts
     R_i     = 0                                        ineligible, in denominator
-    F_p     = floor8(sum(R_i) / 99)                    treasury issuance
-    A_p     = sum(R_i) + F_p <= G_p
-    unissued = G_p - A_p
+    F_p     = floor8(sum(R_i) * fee_rate / base)        treasury issuance
+    A_p     = floor8(sum(R_i) * audit_rate / base)      audit reserve
+    total   = sum(R_i) + F_p + A_p <= G_p
+    unissued = G_p - total
 
 Three properties this module is built around:
 
@@ -34,7 +36,7 @@ from typing import Iterable, Sequence
 
 from . import CHAIN_ID, canonical, issuance, merkle, units
 from .accounts import AccountRegistry
-from .issuance import PROTOCOL_FEE_RATE, PoolShares
+from .issuance import AUDIT_FEE_RATE, PROTOCOL_FEE_RATE, PoolShares
 
 POOL_TRAINING = "training"
 POOL_DEPLOYMENT = "deployment"
@@ -306,7 +308,7 @@ def verify_manifest_digest(manifest: SettlementManifest) -> bool:
 
 class SettlementEngine:
     def __init__(self, *, chain_id: int = CHAIN_ID, fee_rate: Decimal = PROTOCOL_FEE_RATE,
-                 audit_rate: Decimal = units.ZERO,
+                 audit_rate: Decimal = AUDIT_FEE_RATE,
                  surcharge_rate: Decimal = units.ZERO) -> None:
         self.chain_id = chain_id
         self.fee_rate = units.parse(fee_rate, field="fee_rate")

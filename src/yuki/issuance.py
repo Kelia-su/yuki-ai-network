@@ -30,7 +30,7 @@ SCHEDULE_DAYS = SCHEDULE_MONTHS * PROTOCOL_MONTH_DAYS  # 5,430
 PROTOCOL_FEE_RATE = Decimal("0.01")
 AUDIT_FEE_RATE = Decimal("0.01")
 NEW_ACCOUNT_SURCHARGE_RATE = Decimal("0.04")
-USER_SHARE = Decimal("0.99")  # retained for older callers; work share is 1 - protocol - audit
+USER_SHARE = Decimal("0.98")  # retained for older callers; work share is 1 - protocol - audit
 
 
 #: Zero-premine genesis.  No YUKI exists at block 0.

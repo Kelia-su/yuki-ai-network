@@ -238,7 +238,7 @@ def test_repeated_execution_does_not_mint_twice(tmp_path):
     first = ledger.execute(manifest)
     second = ledger.execute(manifest)
     assert [item.key for item in first] == [item.key for item in second]
-    assert registry.minted == manifest.actual_issuance
+    assert registry.minted == manifest.user_total + manifest.treasury
     with pytest.raises(ManifestExists):
         engine.freeze(
             day=0, pool=POOL_TRAINING, shares=PoolShares.l0(),
