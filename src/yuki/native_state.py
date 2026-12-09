@@ -16,6 +16,8 @@ from . import canonical, merkle
 
 DOMAIN_TABLE = b"YUKI/native/state-table/v1"
 DOMAIN_STATE = b"YUKI/native/state-root/v1"
+DOMAIN_PARAMS = b"YUKI/native/params/v1"
+DOMAIN_APP = b"YUKI/native/app/v1"
 DOMAIN_EMPTY = b"YUKI/native/state-empty/v1"
 
 # Order is part of the commitment format.
@@ -94,6 +96,42 @@ def ledger_root(conn: sqlite3.Connection) -> bytes:
 
 def ledger_root_hex(conn: sqlite3.Connection) -> str:
     return ledger_root(conn).hex()
+
+
+def params_hash(chain_id: int, network: str, producer: str) -> str:
+    if not isinstance(chain_id, int) or isinstance(chain_id, bool) or chain_id < 0:
+        raise NativeStateError("chain_id must be a non-negative integer")
+    if not isinstance(network, str) or not network:
+        raise NativeStateError("network must be a non-empty string")
+    if (not isinstance(producer, str) or len(producer) < 128
+            or len(producer) % 2):
+        raise NativeStateError("producer must be an even-length public key in hex")
+    try:
+        bytes.fromhex(producer)
+    except ValueError as exc:
+        raise NativeStateError("producer must be valid hex") from exc
+    return hashlib.sha256(canonical.tagged(
+        DOMAIN_PARAMS, canonical.canonical_json({
+            "chain_id": chain_id,
+            "network": network,
+            "producer": producer,
+        }))).hexdigest()
+
+
+def app_commitment(ledger_root_hex: str, model_root_hex: str,
+                   params_hash_hex: str) -> str:
+    for name, value in (("ledger_root", ledger_root_hex),
+                        ("model_root", model_root_hex),
+                        ("params_hash", params_hash_hex)):
+        if (not isinstance(value, str) or len(value) != 64
+                or value != value.lower()):
+            raise NativeStateError(f"{name} must be 64 lowercase hex characters")
+    return hashlib.sha256(canonical.tagged(
+        DOMAIN_APP, canonical.canonical_json({
+            "ledger_root": ledger_root_hex,
+            "model_root": model_root_hex,
+            "params_hash": params_hash_hex,
+        }))).hexdigest()
 
 
 def snapshot(conn: sqlite3.Connection) -> dict:

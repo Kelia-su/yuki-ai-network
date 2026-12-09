@@ -33,6 +33,7 @@ from decimal import Decimal
 from typing import Iterable
 
 from . import CHAIN_ID, canonical, issuance, native_state, units
+from .anchors import EMPTY_MODEL_ROOT
 from .audit_economy import AUDIT_CU_RATE, audit_cu, split_audit_payment
 from .accounts import AccountRegistry, BadNonce, TransferEnvelope
 from .chain import BLOCKS_PER_DAY
@@ -54,9 +55,12 @@ from .settlement import (
 )
 
 GENESIS_PREVIOUS = "0" * 64
-NATIVE_BLOCK_VERSION = 2
-DOMAIN_NATIVE_BLOCK = b"YUKI/native/v2/block"
-DOMAIN_NATIVE_BLOCK_SIGN = b"YUKI/native/v2/block-sign"
+NATIVE_BLOCK_VERSION = 3
+NATIVE_BLOCK_VERSION_V2 = 2
+DOMAIN_NATIVE_BLOCK_V2 = b"YUKI/native/v2/block"
+DOMAIN_NATIVE_BLOCK_SIGN_V2 = b"YUKI/native/v2/block-sign"
+DOMAIN_NATIVE_BLOCK = b"YUKI/native/v3/block"
+DOMAIN_NATIVE_BLOCK_SIGN = b"YUKI/native/v3/block-sign"
 DOMAIN_NATIVE_STATE = b"YUKI/native/v2/state"
 DOMAIN_NATIVE_TXSET = b"YUKI/native/v2/tx-set"
 DOMAIN_NATIVE_TX = b"YUKI/native/v2/transfer"
@@ -169,25 +173,56 @@ class NativeBlock:
     reward_ids: tuple[int, ...]
     producer: str
     signature: str = ""
+    version: int = NATIVE_BLOCK_VERSION
+    ledger_root: str = ""
+    model_root: str = ""
+    params_hash: str = ""
+    app_hash: str = ""
 
     def __post_init__(self) -> None:
         if self.height < 0:
             raise BlockValidationError("block height must not be negative")
+        if self.version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION):
+            raise BlockValidationError(f"unsupported native block version: {self.version}")
         for name in ("previous_hash", "state_root", "tx_root"):
             if len(getattr(self, name)) != 64:
                 raise BlockValidationError(f"{name} must be a 64-character digest")
+        if self.version == NATIVE_BLOCK_VERSION:
+            for name in ("ledger_root", "model_root", "params_hash", "app_hash"):
+                if len(getattr(self, name)) != 64:
+                    raise BlockValidationError(
+                        f"{name} must be a 64-character digest for v3")
+        elif any((self.ledger_root, self.model_root,
+                  self.params_hash, self.app_hash)):
+            raise BlockValidationError("v2 block must not carry v3 commitments")
         if len(set(self.txids)) != len(self.txids):
             raise BlockValidationError("block contains duplicate transaction ids")
         if len(set(self.reward_ids)) != len(self.reward_ids):
             raise BlockValidationError("block contains duplicate reward ids")
 
     def payload(self) -> dict:
+        if self.version == NATIVE_BLOCK_VERSION_V2:
+            return {
+                "domain": "yuki-native-block/v2",
+                "version": NATIVE_BLOCK_VERSION_V2,
+                "height": self.height,
+                "previous_hash": self.previous_hash,
+                "state_root": self.state_root,
+                "tx_root": self.tx_root,
+                "txids": list(self.txids),
+                "reward_ids": list(self.reward_ids),
+                "producer": self.producer,
+            }
         return {
-            "domain": "yuki-native-block/v2",
+            "domain": "yuki-native-block/v3",
             "version": NATIVE_BLOCK_VERSION,
             "height": self.height,
             "previous_hash": self.previous_hash,
             "state_root": self.state_root,
+            "ledger_root": self.ledger_root,
+            "model_root": self.model_root,
+            "params_hash": self.params_hash,
+            "app_hash": self.app_hash,
             "tx_root": self.tx_root,
             "txids": list(self.txids),
             "reward_ids": list(self.reward_ids),
@@ -196,23 +231,29 @@ class NativeBlock:
 
     @property
     def hash(self) -> str:
+        domain = (DOMAIN_NATIVE_BLOCK_V2
+                  if self.version == NATIVE_BLOCK_VERSION_V2 else DOMAIN_NATIVE_BLOCK)
         return hashlib.sha256(
             canonical.tagged(
-                DOMAIN_NATIVE_BLOCK,
+                domain,
                 canonical.canonical_json(self.payload()),
             )
         ).hexdigest()
 
     def signing_message(self) -> bytes:
-        return canonical.tagged(DOMAIN_NATIVE_BLOCK_SIGN, self.hash.encode())
+        domain = (DOMAIN_NATIVE_BLOCK_SIGN_V2
+                  if self.version == NATIVE_BLOCK_VERSION_V2
+                  else DOMAIN_NATIVE_BLOCK_SIGN)
+        return canonical.tagged(domain, self.hash.encode())
 
     def to_dict(self) -> dict:
         return {**self.payload(), "signature": self.signature, "hash": self.hash}
 
     @classmethod
     def from_dict(cls, data: dict) -> "NativeBlock":
-        if int(data.get("version", 0)) != NATIVE_BLOCK_VERSION:
-            raise BlockValidationError("not a native block v2")
+        version = int(data.get("version", 0))
+        if version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION):
+            raise BlockValidationError("unsupported native block version")
         block = cls(
             height=int(data["height"]),
             previous_hash=str(data["previous_hash"]),
@@ -222,6 +263,11 @@ class NativeBlock:
             reward_ids=tuple(int(item) for item in data.get("reward_ids", [])),
             producer=str(data["producer"]),
             signature=str(data.get("signature", "")),
+            version=version,
+            ledger_root=str(data.get("ledger_root", "")),
+            model_root=str(data.get("model_root", "")),
+            params_hash=str(data.get("params_hash", "")),
+            app_hash=str(data.get("app_hash", "")),
         )
         if data.get("hash") != block.hash:
             raise BlockValidationError("native block hash does not match its contents")
@@ -421,7 +467,9 @@ class NativeNode:
                 public_key,
                 block.signing_message(),
                 signature,
-                ctx=DOMAIN_NATIVE_BLOCK_SIGN,
+                ctx=(DOMAIN_NATIVE_BLOCK_SIGN_V2
+                     if block.version == NATIVE_BLOCK_VERSION_V2
+                     else DOMAIN_NATIVE_BLOCK_SIGN),
             )
         except (HybridCryptoError, ValueError) as exc:
             raise BlockValidationError(
@@ -449,6 +497,7 @@ class NativeNode:
             if int(row["height"]) != expected:
                 raise BlockValidationError("canonical block heights are not contiguous")
             try:
+                keys = set(row.keys())
                 block = NativeBlock(
                     height=int(row["height"]),
                     previous_hash=str(row["previous_hash"]),
@@ -458,6 +507,16 @@ class NativeNode:
                     reward_ids=tuple(json.loads(row["reward_ids_json"])),
                     producer=str(row["producer"]),
                     signature=str(row["signature"]),
+                    version=(int(row["version"]) if "version" in keys
+                             else NATIVE_BLOCK_VERSION_V2),
+                    ledger_root=(str(row["ledger_root"] or "")
+                                 if "ledger_root" in keys else ""),
+                    model_root=(str(row["model_root"] or "")
+                                if "model_root" in keys else ""),
+                    params_hash=(str(row["params_hash"] or "")
+                                 if "params_hash" in keys else ""),
+                    app_hash=(str(row["app_hash"] or "")
+                              if "app_hash" in keys else ""),
                 )
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 raise BlockValidationError(f"block {expected} is malformed: {exc}") from exc
@@ -503,6 +562,12 @@ class NativeNode:
         reward_ids: list[int],
     ) -> NativeBlock:
         registry_json = canonical.canonical_json(registry.export_state()).decode("utf-8")
+        ledger_root = native_state.ledger_root_hex(conn)
+        model_root = EMPTY_MODEL_ROOT.hex()
+        params_root = native_state.params_hash(
+            self.chain_id, self.network, self.producer_public)
+        app_hash = native_state.app_commitment(
+            ledger_root, model_root, params_root)
         unsigned = NativeBlock(
             height=height,
             previous_hash=previous_hash,
@@ -511,6 +576,11 @@ class NativeNode:
             txids=tuple(txids),
             reward_ids=tuple(reward_ids),
             producer=self.producer_public,
+            version=NATIVE_BLOCK_VERSION,
+            ledger_root=ledger_root,
+            model_root=model_root,
+            params_hash=params_root,
+            app_hash=app_hash,
         )
         signature = self.producer_key.sign(
             unsigned.signing_message(), ctx=DOMAIN_NATIVE_BLOCK_SIGN
@@ -518,8 +588,9 @@ class NativeNode:
         block = replace(unsigned, signature=signature.to_bytes().hex())
         conn.execute(
             "INSERT INTO blocks(height, hash, previous_hash, state_root, tx_root, "
-            "txids_json, reward_ids_json, producer, signature, state_json, canonical) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+            "txids_json, reward_ids_json, producer, signature, state_json, canonical, "
+            "version, ledger_root, model_root, params_hash, app_hash) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
             (
                 block.height,
                 block.hash,
@@ -531,6 +602,11 @@ class NativeNode:
                 block.producer,
                 block.signature,
                 registry_json,
+                block.version,
+                block.ledger_root,
+                block.model_root,
+                block.params_hash,
+                block.app_hash,
             ),
         )
         return block
@@ -562,6 +638,7 @@ class NativeNode:
 
     @staticmethod
     def _block_row_to_object(row: sqlite3.Row) -> NativeBlock:
+        keys = set(row.keys())
         return NativeBlock(
             height=int(row["height"]),
             previous_hash=str(row["previous_hash"]),
@@ -571,6 +648,12 @@ class NativeNode:
             reward_ids=tuple(json.loads(row["reward_ids_json"])),
             producer=str(row["producer"]),
             signature=str(row["signature"]),
+            version=(int(row["version"]) if "version" in keys
+                     else NATIVE_BLOCK_VERSION_V2),
+            ledger_root=(str(row["ledger_root"] or "") if "ledger_root" in keys else ""),
+            model_root=(str(row["model_root"] or "") if "model_root" in keys else ""),
+            params_hash=(str(row["params_hash"] or "") if "params_hash" in keys else ""),
+            app_hash=(str(row["app_hash"] or "") if "app_hash" in keys else ""),
         )
 
     # -- registration and testnet funding ---------------------------------
@@ -2347,14 +2430,6 @@ class NativeNode:
             if previous is None:
                 raise BlockValidationError("cannot produce a block without a genesis block")
             prev_hash = str(previous["hash"])
-            block = self._write_block(
-                conn,
-                registry,
-                height=height,
-                previous_hash=prev_hash,
-                txids=txids,
-                reward_ids=[int(row["id"]) for row in due],
-            )
             conn.execute(
                 "UPDATE node_state SET registry_json = ?, state_root = ?, height = ?, "
                 "current_day = ? WHERE id = 1",
@@ -2382,6 +2457,14 @@ class NativeNode:
                     "confirmed_height = ? WHERE id = ?",
                     (height, int(payout["id"])),
                 )
+            block = self._write_block(
+                conn,
+                registry,
+                height=height,
+                previous_hash=prev_hash,
+                txids=txids,
+                reward_ids=[int(row["id"]) for row in due],
+            )
             return block.to_dict()
 
     def rollback_to(self, height: int) -> dict:

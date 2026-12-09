@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -80,7 +80,12 @@ CREATE TABLE IF NOT EXISTS blocks (
     producer TEXT NOT NULL,
     signature TEXT NOT NULL,
     state_json TEXT NOT NULL,
-    canonical INTEGER NOT NULL CHECK (canonical IN (0, 1))
+    canonical INTEGER NOT NULL CHECK (canonical IN (0, 1)),
+    version INTEGER NOT NULL DEFAULT 2,
+    ledger_root TEXT,
+    model_root TEXT,
+    params_hash TEXT,
+    app_hash TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_block_canonical_height
@@ -653,13 +658,33 @@ class NodeStore:
             kind TEXT NOT NULL CHECK (kind IN ('junior', 'senior', 'solo')),
             created_height INTEGER NOT NULL)""")
 
+    @staticmethod
+    def _migrate_to_12(conn: sqlite3.Connection) -> None:
+        """Version 12: v3 native block commitments.
+
+        Existing blocks stay version 2 with NULL commitment columns; new blocks
+        carry the native ledger/model/app roots.
+        """
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(blocks)")}
+        additions = {
+            "version": "INTEGER NOT NULL DEFAULT 2",
+            "ledger_root": "TEXT",
+            "model_root": "TEXT",
+            "params_hash": "TEXT",
+            "app_hash": "TEXT",
+        }
+        for name, declaration in additions.items():
+            if name not in columns:
+                conn.execute(f"ALTER TABLE blocks ADD COLUMN {name} {declaration}")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
         steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4,
                  5: cls._migrate_to_5, 6: cls._migrate_to_6, 7: cls._migrate_to_7,
                  8: cls._migrate_to_8, 9: cls._migrate_to_9,
-                 10: cls._migrate_to_10, 11: cls._migrate_to_11}
+                 10: cls._migrate_to_10, 11: cls._migrate_to_11,
+                 12: cls._migrate_to_12}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
