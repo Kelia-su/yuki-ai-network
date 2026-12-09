@@ -104,7 +104,7 @@ See [CONTRIBUTING](CONTRIBUTING.md) and the [proposed roadmap](ROADMAP.md). Gene
 
 ## Important boundaries
 
-Genesis is zero-premine: no YUKI is created at block 0, and there is no team, adviser, ecosystem, liquidity or emergency token allocation. The v0.8 draft is in [docs/genesis-zero-premine-v0.8.md](docs/genesis-zero-premine-v0.8.md). No investment offer, guaranteed return, listing, buyback, fixed redemption value or perpetual service capacity is promised. Performance figures, funding, operating-entity status and implementation assumptions are explicitly unverified unless supporting evidence is published. A token burn does not generate operating cash, and transport encryption does not hide plaintext from an ordinary inference node operator.
+Genesis is zero-premine: no YUKI is created at block 0, and there is no team, adviser, ecosystem, liquidity or emergency token allocation. No investment offer, guaranteed return, listing, buyback, fixed redemption value or perpetual service capacity is promised. Performance figures, funding, operating-entity status and implementation assumptions are explicitly unverified unless supporting evidence is published. A token burn does not generate operating cash, and transport encryption does not hide plaintext from an ordinary inference node operator.
 
 ## Licensing
 

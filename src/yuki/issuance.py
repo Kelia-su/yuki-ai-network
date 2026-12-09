@@ -33,7 +33,7 @@ NEW_ACCOUNT_SURCHARGE_RATE = Decimal("0.04")
 USER_SHARE = Decimal("0.99")  # retained for older callers; work share is 1 - protocol - audit
 
 
-#: v0.8 zero-premine genesis.  No YUKI exists at block 0.
+#: Zero-premine genesis.  No YUKI exists at block 0.
 GENESIS_ALLOCATION = Decimal("0")
 #: Theoretical upper bound of contribution issuance over 181 protocol months.
 CONTRIBUTION_UPPER_BOUND = Decimal("1474077.52")
