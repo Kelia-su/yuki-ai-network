@@ -16,7 +16,7 @@ Current baseline: commit `e1cee3d`. The working tree is clean and
 
 
 
-Current suite (2026-12-09): **549 passed in 259 seconds**, single-host CPU,
+Current suite (2026-12-10): **567 passed in 250 seconds**, single-host CPU,
 
 temporary files on local D:. CI runs the same command on every push; the last code-bearing
 
