@@ -194,6 +194,7 @@ class NodeConfig:
         "wallet_account",
         "producer_public",
         "treasury_account",
+        "founder_account",
         "window_cap",
         "window_cap_text",
         "auto_block_interval",
@@ -235,6 +236,7 @@ def _load_config(data_dir) -> NodeConfig:
     except ValueError as exc:
         raise NodeCliError("config producer key is not valid hex") from exc
     treasury = _parse_treasury(raw.get("treasury_account"))
+    founder = _parse_treasury(raw.get("founder_account"))
     window_cap, window_cap_text = _parse_window_cap(raw.get("window_cap"))
     interval = _parse_interval(raw.get("auto_block_interval"))
     rpc = raw.get("rpc")
@@ -260,6 +262,7 @@ def _load_config(data_dir) -> NodeConfig:
         wallet_account=account,
         producer_public=producer,
         treasury_account=treasury,
+        founder_account=founder,
         window_cap=window_cap,
         window_cap_text=window_cap_text,
         auto_block_interval=interval,
@@ -279,6 +282,9 @@ def _summary(cfg: NodeConfig) -> dict:
         "producer_public": cfg.producer_public,
         "treasury_account": (
             None if cfg.treasury_account is None else cfg.treasury_account.hex()
+        ),
+        "founder_account": (
+            None if cfg.founder_account is None else cfg.founder_account.hex()
         ),
         "window_cap": cfg.window_cap_text,
         "auto_block_interval": cfg.auto_block_interval,
@@ -403,6 +409,7 @@ def _db_status(cfg: NodeConfig) -> dict:
         "producer": meta["producer_public"],
         "window_cap": meta.get("window_cap"),
         "treasury_account": meta.get("treasury_account") or None,
+        "founder_account": meta.get("founder_account") or None,
         "head": head_value,
         **counts,
     }
@@ -501,6 +508,7 @@ def _open_node(cfg: NodeConfig, password: str) -> NativeNode:
         producer_key=key_pair,
         window_cap=cfg.window_cap,
         treasury_account=cfg.treasury_account,
+        founder_account=cfg.founder_account,
     )
 
 
@@ -616,6 +624,7 @@ def cmd_init(args) -> int:
     if not account:
         raise NodeCliError("wallet account label must not be empty")
     treasury = _parse_treasury(args.treasury)
+    founder = _parse_treasury(args.founder)
     window_cap, window_cap_text = _parse_window_cap(args.window_cap)
     interval = _parse_interval(args.auto_block_interval)
     host, port = _parse_rpc(args.host, args.port)
@@ -657,6 +666,7 @@ def cmd_init(args) -> int:
                 producer_key=key_pair,
                 window_cap=window_cap,
                 treasury_account=treasury,
+                founder_account=founder,
             )
             node.store.close()
             config = {
@@ -671,6 +681,9 @@ def cmd_init(args) -> int:
                 "backup_header": header,
                 "treasury_account": (
                     None if treasury is None else treasury.hex()
+                ),
+                "founder_account": (
+                    None if founder is None else founder.hex()
                 ),
                 "window_cap": window_cap_text,
                 "auto_block_interval": interval,
@@ -694,6 +707,7 @@ def cmd_init(args) -> int:
             "wallet_account": account,
             "producer_public": producer_public,
             "treasury_account": None if treasury is None else treasury.hex(),
+            "founder_account": None if founder is None else founder.hex(),
             "window_cap": window_cap_text,
             "auto_block_interval": interval,
             "rpc": {"host": host, "port": port},
@@ -1001,6 +1015,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--treasury",
         default=None,
         help="optional 32-byte public treasury account in hex (never a secret)",
+    )
+    init.add_argument(
+        "--founder",
+        default=None,
+        help="optional 32-byte public founder account in hex (never a secret)",
     )
     init.add_argument(
         "--window-cap",

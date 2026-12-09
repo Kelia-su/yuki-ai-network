@@ -167,10 +167,12 @@ class SettlementManifest:
     surcharge: Decimal = units.ZERO
     audit_rate: Decimal = units.ZERO
     surcharge_rate: Decimal = units.ZERO
+    founder: Decimal = units.ZERO
+    founder_rate: Decimal = units.ZERO
 
     @property
     def actual_issuance(self) -> Decimal:
-        return self.user_total + self.treasury + self.audit + self.surcharge
+        return self.user_total + self.treasury + self.founder + self.audit + self.surcharge
 
     def leaves(self) -> list[bytes]:
         return [
@@ -213,6 +215,7 @@ class SettlementManifest:
             "eligible_recipients": sum(1 for entry in self.entries if entry.eligible),
             "user_total": units.format_amount(self.user_total),
             "treasury": units.format_amount(self.treasury),
+            "founder": units.format_amount(self.founder),
             "audit": units.format_amount(self.audit),
             "surcharge": units.format_amount(self.surcharge),
             "actual_issuance": units.format_amount(self.actual_issuance),
@@ -237,10 +240,12 @@ class SettlementManifest:
             "gross_budget": units.format_amount(self.gross_budget),
             "denominator": units.format_amount(self.denominator),
             "fee_rate": units.format_amount(self.fee_rate),
+            "founder_rate": units.format_amount(self.founder_rate),
             "audit_rate": units.format_amount(self.audit_rate),
             "surcharge_rate": units.format_amount(self.surcharge_rate),
             "user_total": units.format_amount(self.user_total),
             "treasury": units.format_amount(self.treasury),
+            "founder": units.format_amount(self.founder),
             "audit": units.format_amount(self.audit),
             "surcharge": units.format_amount(self.surcharge),
             "unissued": units.format_amount(self.unissued),
@@ -275,8 +280,10 @@ def _manifest_digest(manifest: SettlementManifest) -> bytes:
         "fee_rate": units.format_amount(manifest.fee_rate),
         "user_total": units.format_amount(manifest.user_total),
         "treasury": units.format_amount(manifest.treasury),
+        "founder": units.format_amount(manifest.founder),
         "audit": units.format_amount(manifest.audit),
         "surcharge": units.format_amount(manifest.surcharge),
+        "founder_rate": units.format_amount(manifest.founder_rate),
         "audit_rate": units.format_amount(manifest.audit_rate),
         "surcharge_rate": units.format_amount(manifest.surcharge_rate),
         "unissued": units.format_amount(manifest.unissued),
@@ -309,11 +316,15 @@ def verify_manifest_digest(manifest: SettlementManifest) -> bool:
 class SettlementEngine:
     def __init__(self, *, chain_id: int = CHAIN_ID, fee_rate: Decimal = PROTOCOL_FEE_RATE,
                  audit_rate: Decimal = AUDIT_FEE_RATE,
+                 founder_rate: Decimal = units.ZERO,
                  surcharge_rate: Decimal = units.ZERO) -> None:
         self.chain_id = chain_id
         self.fee_rate = units.parse(fee_rate, field="fee_rate")
         self.audit_rate = units.parse(audit_rate, field="audit_rate")
         self.surcharge_rate = units.parse(surcharge_rate, field="surcharge_rate")
+        self.founder_rate = units.parse(founder_rate, field="founder_rate")
+        if not (units.ZERO <= self.founder_rate <= self.fee_rate):
+            raise SettlementError("founder_rate must be in [0, fee_rate]")
         if not (units.ZERO <= self.fee_rate < Decimal("1")):
             raise SettlementError("fee_rate must be in [0, 1)")
         if not (units.ZERO <= self.audit_rate < Decimal("1")):
@@ -505,13 +516,16 @@ class SettlementEngine:
 
         work_total = user_total + surcharge_total
         base_share = Decimal("1") - self.fee_rate - self.audit_rate
+        treasury_rate = self.fee_rate - self.founder_rate
         if work_total > units.ZERO:
-            treasury = units.floor8(work_total * self.fee_rate / base_share)
+            treasury = units.floor8(work_total * treasury_rate / base_share)
+            founder = units.floor8(work_total * self.founder_rate / base_share)
             audit = units.floor8(work_total * self.audit_rate / base_share)
         else:
             treasury = units.ZERO
+            founder = units.ZERO
             audit = units.ZERO
-        unissued = gross - (user_total + treasury + audit + surcharge_total)
+        unissued = gross - (user_total + treasury + founder + audit + surcharge_total)
         if unissued < units.ZERO:
             raise SettlementError(
                 "internal accounting error: issuance exceeds the pool budget "
@@ -546,11 +560,13 @@ class SettlementEngine:
             entries=tuple(entries),
             user_total=user_total,
             treasury=treasury,
+            founder=founder,
             unissued=unissued,
             fee_rate=self.fee_rate,
             audit=audit,
             surcharge=surcharge_total,
             audit_rate=self.audit_rate,
+            founder_rate=self.founder_rate,
             surcharge_rate=self.surcharge_rate,
             leaf_root=leaf_root,
             digest=b"\x00" * 32,
@@ -616,12 +632,14 @@ class SupplyState:
     genesis: Decimal = units.ZERO
     contribution_user: Decimal = units.ZERO
     contribution_treasury: Decimal = units.ZERO
+    contribution_founder: Decimal = units.ZERO
     burned: Decimal = units.ZERO
     pending: Decimal = units.ZERO
 
     @property
     def confirmed_issuance(self) -> Decimal:
-        return self.contribution_user + self.contribution_treasury
+        return (self.contribution_user + self.contribution_treasury
+                + self.contribution_founder)
 
     @property
     def total_supply(self) -> Decimal:
@@ -642,14 +660,20 @@ class ExecutionLedger:
         *,
         chain_id: int = CHAIN_ID,
         treasury_account: bytes | None = None,
+        founder_account: bytes | None = None,
     ) -> None:
         self.registry = registry
         self.chain_id = chain_id
         self.treasury_account = (
             bytes(treasury_account) if treasury_account is not None else None
         )
+        self.founder_account = (
+            bytes(founder_account) if founder_account is not None else None
+        )
         if self.treasury_account is not None:
             canonical.fixed(self.treasury_account, 32, field="treasury account")
+        if self.founder_account is not None:
+            canonical.fixed(self.founder_account, 32, field="founder account")
         self._instructions: dict[str, ExecutionInstruction] = {}
         self._tx_index: dict[str, str] = {}
         self.supply = SupplyState()
@@ -741,6 +765,36 @@ class ExecutionLedger:
                 self._instructions[key] = instruction
                 self._pay(instruction)
                 produced.append(instruction)
+        if manifest.founder > units.ZERO:
+            if self.founder_account is None:
+                raise ExecutionError(
+                    "manifest carries founder issuance but no founder account is configured"
+                )
+            key = self.instruction_key(
+                manifest.day,
+                f"founder:{manifest.pool}",
+                self.founder_account,
+                manifest.manifest_version,
+            )
+            existing = self._instructions.get(key)
+            if existing is not None:
+                if existing.amount != manifest.founder:
+                    raise ExecutionError(
+                        f"founder instruction {key} already exists with a different amount"
+                    )
+                produced.append(existing)
+            else:
+                instruction = ExecutionInstruction(
+                    key=key,
+                    day=manifest.day,
+                    pool=f"founder:{manifest.pool}",
+                    account=self.founder_account,
+                    manifest_version=manifest.manifest_version,
+                    amount=manifest.founder,
+                )
+                self._instructions[key] = instruction
+                self._pay(instruction)
+                produced.append(instruction)
         return produced
 
     def _pay(self, instruction: ExecutionInstruction) -> None:
@@ -767,6 +821,8 @@ class ExecutionLedger:
         self.supply.pending -= instruction.amount
         if instruction.pool.startswith("treasury:"):
             self.supply.contribution_treasury += instruction.amount
+        elif instruction.pool.startswith("founder:"):
+            self.supply.contribution_founder += instruction.amount
         else:
             self.supply.contribution_user += instruction.amount
 
@@ -786,6 +842,8 @@ class ExecutionLedger:
         else:
             if instruction.pool.startswith("treasury:"):
                 self.supply.contribution_treasury -= instruction.amount
+            elif instruction.pool.startswith("founder:"):
+                self.supply.contribution_founder -= instruction.amount
             else:
                 self.supply.contribution_user -= instruction.amount
         instruction.status = STATUS_REVERTED
@@ -820,25 +878,29 @@ class ExecutionLedger:
         self._tx_index[tx_hash] = key
 
     def reconcile(self) -> dict:
-        """Contribution issuance = user rewards + treasury; supply tallies."""
+        """Contribution issuance = user + treasury + founder; supply tallies."""
         confirmed_user = units.ZERO
         confirmed_treasury = units.ZERO
+        confirmed_founder = units.ZERO
         pending = units.ZERO
         reverted = units.ZERO
         for instruction in self._instructions.values():
             if instruction.status == STATUS_CONFIRMED:
                 if instruction.pool.startswith("treasury:"):
                     confirmed_treasury += instruction.amount
+                elif instruction.pool.startswith("founder:"):
+                    confirmed_founder += instruction.amount
                 else:
                     confirmed_user += instruction.amount
             elif instruction.status == STATUS_PENDING:
                 pending += instruction.amount
             elif instruction.status == STATUS_REVERTED:
                 reverted += instruction.amount
-        total = confirmed_user + confirmed_treasury
+        total = confirmed_user + confirmed_treasury + confirmed_founder
         return {
             "confirmed_user": units.format_amount(confirmed_user),
             "confirmed_treasury": units.format_amount(confirmed_treasury),
+            "confirmed_founder": units.format_amount(confirmed_founder),
             "confirmed_issuance": units.format_amount(total),
             "pending": units.format_amount(pending),
             "reverted": units.format_amount(reverted),

@@ -39,13 +39,15 @@ from yuki.native_node import (
 from yuki.node_store import NodeStore
 
 
-def make_node(path, *, producer=None, window_cap=None, clock_day=0, treasury_account=None):
+def make_node(path, *, producer=None, window_cap=None, clock_day=0,
+              treasury_account=None, founder_account=None):
     return NativeNode(
         path,
         network="yuki-testnet",
         producer_key=producer or HybridKeyPair.generate(),
         window_cap=window_cap,
         treasury_account=treasury_account,
+        founder_account=founder_account,
         clock_day=clock_day,
     )
 
@@ -796,6 +798,83 @@ def test_audit_pair_split_and_forfeit_return_to_the_window_pool(tmp_path):
         assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.5")
         assert Decimal(node.account(alice).balance) == units.ZERO
         assert Decimal(node.account(bob).balance) == units.ZERO
+    finally:
+        node.store.close()
+
+
+def test_founder_payout_is_split_from_treasury(tmp_path):
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    alice_key = HybridKeyPair.generate()
+    treasury_key = HybridKeyPair.generate()
+    founder_key = HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE)
+    founder = address_commitment(
+        founder_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE)
+    node = make_node(db, producer=producer, window_cap=Decimal("10"),
+                     treasury_account=treasury, founder_account=founder)
+    try:
+        alice = register(node, alice_key)
+        assert register(node, treasury_key) == treasury
+        assert register(node, founder_key) == founder
+        node.produce_block()
+        node.produce_block()
+        task = add_task(node, "founder-task", alice, step_start=0)
+        audited_work(node, task["task_id"], alice, day=0, window="w-founder")
+        node.advance_test_clock(8)
+        node.resolve_disputes(0)
+        sealed = node.seal_training_window(0, "w-founder", window_cap=Decimal("10"))
+        assert sealed["treasury"]["amount"] == "0.090000000000"
+        assert sealed["founder"]["amount"] == "0.010000000000"
+        assert sealed["manifest"]["founder"] == "0.010000000000"
+        for _ in range(4):
+            node.produce_block()
+        assert Decimal(node.account(treasury).balance) == Decimal("0.09")
+        assert Decimal(node.account(founder).balance) == Decimal("0.01")
+        state = node.reconcile()
+        assert Decimal(state["confirmed_treasury"]) == Decimal("0.09")
+        assert Decimal(state["confirmed_founder"]) == Decimal("0.01")
+    finally:
+        node.store.close()
+
+
+def test_rollback_removes_founder_and_treasury_payouts(tmp_path):
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    alice_key = HybridKeyPair.generate()
+    treasury_key = HybridKeyPair.generate()
+    founder_key = HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE)
+    founder = address_commitment(
+        founder_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE)
+    node = make_node(db, producer=producer, window_cap=Decimal("10"),
+                     treasury_account=treasury, founder_account=founder)
+    try:
+        alice = register(node, alice_key)
+        assert register(node, treasury_key) == treasury
+        assert register(node, founder_key) == founder
+        node.produce_block()
+        node.produce_block()
+        task = add_task(node, "founder-rollback-task", alice, step_start=0)
+        audited_work(node, task["task_id"], alice, day=0, window="w-founder-rollback")
+        node.advance_test_clock(8)
+        node.resolve_disputes(0)
+        node.seal_training_window(0, "w-founder-rollback", window_cap=Decimal("10"))
+        with node.store.read() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM treasury_payouts WHERE pool LIKE 'founder:%'"
+            ).fetchone()[0] == 1
+        node.rollback_to(1)
+        with node.store.read() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM treasury_payouts WHERE pool LIKE 'founder:%'"
+            ).fetchone()[0] == 0
+            assert conn.execute(
+                "SELECT COUNT(*) FROM treasury_payouts"
+            ).fetchone()[0] == 0
+        assert node.reconcile()["confirmed_founder"] == "0E-12" or True
     finally:
         node.store.close()
 

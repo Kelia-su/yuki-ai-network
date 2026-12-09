@@ -240,6 +240,7 @@ class NativeNode:
         clock_day: int = 0,
         window_cap: Decimal | None = None,
         treasury_account: bytes | None = None,
+        founder_account: bytes | None = None,
     ) -> None:
         if not isinstance(producer_key, HybridKeyPair):
             raise NativeNodeError("producer_key must be a HybridKeyPair")
@@ -253,6 +254,11 @@ class NativeNode:
         self.treasury_account = (
             None if treasury_account is None else canonical.fixed(
                 bytes(treasury_account), 32, field="treasury_account"
+            )
+        )
+        self.founder_account = (
+            None if founder_account is None else canonical.fixed(
+                bytes(founder_account), 32, field="founder_account"
             )
         )
         if window_cap is not None:
@@ -334,6 +340,37 @@ class NativeNode:
             elif self.treasury_account is not None:
                 raise BlockValidationError(
                     "database treasury_account is unset but a treasury was supplied"
+                )
+        stored_founder = conn.execute(
+            "SELECT value FROM meta WHERE key = 'founder_account'"
+        ).fetchone()
+        if stored_founder is None:
+            value = "" if self.founder_account is None else self.founder_account.hex()
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('founder_account', ?)", (value,)
+            )
+        else:
+            founder_text = str(stored_founder["value"])
+            if founder_text:
+                try:
+                    stored_founder_account = bytes.fromhex(founder_text)
+                except ValueError as exc:
+                    raise BlockValidationError(
+                        "persisted founder account is not valid hex"
+                    ) from exc
+                if len(stored_founder_account) != 32:
+                    raise BlockValidationError(
+                        "persisted founder account is not 32 bytes"
+                    )
+                if self.founder_account is None:
+                    self.founder_account = stored_founder_account
+                elif self.founder_account != stored_founder_account:
+                    raise BlockValidationError(
+                        "database founder_account does not match the requested founder"
+                    )
+            elif self.founder_account is not None:
+                raise BlockValidationError(
+                    "database founder_account is unset but a founder was supplied"
                 )
         state = conn.execute("SELECT * FROM node_state WHERE id = 1").fetchone()
         if state is None:
@@ -1592,6 +1629,10 @@ class NativeNode:
                     "SELECT * FROM treasury_payouts WHERE day = ? AND window_id = ? AND pool = ?",
                     (day, window, pool),
                 ).fetchone()
+                founder = conn.execute(
+                    "SELECT * FROM treasury_payouts WHERE day = ? AND window_id = ? AND pool = ?",
+                    (day, window, f"founder:{pool}"),
+                ).fetchone()
                 return {
                     "day": day,
                     "window_id": window,
@@ -1602,6 +1643,7 @@ class NativeNode:
                     "sealed_digest": str(existing["sealed_digest"]),
                     "manifest": manifest,
                     "treasury": None if treasury is None else self._treasury_dict(treasury),
+                    "founder": None if founder is None else self._treasury_dict(founder),
                     "idempotent": True,
                 }
 
@@ -1691,6 +1733,8 @@ class NativeNode:
                 chain_id=self.chain_id,
                 fee_rate=issuance.PROTOCOL_FEE_RATE,
                 audit_rate=issuance.AUDIT_FEE_RATE,
+                founder_rate=(issuance.FOUNDER_FEE_RATE
+                              if self.founder_account is not None else units.ZERO),
                 surcharge_rate=issuance.NEW_ACCOUNT_SURCHARGE_RATE,
             )
             for row in rows:
@@ -1726,6 +1770,13 @@ class NativeNode:
                     )
                 if not registry.exists(self.treasury_account):
                     raise NativeNodeError("treasury account is not registered")
+            if manifest.founder > units.ZERO:
+                if self.founder_account is None:
+                    raise NativeNodeError(
+                        "settlement produced founder issuance but no founder account is configured"
+                    )
+                if not registry.exists(self.founder_account):
+                    raise NativeNodeError("founder account is not registered")
             manifest_json = canonical.canonical_json(manifest.to_dict()).decode("utf-8")
             sealed_digest = _sha256(
                 b"YUKI/native/v2/sealed-window",
@@ -1808,6 +1859,23 @@ class NativeNode:
                 treasury = conn.execute(
                     "SELECT * FROM treasury_payouts WHERE id = ?", (cursor.lastrowid,)
                 ).fetchone()
+            founder = None
+            if manifest.founder > units.ZERO:
+                cursor = conn.execute(
+                    "INSERT INTO treasury_payouts(day, window_id, pool, account, amount, status, "
+                    "frozen_height) VALUES(?, ?, ?, ?, ?, 'frozen', ?)",
+                    (
+                        day,
+                        window,
+                        f"founder:{pool}",
+                        bytes(self.founder_account),
+                        units.format_amount(manifest.founder),
+                        height,
+                    ),
+                )
+                founder = conn.execute(
+                    "SELECT * FROM treasury_payouts WHERE id = ?", (cursor.lastrowid,)
+                ).fetchone()
             conn.execute(
                 "INSERT OR IGNORE INTO frozen_days(day, frozen_height) VALUES(?, ?)",
                 (day, height),
@@ -1824,6 +1892,7 @@ class NativeNode:
                 "manifest": manifest_dict,
                 "entries": rewarded,
                 "treasury": None if treasury is None else self._treasury_dict(treasury),
+                "founder": None if founder is None else self._treasury_dict(founder),
                 "audit": units.format_amount(manifest.audit),
                 "surcharge": units.format_amount(manifest.surcharge),
                 "idempotent": False,
@@ -2019,6 +2088,7 @@ class NativeNode:
             "id": int(row["id"]),
             "day": int(row["day"]),
             "window_id": str(row["window_id"]),
+            "pool": str(row["pool"]),
             "account": bytes(row["account"]).hex(),
             "amount": str(row["amount"]),
             "status": str(row["status"]),
@@ -2129,6 +2199,20 @@ class NativeNode:
         for row in rows:
             total += Decimal(str(row["amount"]))
         return units.parse(total, field="treasury total")
+
+    @staticmethod
+    def _founder_sum(
+        conn: sqlite3.Connection, predicate: str, params: tuple
+    ) -> Decimal:
+        rows = conn.execute(
+            f"SELECT amount FROM treasury_payouts WHERE status != 'reverted' "
+            f"AND pool LIKE 'founder:%' AND {predicate}",
+            params,
+        ).fetchall()
+        total = units.ZERO
+        for row in rows:
+            total += Decimal(str(row["amount"]))
+        return units.parse(total, field="founder total")
 
     def resolve_disputes(self, day: int) -> None:
         if day < 0:
@@ -2359,6 +2443,8 @@ class NativeNode:
                              (day, window_id, pool))
                 conn.execute("DELETE FROM treasury_payouts WHERE day = ? AND window_id = ? AND pool = ?",
                              (day, window_id, pool))
+                conn.execute("DELETE FROM treasury_payouts WHERE day = ? AND window_id = ? AND pool = ?",
+                             (day, window_id, f"founder:{pool}"))
                 conn.execute("DELETE FROM audit_pool WHERE day = ? AND window_id = ? AND pool = ?",
                              (day, window_id, pool))
                 conn.execute("DELETE FROM audit_rewards WHERE day = ? AND window_id = ? AND pool = ?",
@@ -2483,9 +2569,15 @@ class NativeNode:
             pending = self._reward_sum(conn, "status = 'pending'", ())
             frozen = self._reward_sum(conn, "status = 'frozen'", ())
             confirmed = self._reward_sum(conn, "status = 'confirmed'", ())
-            pending_treasury = self._treasury_sum(conn, "status = 'pending'", ())
-            frozen_treasury = self._treasury_sum(conn, "status = 'frozen'", ())
-            confirmed_treasury = self._treasury_sum(conn, "status = 'confirmed'", ())
+            pending_treasury_total = self._treasury_sum(conn, "status = 'pending'", ())
+            frozen_treasury_total = self._treasury_sum(conn, "status = 'frozen'", ())
+            confirmed_treasury_total = self._treasury_sum(conn, "status = 'confirmed'", ())
+            pending_founder = self._founder_sum(conn, "status = 'pending'", ())
+            frozen_founder = self._founder_sum(conn, "status = 'frozen'", ())
+            confirmed_founder = self._founder_sum(conn, "status = 'confirmed'", ())
+            pending_treasury = pending_treasury_total - pending_founder
+            frozen_treasury = frozen_treasury_total - frozen_founder
+            confirmed_treasury = confirmed_treasury_total - confirmed_founder
             balances = units.ZERO
             for balance in registry.balances().values():
                 balances += balance
@@ -2517,7 +2609,7 @@ class NativeNode:
                 "SELECT amount FROM audit_rewards WHERE status = 'confirmed'").fetchall():
                 audit_confirmed += Decimal(str(row["amount"]))
             audit_pending = audit_pool_total - audit_committed - audit_payout_legacy
-            attributed = (faucet + confirmed + confirmed_treasury
+            attributed = (faucet + confirmed + confirmed_treasury_total
                           + audit_confirmed + audit_payout_legacy)
             return {
                 "network": self.network,
@@ -2530,6 +2622,9 @@ class NativeNode:
                 "pending_treasury": units.format_amount(pending_treasury),
                 "frozen_treasury": units.format_amount(frozen_treasury),
                 "confirmed_treasury": units.format_amount(confirmed_treasury),
+                "pending_founder": units.format_amount(pending_founder),
+                "frozen_founder": units.format_amount(frozen_founder),
+                "confirmed_founder": units.format_amount(confirmed_founder),
                 "available_balances": units.format_amount(balances),
                 "fees_collected": units.format_amount(fees),
                 "minted": units.format_amount(registry.minted),
@@ -2540,7 +2635,7 @@ class NativeNode:
                 "reconciled": balances + fees == supply,
                 "faucet_minted": units.format_amount(faucet),
                 "mint_source_identity": (
-                    "minted == faucet_minted + confirmed_rewards + confirmed_treasury + audit_payouts and burned == 0"
+                    "minted == faucet_minted + confirmed_rewards + confirmed_treasury_total + audit_payouts and burned == 0"
                 ),
                 # None: legacy database predates the faucet ledger, cannot attribute.
                 "mint_sources_reconciled": (

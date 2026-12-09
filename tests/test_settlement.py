@@ -74,6 +74,27 @@ def test_table_9_scenarios(day, accounts, weight, expected_cap, expected_gross, 
     assert manifest.unissued == units.ZERO
 
 
+def test_founder_split_is_carved_from_the_protocol_fee():
+    engine = SettlementEngine(
+        fee_rate=Decimal("0.01"), audit_rate=Decimal("0.01"),
+        founder_rate=Decimal("0.001"), surcharge_rate=Decimal("0"))
+    account = fake_address(42)
+    engine.add_event(ContributionEvent(
+        "e-founder", "w-founder", account, POOL_TRAINING, Decimal("1"),
+        b"f" * 32, 0, 10))
+    engine.resolve_disputes(0)
+    manifest = engine.freeze(
+        day=0, pool=POOL_TRAINING, shares=PoolShares.l0(),
+        current_day=8, height=500, eligible=[account],
+        cap_override=Decimal("100"))
+    assert manifest.entries[0].allocation == Decimal("98")
+    assert manifest.treasury == Decimal("0.9")
+    assert manifest.founder == Decimal("0.1")
+    assert manifest.audit == Decimal("1")
+    assert manifest.actual_issuance == Decimal("100")
+    assert verify_manifest_digest(manifest)
+
+
 def test_audit_fee_and_new_account_surcharge_split():
     """A new account pays 1% audit + 4% surcharge; a mature one pays 1%."""
     engine = SettlementEngine(fee_rate=Decimal("0.01"), audit_rate=Decimal("0.01"),
@@ -308,6 +329,36 @@ def test_revert_confirmed_instruction_does_not_underflow_pending_supply():
     assert ledger.supply.pending == units.ZERO
     assert ledger.supply.contribution_user == Decimal("980")
     assert ledger.supply.contribution_treasury == Decimal("10")
+
+
+def test_execution_pays_founder_separately():
+    engine = SettlementEngine(
+        fee_rate=Decimal("0.01"), audit_rate=Decimal("0.01"),
+        founder_rate=Decimal("0.001"), surcharge_rate=Decimal("0"))
+    account = fake_address(7)
+    engine.add_event(ContributionEvent(
+        "e-founder-exec", "w-founder-exec", account, POOL_TRAINING, Decimal("1"),
+        b"g" * 32, 0, 10))
+    engine.resolve_disputes(0)
+    manifest = engine.freeze(
+        day=0, pool=POOL_TRAINING, shares=PoolShares.l0(),
+        current_day=8, height=500, eligible=[account],
+        cap_override=Decimal("100"))
+    registry = _RecordingRegistry()
+    ledger = ExecutionLedger(
+        registry, treasury_account=fake_address(98),
+        founder_account=fake_address(99))
+    instructions = ledger.execute(manifest)
+    assert len(instructions) == 3
+    for index, instruction in enumerate(instructions):
+        ledger.bind_transaction(instruction.key, f"tx-founder-{index}")
+        ledger.confirm(f"tx-founder-{index}")
+    report = ledger.reconcile()
+    assert report["confirmed_founder"] == "0.100000000000"
+    assert report["confirmed_treasury"] == "0.900000000000"
+    assert report["confirmed_user"] == "98.000000000000"
+    assert report["confirmed_issuance"] == "99.000000000000"
+    assert registry.minted == Decimal("99")
 
 
 class _RecordingRegistry:
