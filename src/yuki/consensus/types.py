@@ -133,6 +133,19 @@ class Transaction:
     def digest_hex(self) -> str:
         return self.digest().hex()
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "Transaction":
+        if not isinstance(data, Mapping):
+            raise ConsensusError("transaction must be an object")
+        return cls(
+            tx_type=str(data.get("tx_type", "")),
+            chain_id=data.get("chain_id"),
+            nonce=data.get("nonce"),
+            sender=str(data.get("sender", "")),
+            payload=data.get("payload", {}),
+            signature=str(data.get("signature", "")),
+        )
+
 
 def block_tx_root(transactions: Iterable[Transaction]) -> bytes:
     items = list(transactions)
@@ -214,6 +227,26 @@ class BlockHeader:
     def hash_hex(self) -> str:
         return self.hash().hex()
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "BlockHeader":
+        if not isinstance(data, Mapping):
+            raise ConsensusError("header must be an object")
+        return cls(
+            version=data.get("version"),
+            chain_id=data.get("chain_id"),
+            height=data.get("height"),
+            previous_hash=str(data.get("previous_hash", "")),
+            app_hash=str(data.get("app_hash", "")),
+            ledger_root=str(data.get("ledger_root", "")),
+            model_root=str(data.get("model_root", "")),
+            params_hash=str(data.get("params_hash", "")),
+            tx_root=str(data.get("tx_root", "")),
+            timestamp=data.get("timestamp"),
+            proposer=str(data.get("proposer", "")),
+            validator_set_hash=str(data.get("validator_set_hash", "")),
+            signature=str(data.get("signature", "")),
+        )
+
 
 @dataclass(frozen=True)
 class Block:
@@ -237,6 +270,19 @@ class Block:
             "header": self.header.payload(),
             "transactions": [tx.body() for tx in self.transactions],
         }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "Block":
+        if not isinstance(data, Mapping):
+            raise ConsensusError("block must be an object")
+        raw_header = data.get("header")
+        raw_txs = data.get("transactions", [])
+        if not isinstance(raw_header, Mapping) or not isinstance(raw_txs, list):
+            raise ConsensusError("malformed block")
+        return cls(
+            header=BlockHeader.from_dict(raw_header),
+            transactions=tuple(Transaction.from_dict(item) for item in raw_txs),
+        )
 
 
 @dataclass(frozen=True)
@@ -279,6 +325,31 @@ class Vote:
 
     def digest(self) -> bytes:
         return self.signing_digest()
+
+    def to_dict(self) -> dict:
+        return {
+            "chain_id": self.chain_id,
+            "validator": self.validator,
+            "height": self.height,
+            "block_hash": self.block_hash,
+            "round": self.round,
+            "phase": self.phase,
+            "signature": self.signature,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "Vote":
+        if not isinstance(data, Mapping):
+            raise ConsensusError("vote must be an object")
+        return cls(
+            chain_id=data.get("chain_id"),
+            validator=str(data.get("validator", "")),
+            height=data.get("height"),
+            block_hash=str(data.get("block_hash", "")),
+            round=data.get("round"),
+            phase=str(data.get("phase", "")),
+            signature=str(data.get("signature", "")),
+        )
 
 
 @dataclass(frozen=True)
