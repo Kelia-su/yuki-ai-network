@@ -7,7 +7,7 @@ import hashlib
 from yuki.consensus.chain import Chain, ChainParams
 from yuki.consensus.node import ConsensusNode, test_signature as make_test_signature
 from yuki.consensus.p2p import P2PClient
-from yuki.consensus.types import CommitCertificate, Vote
+from yuki.consensus.types import CommitCertificate, Transaction, Vote
 
 
 def digest(label: str) -> str:
@@ -127,6 +127,34 @@ async def forged_commit_scenario() -> None:
         if client is not None:
             await client.close()
         await target.stop()
+
+
+async def transaction_scenario() -> None:
+    p = params()
+    alice, bob = digest("alice"), digest("bob")
+    nodes = [ConsensusNode(Chain.genesis(p, {alice: 100}), i, port=0)
+             for i in range(4)]
+    try:
+        for node in nodes:
+            await node.start()
+        endpoints = {node.node_id: (node.host, node.port) for node in nodes}
+        for node in nodes:
+            await node.connect_peers(endpoints)
+        nodes[1].submit_transaction(Transaction(
+            tx_type="TRANSFER", chain_id=7, nonce=0, sender=alice,
+            payload={"to": bob, "amount": 25}))
+        await nodes[1].propose(timestamp=1)
+        await wait_height(nodes, 1)
+        assert all(node.chain.ledger.balance(alice) == 75 for node in nodes)
+        assert all(node.chain.ledger.balance(bob) == 25 for node in nodes)
+        assert nodes[1].mempool == []
+    finally:
+        for node in nodes:
+            await node.stop()
+
+
+def test_four_nodes_settle_a_transfer():
+    asyncio.run(transaction_scenario())
 
 
 def test_commit_without_finality_certificate_is_rejected():

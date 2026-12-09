@@ -54,6 +54,7 @@ src/yuki/consensus/
   committing
 - A second node syncs a certified committed block from a peer
 - A forged `COMMIT` without a 2/3 precommit certificate is rejected
+- Four nodes settle a real `TRANSFER` and converge on the same balances
 - Wire parsers reject coercible/unknown fields and nested payloads survive
   `dataclasses.replace`
 
@@ -90,10 +91,22 @@ from a directly connected peer only; each certificate is verified before apply.
 7. **No double-sign evidence persistence or slashing.**
 8. **No production mempool, fee market or DoS hardening.**
 
+## Native state commitment
+
+`src/yuki/native_state.py` now computes a deterministic Merkle root over the
+native consensus tables (registry/node state, works, rewards, treasury/founder
+payouts, audit pools, bonds, bans, challenges, disputes, and related state).
+`NativeNode.state_commitment()` exposes it and `status()`/`reconcile()` report
+it.
+
+This root is **not yet in the v2 native block header**. It is the state-root
+input for the next block-version migration; the current testnode's block format
+is unchanged.
+
 ## Next integration steps
 
-1. Replace `ledger_root` with a commitment over every consensus table in the
-   native store.
+1. Put `state_commitment()` plus `model_root` into a new native block header
+   version and replay old blocks through a migration path.
 2. Add `model_root`/`anchor_root` to the native block header (or migrate the
    prototype into `NativeNode`).
 3. Replace test signatures with the project hybrid signature suite and verify

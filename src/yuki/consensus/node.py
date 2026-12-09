@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from .bft import BFTEngine, BFTError
 from .chain import Chain, ChainError
 from .p2p import P2PClient, P2PError, P2PServer
-from .types import Block, CommitCertificate, ConsensusError, Vote
+from .types import Block, CommitCertificate, ConsensusError, Transaction, Vote
 
 
 class NodeError(RuntimeError):
@@ -63,6 +63,7 @@ class ConsensusNode:
     _committed_height: int = field(default=-1, init=False)
     _certificates: dict[int, CommitCertificate] = field(default_factory=dict, init=False, repr=False)
     _pending_proposals: dict[int, Block] = field(default_factory=dict, init=False, repr=False)
+    mempool: list[Transaction] = field(default_factory=list, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not 0 <= self.validator_index < len(self.chain.params.validators):
@@ -205,6 +206,17 @@ class ConsensusNode:
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
+    def submit_transaction(self, transaction: Transaction) -> None:
+        if not isinstance(transaction, Transaction):
+            raise NodeError("transaction must be a Transaction")
+        if transaction.chain_id != self.chain.params.chain_id:
+            raise NodeError("transaction chain_id mismatch")
+        if any(tx.digest() == transaction.digest() for tx in self.mempool):
+            raise NodeError("duplicate transaction")
+        if len(self.mempool) >= 1024:
+            raise NodeError("mempool is full")
+        self.mempool.append(transaction)
+
     async def propose(self, *, timestamp: int) -> Block:
         async with self._lock:
             height = self.chain.head.header.height + 1
@@ -213,7 +225,7 @@ class ConsensusNode:
             if self._engine.proposer() != self.node_id:
                 raise NodeError("local validator is not the proposer")
             block = self.chain.build_block(
-                (), timestamp=timestamp, proposer=self.node_id)
+                tuple(self.mempool), timestamp=timestamp, proposer=self.node_id)
             signature = test_signature(
                 self.chain.params.chain_id, height, 0, "propose",
                 self.node_id, block.header.hash_hex())
@@ -332,6 +344,8 @@ class ConsensusNode:
                 return
             self._certificates[proposal.header.height] = certificate
             self._committed_height = proposal.header.height
+            included = {tx.digest() for tx in proposal.transactions}
+            self.mempool = [tx for tx in self.mempool if tx.digest() not in included]
             self._reset_engine(proposal.header.height + 1, 0)
         await self._broadcast({"type": "COMMIT", "block": proposal.to_dict(),
                                "certificate": certificate.to_dict()})

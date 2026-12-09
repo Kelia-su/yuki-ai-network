@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Iterable
 
-from . import CHAIN_ID, canonical, issuance, units
+from . import CHAIN_ID, canonical, issuance, native_state, units
 from .audit_economy import AUDIT_CU_RATE, audit_cu, split_audit_payment
 from .accounts import AccountRegistry, BadNonce, TransferEnvelope
 from .chain import BLOCKS_PER_DAY
@@ -2523,6 +2523,11 @@ class NativeNode:
 
     # -- views and reconciliation -----------------------------------------
 
+    def state_commitment(self) -> str:
+        """Deterministic root over the native consensus state tables."""
+        with self.store.read() as conn:
+            return native_state.ledger_root_hex(conn)
+
     def status(self) -> dict:
         with self.store.read() as conn:
             state = conn.execute("SELECT * FROM node_state WHERE id = 1").fetchone()
@@ -2546,6 +2551,7 @@ class NativeNode:
                 "clock_mode": self.clock_mode,
                 "manual_clock": True,
                 "producer": self.producer_public,
+                "state_commitment": self.state_commitment(),
                 **counts,
             }
 
@@ -2631,6 +2637,7 @@ class NativeNode:
                 "burned": units.format_amount(registry.burned),
                 "total_supply": units.format_amount(supply),
                 "pending_in_total_supply": False,
+                "state_commitment": self.state_commitment(),
                 "identity": "available_balances + fees_collected == total_supply",
                 "reconciled": balances + fees == supply,
                 "faucet_minted": units.format_amount(faucet),
