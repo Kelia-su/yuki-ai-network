@@ -50,8 +50,9 @@ rejected. The timeline is append-only.
 
 `build_anchor()` produces:
 
-- `CheckpointAnchor`
+- `CheckpointAnchor` with `timeline_size`
 - optional model index and Merkle proof
+- `timeline_size`, committed by `anchor_root`
 - `anchor_root`
 
 `verify_bundle()` checks that the anchor's `model_root` matches the timeline and

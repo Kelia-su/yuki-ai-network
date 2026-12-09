@@ -13,7 +13,7 @@ from .types import (
     Vote,
     block_tx_root,
 )
-from .state import AppState, app_hash
+from .state import AppState, StateError, app_hash
 
 __all__ = [
     "AppState",
@@ -21,6 +21,7 @@ __all__ = [
     "BlockHeader",
     "CommitCertificate",
     "ConsensusError",
+    "StateError",
     "Transaction",
     "Vote",
     "app_hash",

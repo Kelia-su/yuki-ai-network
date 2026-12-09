@@ -116,12 +116,18 @@ def test_anchor_root_binds_ledger_model_and_validator_set():
     first = CheckpointAnchor(
         chain_id=7, height=10, block_hash=digest("block"),
         ledger_root=digest("ledger"), model_root=timeline.root_hex(),
-        validator_set_hash=digest("validators"), created_at=100)
+        timeline_size=2, validator_set_hash=digest("validators"), created_at=100)
     second = CheckpointAnchor(
         chain_id=7, height=10, block_hash=digest("block"),
         ledger_root=digest("other-ledger"), model_root=timeline.root_hex(),
-        validator_set_hash=digest("validators"), created_at=100)
+        timeline_size=2, validator_set_hash=digest("validators"), created_at=100)
     assert first.root() != second.root()
+    sized = CheckpointAnchor(
+        chain_id=7, height=10, block_hash=digest("block"),
+        ledger_root=digest("ledger"), model_root=timeline.root_hex(),
+        timeline_size=3, validator_set_hash=digest("validators"), created_at=100)
+    assert sized.root() != first.root()
+    assert first.payload()["timeline_size"] == 2
     assert first.payload()["model_root"] == timeline.root_hex()
 
 
@@ -142,10 +148,9 @@ def test_dual_anchor_bundle_verifies_model_inclusion():
         anchor=bundle.anchor, model_index=bundle.model_index,
         model_proof=("00" * 32,), timeline_size=2)
     assert not anchors.verify_bundle(bad, timeline)
-    wrong_size = AnchorBundle(
-        anchor=bundle.anchor, model_index=bundle.model_index,
-        model_proof=bundle.model_proof, timeline_size=1)
-    assert not anchors.verify_bundle(wrong_size, timeline)
+    with pytest.raises(anchors.AnchorError):
+        AnchorBundle(anchor=bundle.anchor, model_index=bundle.model_index,
+                     model_proof=bundle.model_proof, timeline_size=1)
     with pytest.raises(anchors.AnchorError):
         AnchorBundle(anchor=bundle.anchor, model_proof=("00" * 32,))
 
@@ -228,11 +233,81 @@ def test_digest_fields_reject_whitespace_uppercase_and_wrong_length(bad):
         CheckpointAnchor(chain_id=7, height=1, block_hash=bad,
                          ledger_root=digest("ledger"),
                          model_root=digest("model"),
+                         timeline_size=0,
                          validator_set_hash=digest("validators"),
                          created_at=1)
     with pytest.raises(ConsensusError):
         Transaction(tx_type="TRANSFER", chain_id=7, nonce=0,
                     sender=bad, payload={"x": 1})
+
+
+def test_anchor_bundle_freezes_proof_and_rejects_out_of_bounds():
+    timeline = ModelTimeline([model("m0", None), model("m1", "m0", 1)])
+    bundle = anchors.build_anchor(
+        timeline, chain_id=7, height=10, block_hash=digest("block"),
+        ledger_root=digest("ledger"), validator_set_hash=digest("validators"),
+        created_at=100, model_id="m1")
+    proof = list(bundle.model_proof)
+    proof.append("00" * 32)
+    assert isinstance(bundle.model_proof, tuple)
+    assert len(bundle.model_proof) == 1
+    with pytest.raises(anchors.AnchorError):
+        AnchorBundle(anchor=bundle.anchor, model_index=5,
+                     model_proof=bundle.model_proof, timeline_size=2)
+    with pytest.raises(anchors.AnchorError):
+        AnchorBundle(anchor=bundle.anchor, model_index=0,
+                     model_proof=bundle.model_proof, timeline_size=1)
+
+
+def test_model_timeline_rejects_bool_float_index_and_malformed_records():
+    timeline = ModelTimeline([model("m0", None), model("m1", "m0", 1)])
+    assert not timeline.verify(True)
+    assert not timeline.verify(0.5)
+    with pytest.raises(anchors.AnchorError):
+        timeline.proof(0.5)
+    bad = timeline.to_dict()
+    bad["records"][0]["domain"] = "EVIL"
+    with pytest.raises(anchors.AnchorError):
+        ModelTimeline.from_dict(bad)
+    bad = timeline.to_dict()
+    bad["records"][0]["model_id"] = None
+    with pytest.raises(anchors.AnchorError):
+        ModelTimeline.from_dict(bad)
+    bad = timeline.to_dict()
+    bad["records"][0]["created_height"] = 1.5
+    with pytest.raises(anchors.AnchorError):
+        ModelTimeline.from_dict(bad)
+
+
+def test_deep_frozen_payload_and_cross_chain_block_rejection():
+    payload = {"nested": {"amount": "1"}, "tags": ["a"]}
+    item = Transaction(tx_type="TRANSFER", chain_id=7, nonce=0,
+                       sender=digest("sender"), payload=payload)
+    before = item.digest()
+    with pytest.raises(TypeError):
+        item.payload["nested"]["amount"] = "999"
+    assert item.payload["tags"] == ("a",)
+    assert item.digest() == before
+    root = block_tx_root((item,))
+    assert Block(header(tx_root=root.hex()), (item,))
+    tx_other = Transaction(tx_type="TRANSFER", chain_id=999, nonce=0,
+                           sender=digest("sender"), payload={"x": 1})
+    with pytest.raises(ConsensusError):
+        Block(header(tx_root=block_tx_root((tx_other,)).hex()), (tx_other,))
+
+
+def test_vote_requires_signature_and_rejects_equivocation():
+    with pytest.raises(ConsensusError):
+        Vote(chain_id=7, validator=digest("v0"), height=2,
+             block_hash=digest("block"), round=0, phase="precommit",
+             signature="")
+    bad = CommitCertificate(
+        chain_id=7, height=2, round=0, block_hash=digest("block"),
+        votes=(vote(0), vote(1), vote(2),
+               Vote(chain_id=7, validator=digest("v0"), height=2,
+                    block_hash=digest("other"), round=0,
+                    phase="precommit", signature=digest("other-sig"))))
+    assert not bad.has_threshold(4)
 
 
 def test_commit_certificate_threshold_is_strict_and_unique():

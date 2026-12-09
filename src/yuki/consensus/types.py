@@ -63,12 +63,25 @@ def _integer(value: int, field: str, minimum: int = 0) -> int:
     return value
 
 
+def _freeze_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return MappingProxyType({
+            str(key): _freeze_value(item) for key, item in value.items()
+        })
+    if isinstance(value, list):
+        return tuple(_freeze_value(item) for item in value)
+    return value
+
+
 def _freeze_json(value: Mapping[str, Any]) -> tuple[Mapping[str, Any], bytes]:
     if not isinstance(value, Mapping):
         raise ConsensusError("payload must be a mapping")
-    encoded = canonical.canonical_json(dict(value))
+    try:
+        encoded = canonical.canonical_json(dict(value))
+    except canonical.CanonicalError as exc:
+        raise ConsensusError(f"payload is not canonical JSON: {exc}") from exc
     parsed = json.loads(encoded)
-    return MappingProxyType(parsed), encoded
+    return _freeze_value(parsed), encoded
 
 
 @dataclass(frozen=True)
@@ -82,8 +95,8 @@ class Transaction:
     _payload_json: bytes = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if not self.tx_type:
-            raise ConsensusError("tx_type must not be empty")
+        if not isinstance(self.tx_type, str) or not self.tx_type.strip():
+            raise ConsensusError("tx_type must be a non-empty string")
         _integer(self.chain_id, "chain_id")
         _integer(self.nonce, "nonce")
         _digest(self.sender, "sender")
@@ -214,6 +227,8 @@ class Block:
         if any(not isinstance(tx, Transaction) for tx in transactions):
             raise ConsensusError("transactions must contain Transaction objects")
         object.__setattr__(self, "transactions", transactions)
+        if any(tx.chain_id != self.header.chain_id for tx in transactions):
+            raise ConsensusError("transaction chain_id does not match block")
         if self.header.tx_root != block_tx_root(transactions).hex():
             raise ConsensusError("header tx_root does not match transactions")
 
@@ -241,6 +256,8 @@ class Vote:
         _integer(self.height, "height")
         _integer(self.round, "round")
         _signature(self.signature, "signature")
+        if not self.signature:
+            raise ConsensusError("vote signature must not be empty")
         if self.phase not in ("prevote", "precommit"):
             raise ConsensusError("phase must be prevote or precommit")
 
@@ -307,11 +324,40 @@ class CommitCertificate:
             return False
         allowed = None
         if validator_set is not None:
-            allowed = {str(item) for item in validator_set}
-            if len(allowed) != total_validators:
+            if isinstance(validator_set, (str, bytes)):
                 return False
-        validators = {
-            vote.validator for vote in self.precommits
-            if allowed is None or vote.validator in allowed
+            values = list(validator_set)
+            if len(values) != total_validators:
+                return False
+            try:
+                for item in values:
+                    _digest(item, "validator")
+            except ConsensusError:
+                return False
+            if len(set(values)) != len(values):
+                return False
+            allowed = set(values)
+        # Detect equivocation across all same-round precommits, including a
+        # conflicting vote that the certificate's block filter would hide.
+        seen: dict[str, str] = {}
+        for vote in self.votes:
+            if not (vote.phase == "precommit"
+                    and vote.chain_id == self.chain_id
+                    and vote.height == self.height
+                    and vote.round == self.round):
+                continue
+            if not vote.signature:
+                return False
+            if allowed is not None and vote.validator not in allowed:
+                continue
+            prior = seen.get(vote.validator)
+            if prior is not None and prior != vote.block_hash:
+                return False
+            seen[vote.validator] = vote.block_hash
+        if len(seen) > total_validators:
+            return False
+        target = {
+            validator for validator, block_hash in seen.items()
+            if block_hash == self.block_hash
         }
-        return len(validators) > (2 * total_validators) // 3
+        return len(target) > (2 * total_validators) // 3

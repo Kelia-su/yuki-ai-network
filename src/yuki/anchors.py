@@ -81,15 +81,17 @@ class ModelRecord:
     signature: str = ""
 
     def __post_init__(self) -> None:
-        if not self.model_id:
-            raise AnchorError("model_id must not be empty")
-        if self.parent_model_id is not None and not self.parent_model_id:
-            raise AnchorError("parent_model_id must be None or non-empty")
+        if not isinstance(self.model_id, str) or not self.model_id.strip():
+            raise AnchorError("model_id must be a non-empty string")
+        if self.parent_model_id is not None:
+            if (not isinstance(self.parent_model_id, str)
+                    or not self.parent_model_id.strip()):
+                raise AnchorError("parent_model_id must be None or a non-empty string")
         for name in ("weights_sha256", "config_digest", "corpus_manifest_sha256",
                      "eval_digest"):
             _require_digest(getattr(self, name), name)
-        if not self.code_commit:
-            raise AnchorError("code_commit must not be empty")
+        if not isinstance(self.code_commit, str) or not self.code_commit.strip():
+            raise AnchorError("code_commit must be a non-empty string")
         _require_int(self.created_height, "created_height")
         _require_digest(self.creator, "creator")
         _require_signature(self.signature, "signature")
@@ -178,11 +180,15 @@ class ModelTimeline:
         return self.root().hex()
 
     def proof(self, index: int) -> list[bytes]:
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise AnchorError("model index must be an integer")
         if not 0 <= index < len(self._records):
             raise AnchorError(f"model index out of range: {index}")
         return merkle.audit_path(index, self.leaves())
 
     def verify(self, index: int, proof: Sequence[bytes] | None = None) -> bool:
+        if isinstance(index, bool) or not isinstance(index, int):
+            return False
         if not 0 <= index < len(self._records):
             return False
         proof = list(proof) if proof is not None else self.proof(index)
@@ -217,27 +223,50 @@ class ModelTimeline:
         if not isinstance(raw_records, list):
             raise AnchorError("model timeline records must be a list")
         records = []
+        string_fields = ("model_id", "weights_sha256", "config_digest",
+                         "corpus_manifest_sha256", "code_commit", "eval_digest",
+                         "creator", "signature")
         for item in raw_records:
             if not isinstance(item, dict):
                 raise AnchorError("each model record must be an object")
+            if item.get("domain") != "yuki-model-record/v1":
+                raise AnchorError("unexpected model record domain")
             try:
+                for name in string_fields:
+                    if name == "signature" and name not in item:
+                        continue
+                    if not isinstance(item[name], str):
+                        raise AnchorError(f"{name} must be a string")
+                parent = item.get("parent_model_id")
+                if parent is not None and not isinstance(parent, str):
+                    raise AnchorError("parent_model_id must be a string or null")
+                height = item["created_height"]
+                if isinstance(height, bool) or not isinstance(height, int):
+                    raise AnchorError("created_height must be an integer")
                 records.append(ModelRecord(
-                    model_id=str(item["model_id"]),
-                    parent_model_id=item.get("parent_model_id"),
-                    weights_sha256=str(item["weights_sha256"]),
-                    config_digest=str(item["config_digest"]),
-                    corpus_manifest_sha256=str(item["corpus_manifest_sha256"]),
-                    code_commit=str(item["code_commit"]),
-                    eval_digest=str(item["eval_digest"]),
-                    created_height=item["created_height"],
-                    creator=str(item["creator"]),
-                    signature=str(item.get("signature", "")),
+                    model_id=item["model_id"],
+                    parent_model_id=parent,
+                    weights_sha256=item["weights_sha256"],
+                    config_digest=item["config_digest"],
+                    corpus_manifest_sha256=item["corpus_manifest_sha256"],
+                    code_commit=item["code_commit"],
+                    eval_digest=item["eval_digest"],
+                    created_height=height,
+                    creator=item["creator"],
+                    signature=item.get("signature", ""),
                 ))
-            except (KeyError, TypeError, ValueError) as exc:
-                raise AnchorError(f"invalid model record: {exc}") from exc
-        timeline = cls(records)
-        if "model_root" in data and timeline.root_hex() != data["model_root"]:
-            raise AnchorError("model timeline root does not match records")
+            except KeyError as exc:
+                raise AnchorError(f"missing model record field: {exc}") from exc
+        try:
+            timeline = cls(records)
+        except (TypeError, ValueError) as exc:
+            raise AnchorError(f"invalid model timeline: {exc}") from exc
+        if "model_root" in data:
+            if not isinstance(data["model_root"], str):
+                raise AnchorError("model_root must be a string")
+            _require_digest(data["model_root"], "model_root")
+            if timeline.root_hex() != data["model_root"]:
+                raise AnchorError("model timeline root does not match records")
         return timeline
 
 
@@ -248,6 +277,7 @@ class CheckpointAnchor:
     block_hash: str
     ledger_root: str
     model_root: str
+    timeline_size: int
     validator_set_hash: str
     created_at: int
 
@@ -256,6 +286,7 @@ class CheckpointAnchor:
         _require_int(self.height, "height")
         for name in ("block_hash", "ledger_root", "model_root", "validator_set_hash"):
             _require_digest(getattr(self, name), name)
+        _require_int(self.timeline_size, "timeline_size")
         _require_int(self.created_at, "created_at")
 
     def payload(self) -> dict:
@@ -266,6 +297,7 @@ class CheckpointAnchor:
             "block_hash": self.block_hash,
             "ledger_root": self.ledger_root,
             "model_root": self.model_root,
+            "timeline_size": self.timeline_size,
             "validator_set_hash": self.validator_set_hash,
             "created_at": self.created_at,
         }
@@ -291,14 +323,28 @@ class AnchorBundle:
     def __post_init__(self) -> None:
         if not isinstance(self.anchor, CheckpointAnchor):
             raise AnchorError("anchor must be a CheckpointAnchor")
+        if isinstance(self.model_proof, (str, bytes)):
+            raise AnchorError("model_proof must be a sequence of digest strings")
+        proof = tuple(self.model_proof)
+        object.__setattr__(self, "model_proof", proof)
+        for item in proof:
+            _require_digest(item, "model_proof")
         if self.model_index is not None:
             _require_int(self.model_index, "model_index")
-        if self.timeline_size is not None:
+            if self.timeline_size is None:
+                object.__setattr__(self, "timeline_size", self.anchor.timeline_size)
             _require_int(self.timeline_size, "timeline_size")
-        if self.model_index is None and self.model_proof:
-            raise AnchorError("model proof requires a model index")
-        for item in self.model_proof:
-            _require_digest(item, "model_proof")
+            if self.timeline_size != self.anchor.timeline_size:
+                raise AnchorError("bundle timeline_size does not match anchor")
+            if self.model_index >= self.timeline_size:
+                raise AnchorError("model_index is outside the timeline")
+        else:
+            if proof:
+                raise AnchorError("model proof requires a model index")
+            if self.timeline_size is None:
+                object.__setattr__(self, "timeline_size", self.anchor.timeline_size)
+            if self.timeline_size != self.anchor.timeline_size:
+                raise AnchorError("bundle timeline_size does not match anchor")
 
     def to_dict(self) -> dict:
         return {
@@ -331,6 +377,7 @@ def build_anchor(
         block_hash=block_hash,
         ledger_root=ledger_root,
         model_root=timeline.root_hex(),
+        timeline_size=len(timeline),
         validator_set_hash=validator_set_hash,
         created_at=created_at,
     )
@@ -352,7 +399,9 @@ def verify_bundle(bundle: AnchorBundle, timeline: ModelTimeline) -> bool:
     anchor = bundle.anchor
     if anchor.model_root != timeline.root_hex():
         return False
-    if bundle.timeline_size is not None and bundle.timeline_size != len(timeline):
+    if anchor.timeline_size != len(timeline):
+        return False
+    if bundle.timeline_size != len(timeline):
         return False
     if bundle.model_index is None:
         return not bundle.model_proof

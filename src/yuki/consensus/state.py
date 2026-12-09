@@ -40,9 +40,11 @@ class AppState:
     params_hash: str
 
     def __post_init__(self) -> None:
-        _root(self.ledger_root, "ledger_root")
-        _root(self.model_root, "model_root")
-        _root(self.params_hash, "params_hash")
+        # Normalize byte roots to their canonical text form so equality and
+        # serialization do not depend on the caller's input representation.
+        object.__setattr__(self, "ledger_root", _root(self.ledger_root, "ledger_root"))
+        object.__setattr__(self, "model_root", _root(self.model_root, "model_root"))
+        object.__setattr__(self, "params_hash", _root(self.params_hash, "params_hash"))
 
     def payload(self) -> dict:
         return {
