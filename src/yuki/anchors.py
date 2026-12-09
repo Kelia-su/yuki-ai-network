@@ -11,13 +11,14 @@ Two commitments are kept separate:
   block hash and validator-set hash.  Bitcoin/OpenTimestamps anchors the
   ``anchor_root``; the model timeline remains independently verifiable.
 
-The Bitcoin timestamp proves existence in time, not model quality, training
-correctness, chain finality or data licensing.
+Hashes use the repository's length-prefixed ``canonical.tagged`` domain
+separation.  Hex digests are strict lowercase 64-character strings; whitespace
+and uppercase are rejected rather than silently normalized.
 """
 from __future__ import annotations
 
 import hashlib
-import json
+import re
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
@@ -26,8 +27,15 @@ from . import canonical, merkle
 DOMAIN_MODEL_LEAF = b"YUKI/model-record/v1"
 DOMAIN_MODEL_EMPTY = b"YUKI/model-root-empty/v1"
 DOMAIN_ANCHOR = b"YUKI/checkpoint-anchor/v1"
+MODEL_TIMELINE_DOMAIN = "yuki-model-timeline/v1"
+MAX_SIGNATURE_HEX = 16384
 
-EMPTY_MODEL_ROOT = hashlib.sha256(DOMAIN_MODEL_EMPTY).digest()
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_HEX_SIG = re.compile(r"^[0-9a-f]*$")
+
+EMPTY_MODEL_ROOT = hashlib.sha256(
+    canonical.tagged(DOMAIN_MODEL_EMPTY, b"empty")
+).digest()
 
 
 class AnchorError(ValueError):
@@ -35,14 +43,28 @@ class AnchorError(ValueError):
 
 
 def _require_digest(value: str, field: str) -> str:
-    text = str(value)
-    if len(text) != 64:
-        raise AnchorError(f"{field} must be a 64-character hex digest")
-    try:
-        bytes.fromhex(text)
-    except ValueError as exc:
-        raise AnchorError(f"{field} must be valid hex") from exc
-    return text.lower()
+    if not isinstance(value, str) or not _HEX64.fullmatch(value):
+        raise AnchorError(
+            f"{field} must be exactly 64 lowercase hex characters")
+    if len(bytes.fromhex(value)) != 32:
+        raise AnchorError(f"{field} must decode to 32 bytes")
+    return value
+
+
+def _require_signature(value: str, field: str) -> str:
+    if not isinstance(value, str) or not _HEX_SIG.fullmatch(value):
+        raise AnchorError(f"{field} must be lowercase hex")
+    if len(value) > MAX_SIGNATURE_HEX:
+        raise AnchorError(f"{field} is unreasonably long")
+    if len(value) % 2:
+        raise AnchorError(f"{field} must have an even number of hex characters")
+    return value
+
+
+def _require_int(value: int, field: str, minimum: int = 0) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise AnchorError(f"{field} must be an integer >= {minimum}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -68,31 +90,41 @@ class ModelRecord:
             _require_digest(getattr(self, name), name)
         if not self.code_commit:
             raise AnchorError("code_commit must not be empty")
-        if self.created_height < 0:
-            raise AnchorError("created_height must not be negative")
+        _require_int(self.created_height, "created_height")
         _require_digest(self.creator, "creator")
-        if self.signature:
-            _require_digest(self.signature, "signature")
+        _require_signature(self.signature, "signature")
 
-    def payload(self) -> dict:
-        return {
+    def body(self, *, include_signature: bool = True) -> dict:
+        payload = {
             "domain": "yuki-model-record/v1",
             "model_id": self.model_id,
             "parent_model_id": self.parent_model_id,
-            "weights_sha256": self.weights_sha256.lower(),
-            "config_digest": self.config_digest.lower(),
-            "corpus_manifest_sha256": self.corpus_manifest_sha256.lower(),
+            "weights_sha256": self.weights_sha256,
+            "config_digest": self.config_digest,
+            "corpus_manifest_sha256": self.corpus_manifest_sha256,
             "code_commit": self.code_commit,
-            "eval_digest": self.eval_digest.lower(),
-            "created_height": int(self.created_height),
-            "creator": self.creator.lower(),
-            "signature": self.signature.lower(),
+            "eval_digest": self.eval_digest,
+            "created_height": self.created_height,
+            "creator": self.creator,
         }
+        if include_signature:
+            payload["signature"] = self.signature
+        return payload
+
+    def payload(self) -> dict:
+        return self.body(include_signature=True)
+
+    def signing_payload(self) -> dict:
+        return self.body(include_signature=False)
+
+    def signing_digest(self) -> bytes:
+        return hashlib.sha256(canonical.tagged(
+            DOMAIN_MODEL_LEAF, canonical.canonical_json(self.signing_payload())
+        )).digest()
 
     def leaf(self) -> bytes:
         # Use the repository's RFC 6962 leaf hash so the standard inclusion
-        # verifier and the anchor root share exactly one tree convention.  The
-        # model domain is inside the canonical payload.
+        # verifier and the anchor root share exactly one tree convention.
         return merkle.leaf_hash(canonical.canonical_json(self.payload()))
 
     def digest(self) -> str:
@@ -116,12 +148,17 @@ class ModelTimeline:
         return tuple(self._records)
 
     def append(self, record: ModelRecord) -> int:
+        if not isinstance(record, ModelRecord):
+            raise AnchorError("record must be a ModelRecord")
         if record.model_id in self._by_id:
             raise AnchorError(f"duplicate model_id: {record.model_id}")
         if record.parent_model_id is not None:
             if record.parent_model_id not in self._by_id:
                 raise AnchorError(
                     f"unknown parent_model_id: {record.parent_model_id}")
+            parent = self._records[self._by_id[record.parent_model_id]]
+            if record.created_height < parent.created_height:
+                raise AnchorError("model height must not precede its parent")
         elif self._records:
             raise AnchorError("only the first model record may have no parent")
         index = len(self._records)
@@ -165,27 +202,39 @@ class ModelTimeline:
 
     def to_dict(self) -> dict:
         return {
-            "domain": "yuki-model-timeline/v1",
+            "domain": MODEL_TIMELINE_DOMAIN,
             "model_root": self.root_hex(),
             "records": [record.payload() for record in self._records],
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> "ModelTimeline":
+        if not isinstance(data, dict):
+            raise AnchorError("model timeline must be an object")
+        if data.get("domain") != MODEL_TIMELINE_DOMAIN:
+            raise AnchorError("unexpected model timeline domain")
+        raw_records = data.get("records")
+        if not isinstance(raw_records, list):
+            raise AnchorError("model timeline records must be a list")
         records = []
-        for item in data.get("records", []):
-            records.append(ModelRecord(
-                model_id=str(item["model_id"]),
-                parent_model_id=item.get("parent_model_id"),
-                weights_sha256=str(item["weights_sha256"]),
-                config_digest=str(item["config_digest"]),
-                corpus_manifest_sha256=str(item["corpus_manifest_sha256"]),
-                code_commit=str(item["code_commit"]),
-                eval_digest=str(item["eval_digest"]),
-                created_height=int(item["created_height"]),
-                creator=str(item["creator"]),
-                signature=str(item.get("signature", "")),
-            ))
+        for item in raw_records:
+            if not isinstance(item, dict):
+                raise AnchorError("each model record must be an object")
+            try:
+                records.append(ModelRecord(
+                    model_id=str(item["model_id"]),
+                    parent_model_id=item.get("parent_model_id"),
+                    weights_sha256=str(item["weights_sha256"]),
+                    config_digest=str(item["config_digest"]),
+                    corpus_manifest_sha256=str(item["corpus_manifest_sha256"]),
+                    code_commit=str(item["code_commit"]),
+                    eval_digest=str(item["eval_digest"]),
+                    created_height=item["created_height"],
+                    creator=str(item["creator"]),
+                    signature=str(item.get("signature", "")),
+                ))
+            except (KeyError, TypeError, ValueError) as exc:
+                raise AnchorError(f"invalid model record: {exc}") from exc
         timeline = cls(records)
         if "model_root" in data and timeline.root_hex() != data["model_root"]:
             raise AnchorError("model timeline root does not match records")
@@ -203,31 +252,28 @@ class CheckpointAnchor:
     created_at: int
 
     def __post_init__(self) -> None:
-        if self.chain_id < 0:
-            raise AnchorError("chain_id must not be negative")
-        if self.height < 0:
-            raise AnchorError("height must not be negative")
+        _require_int(self.chain_id, "chain_id")
+        _require_int(self.height, "height")
         for name in ("block_hash", "ledger_root", "model_root", "validator_set_hash"):
             _require_digest(getattr(self, name), name)
-        if self.created_at < 0:
-            raise AnchorError("created_at must not be negative")
+        _require_int(self.created_at, "created_at")
 
     def payload(self) -> dict:
         return {
             "domain": "yuki-checkpoint-anchor/v1",
-            "chain_id": int(self.chain_id),
-            "height": int(self.height),
-            "block_hash": self.block_hash.lower(),
-            "ledger_root": self.ledger_root.lower(),
-            "model_root": self.model_root.lower(),
-            "validator_set_hash": self.validator_set_hash.lower(),
-            "created_at": int(self.created_at),
+            "chain_id": self.chain_id,
+            "height": self.height,
+            "block_hash": self.block_hash,
+            "ledger_root": self.ledger_root,
+            "model_root": self.model_root,
+            "validator_set_hash": self.validator_set_hash,
+            "created_at": self.created_at,
         }
 
     def root(self) -> bytes:
-        return hashlib.sha256(
-            DOMAIN_ANCHOR + b"|" + canonical.canonical_json(self.payload())
-        ).digest()
+        return hashlib.sha256(canonical.tagged(
+            DOMAIN_ANCHOR, canonical.canonical_json(self.payload())
+        )).digest()
 
     def root_hex(self) -> str:
         return self.root().hex()
@@ -240,6 +286,19 @@ class AnchorBundle:
     anchor: CheckpointAnchor
     model_index: int | None = None
     model_proof: tuple[str, ...] = ()
+    timeline_size: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.anchor, CheckpointAnchor):
+            raise AnchorError("anchor must be a CheckpointAnchor")
+        if self.model_index is not None:
+            _require_int(self.model_index, "model_index")
+        if self.timeline_size is not None:
+            _require_int(self.timeline_size, "timeline_size")
+        if self.model_index is None and self.model_proof:
+            raise AnchorError("model proof requires a model index")
+        for item in self.model_proof:
+            _require_digest(item, "model_proof")
 
     def to_dict(self) -> dict:
         return {
@@ -248,6 +307,7 @@ class AnchorBundle:
             "anchor_root": self.anchor.root_hex(),
             "model_index": self.model_index,
             "model_proof": list(self.model_proof),
+            "timeline_size": self.timeline_size,
         }
 
 
@@ -263,6 +323,8 @@ def build_anchor(
     model_id: str | None = None,
 ) -> AnchorBundle:
     """Build a composite anchor and optional model inclusion proof."""
+    if not isinstance(timeline, ModelTimeline):
+        raise AnchorError("timeline must be a ModelTimeline")
     anchor = CheckpointAnchor(
         chain_id=chain_id,
         height=height,
@@ -273,22 +335,29 @@ def build_anchor(
         created_at=created_at,
     )
     if model_id is None:
-        return AnchorBundle(anchor=anchor)
+        return AnchorBundle(anchor=anchor, timeline_size=len(timeline))
     index = timeline.index_of(model_id)
     proof = timeline.proof(index)
     return AnchorBundle(
         anchor=anchor,
         model_index=index,
         model_proof=tuple(item.hex() for item in proof),
+        timeline_size=len(timeline),
     )
 
 
 def verify_bundle(bundle: AnchorBundle, timeline: ModelTimeline) -> bool:
+    if not isinstance(bundle, AnchorBundle) or not isinstance(timeline, ModelTimeline):
+        return False
     anchor = bundle.anchor
     if anchor.model_root != timeline.root_hex():
         return False
+    if bundle.timeline_size is not None and bundle.timeline_size != len(timeline):
+        return False
     if bundle.model_index is None:
-        return True
+        return not bundle.model_proof
+    if bundle.timeline_size != len(timeline):
+        return False
     try:
         proof = [bytes.fromhex(item) for item in bundle.model_proof]
     except ValueError:
@@ -297,4 +366,4 @@ def verify_bundle(bundle: AnchorBundle, timeline: ModelTimeline) -> bool:
 
 
 def bundle_json(bundle: AnchorBundle) -> str:
-    return json.dumps(bundle.to_dict(), sort_keys=True, separators=(",", ":"))
+    return canonical.canonical_json(bundle.to_dict()).decode("utf-8")

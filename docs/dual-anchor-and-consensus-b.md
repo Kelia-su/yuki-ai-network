@@ -10,11 +10,10 @@ connected to mainnet or to real Bitcoin transactions yet.
 
 ```text
 model_root   = Merkle root over append-only ModelRecord leaves
-anchor_root  = H(
-  "YUKI/checkpoint-anchor/v1" ||
-  chain_id || height || block_hash ||
-  ledger_root || model_root || validator_set_hash || created_at
-)
+anchor_root  = SHA256(canonical.tagged(
+  b"YUKI/checkpoint-anchor/v1",
+  canonical_json(anchor_payload)
+))
 ```
 
 The Bitcoin/OpenTimestamps proof is expected to cover `anchor_root`, not a raw
@@ -74,23 +73,32 @@ BlockHeader(
 )
 Transaction(tx_type, chain_id, nonce, sender, payload, signature)
 Block(header, transactions)
-Vote(validator, height, block_hash, round, phase, signature)
-CommitCertificate(height, block_hash, votes)
+Vote(chain_id, validator, height, block_hash, round, phase, signature)
+CommitCertificate(chain_id, height, round, block_hash, votes)
 ```
 
 `app_hash` binds both trees:
 
 ```text
-app_hash = H(ledger_root || model_root || params_hash)
+app_hash = SHA256(canonical.tagged(
+  b"YUKI/consensus/app/v1",
+  canonical_json({ledger_root, model_root, params_hash})
+))
 ```
 
-The transaction root is a Merkle root over transaction digests. Empty trees use
+The transaction root is an RFC 6962 Merkle root over canonical transaction
+bodies, so the repository's standard inclusion verifier applies. Empty trees use
 domain-separated empty roots.
 
-`CommitCertificate.has_threshold(n)` uses the 2/3 rule:
+Signatures are variable-length lowercase hex (Ed25519 and the 2,484-byte hybrid
+signature both fit). Signing preimages exclude `signature`; transaction ids and
+block ids also exclude their own signatures.
+
+`CommitCertificate.has_threshold(n, validator_set)` uses a strict > 2/3 rule over
+unique validators from the certificate's chain, height and round:
 
 ```text
-precommits >= ceil(2n/3)
+unique precommits > floor(2n/3)
 ```
 
 These are data contracts and tests only. There is **no P2P transport, mempool,

@@ -8,12 +8,20 @@ accepted.  The fields here are the ones Phase 0 must freeze:
 * ``app_hash`` over both trees
 * transaction root
 * validator-set hash and finality certificate
+
+Hex fields are strict lowercase; signatures are variable-length lowercase hex
+(Ed25519 and the 2,484-byte hybrid signature both fit) rather than 32-byte
+digests.  Signing preimages exclude ``signature`` to avoid signature
+malleability and circular signing.
 """
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
-from typing import Any, Iterable, Mapping
+import json
+import re
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any, Iterable, Mapping, Sequence
 
 from .. import canonical, merkle
 
@@ -21,8 +29,12 @@ DOMAIN_BLOCK = b"YUKI/consensus/block/v1"
 DOMAIN_TX = b"YUKI/consensus/tx/v1"
 DOMAIN_VOTE = b"YUKI/consensus/vote/v1"
 DOMAIN_EMPTY_TX_ROOT = b"YUKI/consensus/empty-tx-root/v1"
+MAX_SIGNATURE_HEX = 16384
 
-EMPTY_TX_ROOT = hashlib.sha256(DOMAIN_EMPTY_TX_ROOT).digest()
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_HEX_SIG = re.compile(r"^[0-9a-f]*$")
+EMPTY_TX_ROOT = hashlib.sha256(
+    canonical.tagged(DOMAIN_EMPTY_TX_ROOT, b"empty")).digest()
 
 
 class ConsensusError(ValueError):
@@ -30,14 +42,33 @@ class ConsensusError(ValueError):
 
 
 def _digest(value: str, field: str) -> str:
-    text = str(value)
-    if len(text) != 64:
-        raise ConsensusError(f"{field} must be a 64-character hex digest")
-    try:
-        bytes.fromhex(text)
-    except ValueError as exc:
-        raise ConsensusError(f"{field} must be valid hex") from exc
-    return text.lower()
+    if not isinstance(value, str) or not _HEX64.fullmatch(value):
+        raise ConsensusError(f"{field} must be exactly 64 lowercase hex characters")
+    if len(bytes.fromhex(value)) != 32:
+        raise ConsensusError(f"{field} must decode to 32 bytes")
+    return value
+
+
+def _signature(value: str, field: str) -> str:
+    if not isinstance(value, str) or not _HEX_SIG.fullmatch(value):
+        raise ConsensusError(f"{field} must be lowercase hex")
+    if len(value) % 2 or len(value) > MAX_SIGNATURE_HEX:
+        raise ConsensusError(f"{field} has an invalid signature length")
+    return value
+
+
+def _integer(value: int, field: str, minimum: int = 0) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ConsensusError(f"{field} must be an integer >= {minimum}")
+    return value
+
+
+def _freeze_json(value: Mapping[str, Any]) -> tuple[Mapping[str, Any], bytes]:
+    if not isinstance(value, Mapping):
+        raise ConsensusError("payload must be a mapping")
+    encoded = canonical.canonical_json(dict(value))
+    parsed = json.loads(encoded)
+    return MappingProxyType(parsed), encoded
 
 
 @dataclass(frozen=True)
@@ -48,33 +79,43 @@ class Transaction:
     sender: str
     payload: Mapping[str, Any]
     signature: str = ""
+    _payload_json: bytes = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.tx_type:
             raise ConsensusError("tx_type must not be empty")
-        if self.chain_id < 0 or self.nonce < 0:
-            raise ConsensusError("chain_id and nonce must not be negative")
+        _integer(self.chain_id, "chain_id")
+        _integer(self.nonce, "nonce")
         _digest(self.sender, "sender")
-        if not isinstance(self.payload, Mapping):
-            raise ConsensusError("payload must be a mapping")
-        if self.signature:
-            _digest(self.signature, "signature")
+        _signature(self.signature, "signature")
+        frozen, encoded = _freeze_json(self.payload)
+        object.__setattr__(self, "payload", frozen)
+        object.__setattr__(self, "_payload_json", encoded)
 
     def body(self) -> dict:
         return {
             "domain": "yuki-consensus-tx/v1",
             "tx_type": self.tx_type,
-            "chain_id": int(self.chain_id),
-            "nonce": int(self.nonce),
-            "sender": self.sender.lower(),
-            "payload": dict(self.payload),
-            "signature": self.signature.lower(),
+            "chain_id": self.chain_id,
+            "nonce": self.nonce,
+            "sender": self.sender,
+            "payload": json.loads(self._payload_json),
+            "signature": self.signature,
         }
 
+    def signing_payload(self) -> dict:
+        body = self.body()
+        body.pop("signature", None)
+        return body
+
+    def signing_digest(self) -> bytes:
+        return hashlib.sha256(canonical.tagged(
+            DOMAIN_TX, canonical.canonical_json(self.signing_payload())
+        )).digest()
+
     def digest(self) -> bytes:
-        return hashlib.sha256(
-            DOMAIN_TX + b"|" + canonical.canonical_json(self.body())
-        ).digest()
+        # Transaction id excludes the signature so it is not malleable.
+        return self.signing_digest()
 
     def digest_hex(self) -> str:
         return self.digest().hex()
@@ -84,7 +125,10 @@ def block_tx_root(transactions: Iterable[Transaction]) -> bytes:
     items = list(transactions)
     if not items:
         return EMPTY_TX_ROOT
-    return merkle.root([tx.digest() for tx in items])
+    if any(not isinstance(tx, Transaction) for tx in items):
+        raise ConsensusError("transactions must contain Transaction objects")
+    return merkle.root_of_data(
+        [canonical.canonical_json(tx.body()) for tx in items])
 
 
 @dataclass(frozen=True)
@@ -104,38 +148,55 @@ class BlockHeader:
     signature: str = ""
 
     def __post_init__(self) -> None:
-        if self.version < 1:
-            raise ConsensusError("version must be positive")
-        if self.chain_id < 0 or self.height < 0 or self.timestamp < 0:
-            raise ConsensusError("chain_id, height and timestamp must not be negative")
+        _integer(self.version, "version", 1)
+        _integer(self.chain_id, "chain_id")
+        _integer(self.height, "height")
+        _integer(self.timestamp, "timestamp")
         for name in ("previous_hash", "app_hash", "ledger_root", "model_root",
                      "params_hash", "tx_root", "proposer", "validator_set_hash"):
             _digest(getattr(self, name), name)
-        if self.signature:
-            _digest(self.signature, "signature")
+        _signature(self.signature, "signature")
+        # Imported lazily to keep the package import graph acyclic.
+        from .state import AppState
+        expected = AppState(
+            self.ledger_root, self.model_root, self.params_hash).digest_hex()
+        if self.app_hash != expected:
+            raise ConsensusError("app_hash does not match the three state roots")
+
+    def body(self, *, include_signature: bool = True) -> dict:
+        payload = {
+            "domain": "yuki-consensus-block-header/v1",
+            "version": self.version,
+            "chain_id": self.chain_id,
+            "height": self.height,
+            "previous_hash": self.previous_hash,
+            "app_hash": self.app_hash,
+            "ledger_root": self.ledger_root,
+            "model_root": self.model_root,
+            "params_hash": self.params_hash,
+            "tx_root": self.tx_root,
+            "timestamp": self.timestamp,
+            "proposer": self.proposer,
+            "validator_set_hash": self.validator_set_hash,
+        }
+        if include_signature:
+            payload["signature"] = self.signature
+        return payload
 
     def payload(self) -> dict:
-        return {
-            "domain": "yuki-consensus-block-header/v1",
-            "version": int(self.version),
-            "chain_id": int(self.chain_id),
-            "height": int(self.height),
-            "previous_hash": self.previous_hash.lower(),
-            "app_hash": self.app_hash.lower(),
-            "ledger_root": self.ledger_root.lower(),
-            "model_root": self.model_root.lower(),
-            "params_hash": self.params_hash.lower(),
-            "tx_root": self.tx_root.lower(),
-            "timestamp": int(self.timestamp),
-            "proposer": self.proposer.lower(),
-            "validator_set_hash": self.validator_set_hash.lower(),
-            "signature": self.signature.lower(),
-        }
+        return self.body(include_signature=True)
+
+    def signing_payload(self) -> dict:
+        return self.body(include_signature=False)
+
+    def signing_digest(self) -> bytes:
+        return self.hash()
 
     def hash(self) -> bytes:
-        return hashlib.sha256(
-            DOMAIN_BLOCK + b"|" + canonical.canonical_json(self.payload())
-        ).digest()
+        # Block id excludes its own signature; the signature signs this digest.
+        return hashlib.sha256(canonical.tagged(
+            DOMAIN_BLOCK, canonical.canonical_json(self.signing_payload())
+        )).digest()
 
     def hash_hex(self) -> str:
         return self.hash().hex()
@@ -147,7 +208,13 @@ class Block:
     transactions: tuple[Transaction, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.header.tx_root != block_tx_root(self.transactions).hex():
+        if not isinstance(self.header, BlockHeader):
+            raise ConsensusError("header must be a BlockHeader")
+        transactions = tuple(self.transactions)
+        if any(not isinstance(tx, Transaction) for tx in transactions):
+            raise ConsensusError("transactions must contain Transaction objects")
+        object.__setattr__(self, "transactions", transactions)
+        if self.header.tx_root != block_tx_root(transactions).hex():
             raise ConsensusError("header tx_root does not match transactions")
 
     def to_dict(self) -> dict:
@@ -159,6 +226,7 @@ class Block:
 
 @dataclass(frozen=True)
 class Vote:
+    chain_id: int
     validator: str
     height: int
     block_hash: str
@@ -167,45 +235,83 @@ class Vote:
     signature: str
 
     def __post_init__(self) -> None:
+        _integer(self.chain_id, "chain_id")
         _digest(self.validator, "validator")
         _digest(self.block_hash, "block_hash")
-        _digest(self.signature, "signature")
-        if self.height < 0 or self.round < 0:
-            raise ConsensusError("height and round must not be negative")
+        _integer(self.height, "height")
+        _integer(self.round, "round")
+        _signature(self.signature, "signature")
         if self.phase not in ("prevote", "precommit"):
             raise ConsensusError("phase must be prevote or precommit")
 
+    def body(self) -> dict:
+        return {
+            "domain": "yuki-consensus-vote/v1",
+            "chain_id": self.chain_id,
+            "validator": self.validator,
+            "height": self.height,
+            "block_hash": self.block_hash,
+            "round": self.round,
+            "phase": self.phase,
+        }
+
+    def signing_digest(self) -> bytes:
+        return hashlib.sha256(canonical.tagged(
+            DOMAIN_VOTE, canonical.canonical_json(self.body())
+        )).digest()
+
     def digest(self) -> bytes:
-        return hashlib.sha256(
-            DOMAIN_VOTE + b"|" + canonical.canonical_json({
-                "validator": self.validator.lower(),
-                "height": int(self.height),
-                "block_hash": self.block_hash.lower(),
-                "round": int(self.round),
-                "phase": self.phase,
-                "signature": self.signature.lower(),
-            })
-        ).digest()
+        return self.signing_digest()
 
 
 @dataclass(frozen=True)
 class CommitCertificate:
+    chain_id: int
     height: int
+    round: int
     block_hash: str
     votes: tuple[Vote, ...]
 
     def __post_init__(self) -> None:
+        _integer(self.chain_id, "chain_id")
+        _integer(self.height, "height")
+        _integer(self.round, "round")
         _digest(self.block_hash, "block_hash")
-        if self.height < 0:
-            raise ConsensusError("height must not be negative")
+        votes = tuple(self.votes)
+        if any(not isinstance(vote, Vote) for vote in votes):
+            raise ConsensusError("votes must contain Vote objects")
+        object.__setattr__(self, "votes", votes)
 
     @property
     def precommits(self) -> tuple[Vote, ...]:
-        return tuple(v for v in self.votes if v.phase == "precommit"
-                     and v.height == self.height
-                     and v.block_hash.lower() == self.block_hash.lower())
+        return tuple(
+            vote for vote in self.votes
+            if vote.phase == "precommit"
+            and vote.chain_id == self.chain_id
+            and vote.height == self.height
+            and vote.round == self.round
+            and vote.block_hash == self.block_hash
+        )
 
-    def has_threshold(self, total_validators: int) -> bool:
+    def has_threshold(self, total_validators: int,
+                      validator_set: Sequence[str] | None = None) -> bool:
+        """Strict > 2/3 precommit threshold over unique validators.
+
+        Duplicate votes and votes from other rounds/chains/heights do not count.
+        The caller should verify each signature and pass the current validator
+        set; this scaffold does not perform cryptographic verification.
+        """
+        if isinstance(total_validators, bool) or not isinstance(total_validators, int):
+            return False
         if total_validators <= 0:
             return False
-        return len(self.precommits) >= (2 * total_validators + 2) // 3
+        allowed = None
+        if validator_set is not None:
+            allowed = {str(item) for item in validator_set}
+            if len(allowed) != total_validators:
+                return False
+        validators = {
+            vote.validator for vote in self.precommits
+            if allowed is None or vote.validator in allowed
+        }
+        return len(validators) > (2 * total_validators) // 3

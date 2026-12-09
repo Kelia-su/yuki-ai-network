@@ -1,18 +1,20 @@
 """App-state roots for the native consensus scaffold.
 
-The full ledger state is intentionally represented by a root, not by a dict of
-all tables.  A future implementation supplies a canonical state encoder; this
-module only freezes the composition rule so block headers cannot silently omit
-either the ledger or the model timeline.
+The full ledger state is represented by a root, not by a dict of all tables.  A
+future implementation supplies a canonical state encoder; this module freezes
+the composition rule so block headers cannot silently omit either the ledger or
+the model timeline.
 """
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 
 from .. import canonical
 
 DOMAIN_APP = b"YUKI/consensus/app/v1"
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
 class StateError(ValueError):
@@ -24,14 +26,11 @@ def _root(value: bytes | str, field: str) -> str:
         if len(value) != 32:
             raise StateError(f"{field} must be 32 bytes")
         return value.hex()
-    text = str(value)
-    if len(text) != 64:
-        raise StateError(f"{field} must be a 64-character hex digest")
-    try:
-        bytes.fromhex(text)
-    except ValueError as exc:
-        raise StateError(f"{field} must be valid hex") from exc
-    return text.lower()
+    if not isinstance(value, str) or not _HEX64.fullmatch(value):
+        raise StateError(f"{field} must be 64 lowercase hex characters")
+    if len(bytes.fromhex(value)) != 32:
+        raise StateError(f"{field} must decode to 32 bytes")
+    return value
 
 
 @dataclass(frozen=True)
@@ -54,9 +53,9 @@ class AppState:
         }
 
     def digest(self) -> bytes:
-        return hashlib.sha256(
-            DOMAIN_APP + b"|" + canonical.canonical_json(self.payload())
-        ).digest()
+        return hashlib.sha256(canonical.tagged(
+            DOMAIN_APP, canonical.canonical_json(self.payload())
+        )).digest()
 
     def digest_hex(self) -> str:
         return self.digest().hex()
