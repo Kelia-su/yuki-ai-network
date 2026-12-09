@@ -4,7 +4,7 @@ Three categories, kept separate on purpose.  A feature that exists but has not
 been exercised end to end does not belong in the first category, and a research
 question does not belong in the second.
 
-Current baseline: commit `76d3b90`. The working tree is clean and
+Current baseline: commit `e82494a`. The working tree is clean and
 `pyflakes src scripts tests` reports nothing.
 
 Current suite (2026-12-09): **520 passed in 244 seconds**, single-host CPU,
