@@ -93,27 +93,35 @@ from a directly connected peer only; each certificate is verified before apply.
 
 ## Native state commitment
 
-`src/yuki/native_state.py` now computes a deterministic Merkle root over the
-native consensus tables (registry/node state, works, rewards, treasury/founder
-payouts, audit pools, bonds, bans, challenges, disputes, and related state).
+`src/yuki/native_state.py` computes a deterministic Merkle root over the native
+consensus tables (registry/node state, works, rewards, treasury/founder payouts,
+audit pools, bonds, bans, challenges, disputes, and related state).
 `NativeNode.state_commitment()` exposes it and `status()`/`reconcile()` report
 it.
 
-This root is **not yet in the v2 native block header**. It is the state-root
-input for the next block-version migration; the current testnode's block format
-is unchanged.
+Native block **v3** now carries:
+
+```text
+version = 3
+state_root      (registry snapshot, retained)
+ledger_root     (native_state commitment after state updates)
+model_root      (empty model root until the model timeline is wired)
+params_hash     (network + chain id + producer)
+app_hash        (ledger_root + model_root + params_hash)
+```
+
+Schema version 12 adds the commitment columns. Existing v2 blocks remain
+parseable and verifiable through the v2 domain and signature context; new blocks
+are v3. Genesis is v3.
 
 ## Next integration steps
 
-1. Put `state_commitment()` plus `model_root` into a new native block header
-   version and replay old blocks through a migration path.
-2. Add `model_root`/`anchor_root` to the native block header (or migrate the
-   prototype into `NativeNode`).
-3. Replace test signatures with the project hybrid signature suite and verify
+1. Replace test signatures with the project hybrid signature suite and verify
    votes before tallying.
-4. Persist height/round/vote state and add double-sign protection.
-5. Add round timeouts/view change; then TLS and peer authentication.
-6. Add genesis/snapshot sync and adversarial partition tests.
+2. Persist height/round/vote state and add double-sign protection.
+3. Add round timeouts/view change; then TLS and peer authentication.
+4. Add genesis/snapshot sync and adversarial partition tests.
+5. Feed the model timeline root into `model_root` instead of the empty root.
 
 Do not call this a live decentralized network. It is a runnable skeleton that
 proves the local four-validator path and its failure boundaries.
