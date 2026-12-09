@@ -1,13 +1,13 @@
-# Status: what works, what is pending, what is research
+﻿# Status: what works, what is pending, what is research
 
 Three categories, kept separate on purpose.  A feature that exists but has not
 been exercised end to end does not belong in the first category, and a research
 question does not belong in the second.
 
-Current baseline: commit `c5d0d1c`. The working tree is clean and
+Current baseline: commit `b05a14a`. The working tree is clean and
 `pyflakes src scripts tests` reports nothing.
 
-Current suite (2026-12-09): **519 passed in 229 seconds**, single-host CPU,
+Current suite (2026-12-09): **519 passed in 217 seconds**, single-host CPU,
 temporary files on local D:. CI runs the same command on every push; the last code-bearing
 commit before this documentation update was green.
 
@@ -60,11 +60,11 @@ No public network or mainnet was deployed. See IMPLEMENTATION section 13.
 ## 1. Implemented and verified
 
 Each row names the behaviour, the commit that introduced it, the test evidence,
-and — importantly — the scope within which it was verified.
+and 鈥?importantly 鈥?the scope within which it was verified.
 
 | Feature | Commit | Test evidence | Verified scope |
 | --- | --- | --- | --- |
-| Eight-decimal→twelve-decimal amounts, `floor8` kept as alias | `c3a4640` | 7 assertions rewritten; 177 tests green at the time | Exact `Decimal`, no float paths |
+| Eight-decimal鈫抰welve-decimal amounts, `floor8` kept as alias | `c3a4640` | 7 assertions rewritten; 177 tests green at the time | Exact `Decimal`, no float paths |
 | 181-month issuance schedule reproduces Table 7 (10 rows, total 1,474,077.51850486 at 8 dp) | `0fa36be` ancestors, tests added earlier | `tests/test_issuance.py` | Arithmetic only; no chain |
 | Pool settlement: 1% fee, floor, ineligible stays in denominator | earlier | `tests/test_settlement.py` (17) | Single process |
 | Merkle inclusion proofs over allocations | earlier | `test_every_proof_verifies`, tamper tests | RFC 6962 shape, verified locally |
@@ -73,19 +73,19 @@ and — importantly — the scope within which it was verified.
 | Content-addressed shards and manifests | `0fa36be` | `test_shards.py` (11) | Local directory backend |
 | Lease + fencing task queue | `97ce204` | `test_taskqueue.py` (10) | In-process scheduler |
 | Pull protocol: worker claims work | `36cdbbc` | `test_*` + `scripts/pull_round.py` run (12/12 tasks, 0 stale acks) | Two machines, LAN |
-| Resident worker with warm-up | `e628e75` | measured: max/p50 11.3x → 1.10x; 87k tok/s | Two GPUs |
+| Resident worker with warm-up | `e628e75` | measured: max/p50 11.3x 鈫?1.10x; 87k tok/s | Two GPUs |
 | LoRA + low-frequency sync | `115b9b1` | adapter norm grows, merged eval decreases monotonically | Small numpy model |
-| Cross-device ε: small model 0, 4096-wide 1.9e-9 | `3f81450`, `a6afa5f` | `scripts/epsilon_probe.py`, `epsilon_large.py` | 3070 vs 5060 only |
+| Cross-device 蔚: small model 0, 4096-wide 1.9e-9 | `3f81450`, `a6afa5f` | `scripts/epsilon_probe.py`, `epsilon_large.py` | 3070 vs 5060 only |
 | Split-K divergence 1.8e-3 at extreme aspect ratios | `89863d8` | `scripts/splitk_probe.py` | Two consumer GPUs |
 | Block headers with hash chain | `c3a4640` | `test_chain.py` | 100 blocks/day, 864 s |
 | Producer hybrid signature on headers | `08b997c`, `dc78357` | serialisation round-trip, wrong-key, tamper | Single producer |
 | Header persistence and 7-day finality | `51a1421` | `test_blockstore.py` (6) | JSONL, derived finality |
 | Day budget enforcement (`cap_override` + `DayBudget`) | `b441ea8` | window cap vs day cap, overspend refused | Single process |
-| Signed share acceptance over HTTP | `e5ae3c3` | forged signer → HTTP 400 | Demo server |
-| Audit: task lock, full replay, element-wise tolerance | `fc077ce` | `test_audit.py` (10) | 60–120 step numpy task |
+| Signed share acceptance over HTTP | `e5ae3c3` | forged signer 鈫?HTTP 400 | Demo server |
+| Audit: task lock, full replay, element-wise tolerance | `fc077ce` | `test_audit.py` (10) | 60鈥?20 step numpy task |
 | Four injected attacks all caught, zero false positives | `ad083dd` | fewer steps 2.1e-1, wrong shard 3.3e-1, stale 2.8e-1, 1e-3 perturbation | Same workload |
 | Payout gated on audit + 4-block confirmation | `ab7b297` | `test_credits.py` (8) | In-process ledger |
-| End-to-end pipeline (share → audit → credit → available) | `7eb1843` | `scripts/pipeline_demo.py` output | Two simulated miners |
+| End-to-end pipeline (share 鈫?audit 鈫?credit 鈫?available) | `7eb1843` | `scripts/pipeline_demo.py` output | Two simulated miners |
 | Deltas moved to artefact store (share carries an id) | `fa0f0b7` | same pipeline, digest mismatch refused | Local store |
 
 **What "verified" means here.** Every row was executed on this machine, with the
@@ -101,11 +101,11 @@ all three now have a regression test.
 
 | Defect | Symptom before the fix | Fix | Evidence after |
 | --- | --- | --- | --- |
-| Task spec not locked | Submit a 10-step task, call `audit()` with a 1-step spec under the same task id → `audited_pass` | `submit()` pins `spec.digest`; `audit()` raises on mismatch (`94f57d9`) | `test_spec_cannot_be_swapped_between_submission_and_audit` |
+| Task spec not locked | Submit a 10-step task, call `audit()` with a 1-step spec under the same task id 鈫?`audited_pass` | `submit()` pins `spec.digest`; `audit()` raises on mismatch (`94f57d9`) | `test_spec_cannot_be_swapped_between_submission_and_audit` |
 | Submission held by reference | Mutating the array after a pass left it settleable | private snapshot at submit, snapshot compared at audit, both digests re-checked in `settle_eligible()` (`94f57d9`) | `test_mutating_parameters_after_audit_revokes_eligibility` |
 | HTTP flow bypassed the audit gate | `share_pool_demo.py` settled verified shares directly, then marked them confirmed by hand | `pipeline_demo.py` goes through `Auditor` and `CreditLedger` (`7eb1843`) | 60-step share passes at 0.0, 40-step fails at 3.7e-1, credit available only at block 4 |
 | One credit per block | Second `credit()` in block 0 raised "expected block 1" | `advance()` separated from `credit()`; empty blocks still confirm (`94f57d9`) | `test_several_credits_in_one_block`, `test_empty_block_still_confirms` |
-| Reorg left confirmations behind | Block-0 credit stayed available after rewinding to height 2: `revert_from()` removed the credits of deleted blocks but never re-tested the surviving ones against the four-block rule | confirmations are recomputed from the current height for every credit, so growing and shrinking the chain agree (`a66afdd`) | `test_reorg_removes_confirmation_of_surviving_credits`: available 10 → rewind → 0 (still pending) → regrow → 10 |
+| Reorg left confirmations behind | Block-0 credit stayed available after rewinding to height 2: `revert_from()` removed the credits of deleted blocks but never re-tested the surviving ones against the four-block rule | confirmations are recomputed from the current height for every credit, so growing and shrinking the chain agree (`a66afdd`) | `test_reorg_removes_confirmation_of_surviving_credits`: available 10 鈫?rewind 鈫?0 (still pending) 鈫?regrow 鈫?10 |
 | Demo credited a fixed amount | The pipeline credited `5` YUKI per audited account, so it proved ordering but not the money | events built from verified token totals, block budget from `DayBudget`, real manifest frozen, credits taken from each allocation (`a66afdd`) | block budget 10.0000, denominator 720, honest 9.90 / treasury 0.10, lazy 0.00 |
 
 The later pipeline rewrite uses `Decimal` for budget and settlement handling.
@@ -159,7 +159,7 @@ interchangeable and should be pursued separately:
 | **Execution matched the task** | The computation followed the specified steps from the specified baseline and data | Requires proving a data-dependent execution trace; cost grows with steps |
 | **Compute was actually spent** | The participant really performed a quantity of work | Closest to proof-of-work; least useful for training quality, since wasted work also qualifies |
 
-The whitepaper's §6 discussion maps to the second row; the first is what the
+The whitepaper's 搂6 discussion maps to the second row; the first is what the
 audit loop already approximates by recomputation; the third is what a mining
 market would naturally reward and is arguably the least valuable of the three to
 prove. Until one of these is chosen, "verified training" should not be claimed
@@ -171,3 +171,4 @@ in any public material.
 
 No live network, no value, no users, no independent security review, no legal
 entity, no real training corpus, no consensus. Test YUKI has no value.
+
