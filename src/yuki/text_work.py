@@ -57,9 +57,58 @@ EVIDENCE_MAGIC = b"YUKI/text-work-evidence/v1\n"
 DOMAIN = b"YUKI/v2/text-work"
 AUDIT_MODE = "audit_all_cpu_test"
 #: Global Delta-W guard.  Element-wise rtol/atol remains the primary check;
-#: these catch a uniformly scaled or directionally wrong delta.
+#: these catch a uniformly scaled or directionally wrong delta.  The CPU values
+#: are the calibrated defaults; GPU values are provisional and must be replaced
+#: by measured same-backend distributions before production.
 MAX_DELTA_RELATIVE_L2 = 1e-5
 MIN_DELTA_COSINE = 0.9999
+_CUDA_DELTA_RELATIVE_L2 = 1e-4
+_CUDA_DELTA_COSINE = 0.999
+
+
+@dataclass(frozen=True)
+class DeltaTolerance:
+    max_relative_l2: float
+    min_cosine: float
+
+
+def delta_tolerance_for_backend(
+    backend: Mapping[str, Any] | None,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> DeltaTolerance:
+    """Select the global Delta-W guard for a backend fingerprint.
+
+    CPU defaults stay at the stricter measured values.  CUDA defaults are
+    deliberately provisional: same-GPU replay differs by driver, cuBLAS and
+    attention backend, so the values must be recalibrated from honest samples
+    before they are treated as production thresholds.
+
+    ``YUKI_DELTA_RELATIVE_L2`` and ``YUKI_DELTA_COSINE`` override both defaults
+    for a deployment; invalid values raise ``TextWorkError``.
+    """
+    env = os.environ if environ is None else environ
+    device = str((backend or {}).get("device", "cpu")).lower()
+    if device == "cuda":
+        relative_l2 = _CUDA_DELTA_RELATIVE_L2
+        cosine = _CUDA_DELTA_COSINE
+    else:
+        relative_l2 = MAX_DELTA_RELATIVE_L2
+        cosine = MIN_DELTA_COSINE
+    raw_relative = env.get("YUKI_DELTA_RELATIVE_L2")
+    raw_cosine = env.get("YUKI_DELTA_COSINE")
+    try:
+        if raw_relative is not None:
+            relative_l2 = float(raw_relative)
+        if raw_cosine is not None:
+            cosine = float(raw_cosine)
+    except (TypeError, ValueError) as exc:
+        raise TextWorkError("delta tolerance environment value is not a float") from exc
+    if not math.isfinite(relative_l2) or relative_l2 <= 0:
+        raise TextWorkError("relative-L2 tolerance must be a positive finite number")
+    if not math.isfinite(cosine) or not 0 < cosine <= 1:
+        raise TextWorkError("cosine tolerance must be in (0, 1]")
+    return DeltaTolerance(relative_l2, cosine)
 
 
 class TextWorkError(ValueError):
@@ -850,6 +899,7 @@ def audit_worker_result(
             f"{recorded_backend.get('device')} ({recorded_backend.get('device_name')}) "
             f"but this auditor runs {expected_backend.get('device')} "
             f"({expected_backend.get('device_name')}); refusing to replay")
+    delta_tolerance = delta_tolerance_for_backend(recorded_backend)
     worker_checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
     if not _is_digest(worker_checkpoint_sha):
         raise TextWorkError("evidence has no valid result checkpoint digest")
@@ -930,8 +980,8 @@ def audit_worker_result(
         )
         model_ok, _, model_reason = audit.compare(
             submitted_delta, worker_delta, rtol=rtol, atol=atol,
-            max_relative_l2=MAX_DELTA_RELATIVE_L2,
-            min_cosine=MIN_DELTA_COSINE,
+            max_relative_l2=delta_tolerance.max_relative_l2,
+            min_cosine=delta_tolerance.min_cosine,
         )
         if not model_ok:
             return _failed_audit(
@@ -972,8 +1022,8 @@ def audit_worker_result(
     recomputed_digest = audit.delta_digest(recomputed_delta)
     passed, stats, reason = audit.compare(
         submitted_delta, recomputed_delta, rtol=rtol, atol=atol,
-        max_relative_l2=MAX_DELTA_RELATIVE_L2,
-        min_cosine=MIN_DELTA_COSINE,
+        max_relative_l2=delta_tolerance.max_relative_l2,
+        min_cosine=delta_tolerance.min_cosine,
     )
     if passed and not any(float(np.any(array != 0.0)) for array in recomputed_delta.values()):
         passed = False

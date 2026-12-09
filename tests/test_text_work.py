@@ -30,6 +30,26 @@ from yuki.native_node import (
 )
 
 
+def test_delta_tolerance_is_selected_by_backend_and_can_be_overridden():
+    cpu = text_work.delta_tolerance_for_backend({"device": "cpu"}, environ={})
+    cuda = text_work.delta_tolerance_for_backend({"device": "cuda"}, environ={})
+    assert cpu.max_relative_l2 == text_work.MAX_DELTA_RELATIVE_L2
+    assert cpu.min_cosine == text_work.MIN_DELTA_COSINE
+    assert cuda.max_relative_l2 > cpu.max_relative_l2
+    assert cuda.min_cosine <= cpu.min_cosine
+
+    custom = text_work.delta_tolerance_for_backend(
+        {"device": "cuda"},
+        environ={"YUKI_DELTA_RELATIVE_L2": "2e-4", "YUKI_DELTA_COSINE": "0.9995"},
+    )
+    assert custom.max_relative_l2 == 2e-4
+    assert custom.min_cosine == 0.9995
+
+    with pytest.raises(text_work.TextWorkError):
+        text_work.delta_tolerance_for_backend(
+            {"device": "cpu"}, environ={"YUKI_DELTA_RELATIVE_L2": "bad"})
+
+
 def register(node, key_pair):
     message = registration_message(
         key_pair.public_key,
