@@ -67,8 +67,11 @@ def _integer(value: int, field: str, minimum: int = 0,
 
 def _freeze_value(value: Any) -> Any:
     if isinstance(value, Mapping):
+        for key in value:
+            if not isinstance(key, str):
+                raise ConsensusError("payload keys must be strings")
         return MappingProxyType({
-            str(key): _freeze_value(item) for key, item in value.items()
+            key: _freeze_value(item) for key, item in value.items()
         })
     if isinstance(value, (list, tuple)):
         return tuple(_freeze_value(item) for item in value)
@@ -77,7 +80,10 @@ def _freeze_value(value: Any) -> Any:
 
 def _thaw_value(value: Any) -> Any:
     if isinstance(value, Mapping):
-        return {str(key): _thaw_value(item) for key, item in value.items()}
+        for key in value:
+            if not isinstance(key, str):
+                raise ConsensusError("payload keys must be strings")
+        return {key: _thaw_value(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_thaw_value(item) for item in value]
     return value

@@ -113,28 +113,38 @@ class ConsensusNode:
             response = await client.request({"type": "GET_BLOCKS", "from": start})
             if response.get("type") != "BLOCKS":
                 raise NodeError(f"peer returned {response.get('type')!r}")
-            blocks = response.get("blocks", [])
-            certs = response.get("certificates", [])
+            blocks = response.get("blocks")
+            certs = response.get("certificates")
+            if not isinstance(blocks, list) or not isinstance(certs, list):
+                raise NodeError("peer returned malformed block/certificate lists")
             if len(blocks) != len(certs):
                 raise NodeError("peer returned mismatched blocks/certificates")
+            if len(blocks) > self.max_sync_blocks:
+                raise NodeError("peer returned too many blocks")
             if not blocks:
                 break
-            async with self._lock:
-                for raw_block, raw_cert in zip(blocks, certs):
-                    block = Block.from_dict(raw_block)
-                    if block.header.height <= self.chain.head.header.height:
-                        continue
-                    if block.header.height == 0:
-                        raise NodeError("peer returned a second genesis")
-                    cert = CommitCertificate.from_dict(raw_cert)
-                    self._verify_certificate(cert, block)
-                    self.chain.apply_block(block)
-                    self._certificates[block.header.height] = cert
-                    self._committed_height = block.header.height
-                    applied += 1
-                if applied:
+            batch_applied = 0
+            try:
+                async with self._lock:
+                    for raw_block, raw_cert in zip(blocks, certs):
+                        block = Block.from_dict(raw_block)
+                        expected = self.chain.head.header.height + 1
+                        if block.header.height != expected:
+                            raise NodeError(
+                                f"non-contiguous sync block: {block.header.height} != {expected}")
+                        cert = CommitCertificate.from_dict(raw_cert)
+                        self._verify_certificate(cert, block)
+                        self.chain.apply_block(block)
+                        self._certificates[block.header.height] = cert
+                        self._committed_height = block.header.height
+                        batch_applied += 1
+                        applied += 1
+            finally:
+                if batch_applied:
                     self._reset_engine(self.chain.head.header.height + 1, 0)
-            start = max(start, self.chain.head.header.height + 1)
+            if batch_applied == 0:
+                raise NodeError("peer made no sync progress")
+            start = self.chain.head.header.height + 1
             if len(blocks) < self.max_sync_blocks:
                 break
         return applied
@@ -222,6 +232,13 @@ class ConsensusNode:
             if block.header.height <= self.chain.head.header.height:
                 return
             if block.header.height > self._engine.height:
+                if (block.header.height > self._engine.height + 1
+                        or block.header.chain_id != self.chain.params.chain_id
+                        or block.header.proposer != self._engine.proposer(
+                            block.header.height, 0)
+                        or block.header.height in self._pending_proposals
+                        or len(self._pending_proposals) >= 2):
+                    return
                 self._pending_proposals[block.header.height] = block
                 return
             if self._engine.proposal is not None:
@@ -345,7 +362,15 @@ class ConsensusNode:
                 len(self.chain.params.validators),
                 self.chain.params.validators):
             raise NodeError("certificate lacks a 2/3 precommit quorum")
-        for vote in certificate.precommits:
+        precommits = certificate.precommits
+        if len(certificate.votes) != len(precommits):
+            raise NodeError("certificate contains unrelated votes")
+        if len({vote.validator for vote in precommits}) != len(precommits):
+            raise NodeError("certificate contains duplicate validators")
+        if block.header.proposer != self._engine.proposer(
+                block.header.height, certificate.round):
+            raise NodeError("block proposer does not match certificate round")
+        for vote in precommits:
             if vote.validator not in self.chain.params.validators:
                 raise NodeError("certificate contains a non-validator vote")
             if not verify_test_vote(vote):

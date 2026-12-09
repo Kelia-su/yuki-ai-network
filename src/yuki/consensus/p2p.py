@@ -50,7 +50,7 @@ async def read_frame(reader: asyncio.StreamReader) -> Message:
             parse_float=lambda value: (_ for _ in ()).throw(
                 P2PError(f"floating-point JSON value: {value}")),
         )
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise P2PError("frame is not valid JSON") from exc
     if not isinstance(value, dict):
         raise P2PError("frame must be a JSON object")
@@ -119,7 +119,8 @@ class P2PServer:
                 if isinstance(peer, str) and peer:
                     peer_id = peer
                     async with self._lock:
-                        if registered_id is not None and registered_id != peer_id:
+                        if (registered_id is not None and registered_id != peer_id
+                                and self._writers.get(registered_id) is writer):
                             self._writers.pop(registered_id, None)
                         self._writers[peer_id] = writer
                     registered_id = peer_id
@@ -127,8 +128,12 @@ class P2PServer:
                     self.handler(peer_id, message), timeout=READ_TIMEOUT)
                 if response is not None:
                     if isinstance(response, dict) and "request_id" in message:
+                        request_id = message["request_id"]
+                        if (not isinstance(request_id, str)
+                                or len(request_id) > 128):
+                            return {"type": "ERROR", "error": "invalid request_id"}
                         response = dict(response)
-                        response["request_id"] = message["request_id"]
+                        response["request_id"] = request_id
                     writer.write(encode_frame(response))
                     await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError, P2PError,
@@ -161,7 +166,8 @@ class P2PServer:
                 sent += 1
             except (ConnectionError, OSError):
                 async with self._lock:
-                    self._writers.pop(peer, None)
+                    if self._writers.get(peer) is writer:
+                        self._writers.pop(peer, None)
         return sent
 
 
@@ -196,9 +202,14 @@ class P2PClient:
             try:
                 self._writer.write(encode_frame(payload))
                 await self._writer.drain()
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + self.timeout
                 while True:
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError
                     response = await asyncio.wait_for(
-                        read_frame(self._reader), timeout=self.timeout)
+                        read_frame(self._reader), timeout=remaining)
                     if response.get("request_id") == request_id:
                         return response
             except (asyncio.IncompleteReadError, ConnectionError, OSError,
