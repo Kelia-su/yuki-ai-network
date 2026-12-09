@@ -1,13 +1,13 @@
-﻿# Status: what works, what is pending, what is research
+# Status: what works, what is pending, what is research
 
 Three categories, kept separate on purpose.  A feature that exists but has not
 been exercised end to end does not belong in the first category, and a research
 question does not belong in the second.
 
-Current baseline: commit `31c0f3c`. The working tree is clean and
+Current baseline: commit `a0ea373`. The working tree is clean and
 `pyflakes src scripts tests` reports nothing.
 
-Current suite (2026-12-09): **522 passed in 261 seconds**, single-host CPU,
+Current suite (2026-12-09): **523 passed in 367 seconds**, single-host CPU,
 temporary files on local D:. CI runs the same command on every push; the last code-bearing
 commit before this documentation update was green.
 
