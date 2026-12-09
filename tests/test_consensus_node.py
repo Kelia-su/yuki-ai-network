@@ -5,7 +5,9 @@ import asyncio
 import hashlib
 
 from yuki.consensus.chain import Chain, ChainParams
-from yuki.consensus.node import ConsensusNode
+from yuki.consensus.node import ConsensusNode, test_signature as make_test_signature
+from yuki.consensus.p2p import P2PClient
+from yuki.consensus.types import CommitCertificate, Vote
 
 
 def digest(label: str) -> str:
@@ -57,8 +59,18 @@ async def sync_scenario() -> None:
     p = params()
     balances = {digest("alice"): 100}
     source_chain = Chain.genesis(p, balances)
-    source_chain.produce_block((), timestamp=1, proposer=p.validators[1])
+    block = source_chain.produce_block(
+        (), timestamp=1, proposer=p.validators[1])
+    votes = tuple(
+        Vote(chain_id=7, validator=p.validators[i], height=1,
+             block_hash=block.header.hash_hex(), round=0, phase="precommit",
+             signature=make_test_signature(7, 1, 0, "precommit", p.validators[i],
+                                      block.header.hash_hex()))
+        for i in range(3))
     source = ConsensusNode(source_chain, 0, port=0)
+    source._certificates[1] = CommitCertificate(
+        chain_id=7, height=1, round=0, block_hash=block.header.hash_hex(),
+        votes=votes)
     target = ConsensusNode(Chain.genesis(p, balances), 2, port=0)
     try:
         await source.start()
@@ -74,6 +86,55 @@ async def sync_scenario() -> None:
 
 def test_peer_block_sync():
     asyncio.run(sync_scenario())
+
+
+async def multi_height_scenario() -> None:
+    p = params()
+    balances = {digest("alice"): 100}
+    nodes = [ConsensusNode(Chain.genesis(p, balances), i, port=0) for i in range(4)]
+    try:
+        for node in nodes:
+            await node.start()
+        endpoints = {node.node_id: (node.host, node.port) for node in nodes}
+        for node in nodes:
+            await node.connect_peers(endpoints)
+        await nodes[1].propose(timestamp=1)
+        await wait_height(nodes, 1)
+        # height 2 proposer is validators[2].
+        await nodes[2].propose(timestamp=2)
+        await wait_height(nodes, 2)
+        assert len({n.chain.head.header.hash_hex() for n in nodes}) == 1
+        assert all(n.chain.head.header.height == 2 for n in nodes)
+    finally:
+        for node in nodes:
+            await node.stop()
+
+
+async def forged_commit_scenario() -> None:
+    p = params()
+    target = ConsensusNode(Chain.genesis(p, {digest("alice"): 100}), 0, port=0)
+    client = None
+    try:
+        await target.start()
+        block = target.chain.build_block((), timestamp=1, proposer=p.validators[1])
+        client = P2PClient("127.0.0.1", target.port, node_id=digest("attacker"))
+        response = await client.request({
+            "type": "COMMIT", "block": block.to_dict()})
+        assert response["type"] == "ERROR"
+        await asyncio.sleep(0.1)
+        assert target.chain.head.header.height == 0
+    finally:
+        if client is not None:
+            await client.close()
+        await target.stop()
+
+
+def test_commit_without_finality_certificate_is_rejected():
+    asyncio.run(forged_commit_scenario())
+
+
+def test_two_consecutive_blocks_commit():
+    asyncio.run(multi_height_scenario())
 
 
 def test_four_nodes_commit_one_block():

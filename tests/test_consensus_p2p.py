@@ -51,7 +51,7 @@ def test_request_response_and_broadcast():
         try:
             for i, client in enumerate(clients):
                 response = await client.request({"type": "PING", "nonce": i})
-                assert response == {"type": "PONG", "nonce": i}
+                assert response["type"] == "PONG" and response["nonce"] == i
             # Both clients have sent a frame, so the server has registered them.
             assert await server.broadcast({"type": "BLOCK", "height": 1}) == 2
             for client in clients:
@@ -62,6 +62,41 @@ def test_request_response_and_broadcast():
             for client in clients:
                 await client.close()
             await server.stop()
+
+    asyncio.run(scenario())
+
+
+def test_client_reconnects_after_peer_restart():
+    async def scenario():
+        async def handler(peer, message):
+            return {"type": "PONG"}
+
+        first = P2PServer("127.0.0.1", 0, node_id="first", handler=handler)
+        await first.start()
+        port = first.bound_port
+        client = P2PClient("127.0.0.1", port, node_id="client")
+        second = None
+        try:
+            assert (await client.request({"type": "PING"}))["type"] == "PONG"
+            await first.stop()
+            second = P2PServer("127.0.0.1", port, node_id="second",
+                               handler=handler)
+            await second.start()
+            # First request may see the old EOF and reset; retry must reconnect.
+            for _ in range(2):
+                try:
+                    response = await client.request({"type": "PING"})
+                    break
+                except P2PError:
+                    continue
+            else:
+                raise AssertionError("client did not reconnect")
+            assert response["type"] == "PONG"
+        finally:
+            await client.close()
+            if second is not None:
+                await second.stop()
+            await first.stop()
 
     asyncio.run(scenario())
 

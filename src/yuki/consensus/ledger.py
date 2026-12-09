@@ -14,7 +14,6 @@ from typing import Iterable, Mapping
 from .. import canonical, merkle
 from .types import ConsensusError, Transaction
 
-DOMAIN_ACCOUNT = b"YUKI/consensus/account/v1"
 DOMAIN_LEDGER_EMPTY = b"YUKI/consensus/ledger-empty/v1"
 EMPTY_LEDGER_ROOT = hashlib.sha256(
     canonical.tagged(DOMAIN_LEDGER_EMPTY, b"empty")).digest()

@@ -7,7 +7,7 @@ import pytest
 
 from yuki.consensus.chain import Chain, ChainError, ChainParams, params_hash
 from yuki.consensus.ledger import Ledger, LedgerError
-from yuki.consensus.types import Transaction
+from yuki.consensus.types import Block, Transaction
 
 
 def digest(label: str) -> str:
@@ -94,6 +94,22 @@ def test_chain_rejects_transaction_from_other_chain():
         chain.produce_block(
             (tx(8, alice, digest("bob"), 1),), timestamp=1,
             proposer=params().validators[0])
+
+
+def test_chain_rejects_non_validator_proposer_and_wrong_version():
+    alice = digest("alice")
+    p = params()
+    chain = Chain.genesis(p, {alice: 100})
+    block = chain.build_block((), timestamp=1, proposer=p.validators[1])
+    from dataclasses import replace
+    bad_proposer = Block(
+        replace(block.header, proposer=digest("attacker")), block.transactions)
+    with pytest.raises(ChainError):
+        chain.validate_block(bad_proposer)
+    bad_version = Block(
+        replace(block.header, version=99), block.transactions)
+    with pytest.raises(ChainError):
+        chain.validate_block(bad_version)
 
 
 def test_chain_params_include_model_root_and_validators():

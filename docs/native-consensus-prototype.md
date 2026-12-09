@@ -49,9 +49,13 @@ src/yuki/consensus/
   equivocation and cross-round votes are rejected
 - P2P: frame limits, request/response, broadcast, malformed frames
 - Four local nodes commit one block with identical hash/root
+- Two consecutive heights commit without losing the next proposer
 - One offline validator still reaches 2/3; two offline validators stall without
   committing
-- A second node syncs a committed block from a peer
+- A second node syncs a certified committed block from a peer
+- A forged `COMMIT` without a 2/3 precommit certificate is rejected
+- Wire parsers reject coercible/unknown fields and nested payloads survive
+  `dataclasses.replace`
 
 Run:
 
@@ -78,7 +82,8 @@ These are **not** production-ready:
 4. **No TLS or peer authentication.**
    P2P is plain localhost TCP with node-id labels; any local process can connect.
 5. **No block/state sync from genesis or snapshots.**
-   `sync_from()` fetches committed blocks from a directly connected peer only.
+   `sync_from()` fetches committed blocks plus their 2/3 precommit certificates
+from a directly connected peer only; each certificate is verified before apply.
 6. **No integration with Yuki's reward/audit state.**
    `ledger_root` covers the prototype account ledger, not registry, rewards,
    treasury/founder, audit pools, works, challenges, bans or bonds.

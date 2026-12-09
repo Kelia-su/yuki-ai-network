@@ -310,6 +310,51 @@ def test_vote_requires_signature_and_rejects_equivocation():
     assert not bad.has_threshold(4)
 
 
+def test_wire_parser_rejects_coercion_and_unknown_fields():
+    with pytest.raises(ConsensusError):
+        Transaction.from_dict({
+            "tx_type": None, "chain_id": 7, "nonce": 0,
+            "sender": digest("sender"), "payload": {}})
+    with pytest.raises(ConsensusError):
+        Transaction.from_dict({
+            "tx_type": "TRANSFER", "chain_id": 7, "nonce": 0,
+            "sender": digest("sender"), "payload": {}, "extra": 1})
+    header_data = header().payload()
+    with pytest.raises(ConsensusError):
+        BlockHeader.from_dict({k: v for k, v in header_data.items()
+                               if k != "ledger_root"})
+    with pytest.raises(ConsensusError):
+        BlockHeader.from_dict({**header_data, "signature": 1234})
+    with pytest.raises(ConsensusError):
+        Vote.from_dict({"chain_id": 7, "validator": digest("v0"), "height": 2,
+                        "block_hash": digest("block"), "round": 0,
+                        "phase": "precommit", "signature": 1234})
+    cert = CommitCertificate(chain_id=7, height=2, round=0,
+                             block_hash=digest("block"), votes=(vote(0),))
+    assert CommitCertificate.from_dict(cert.to_dict()).to_dict() == cert.to_dict()
+
+
+def test_nested_payload_survives_dataclasses_replace():
+    from dataclasses import replace
+    item = Transaction(tx_type="TRANSFER", chain_id=7, nonce=0,
+                       sender=digest("sender"),
+                       payload={"nested": {"amount": "1"}, "tags": ["a"]})
+    signed = replace(item, signature="ab" * 64)
+    assert signed.payload["nested"]["amount"] == "1"
+    assert signed.signature == "ab" * 64
+    assert signed.digest() == item.digest()
+    assert signed.body()["payload"]["nested"]["amount"] == "1"
+
+
+def test_app_state_accepts_bytes_and_normalizes_to_text():
+    roots = (bytes.fromhex(digest("ledger")), bytes.fromhex(digest("model")),
+             bytes.fromhex(digest("params")))
+    state = AppState(*roots)
+    assert state.ledger_root == digest("ledger")
+    assert isinstance(state.ledger_root, str)
+    assert state.digest() == app_hash(*roots)
+
+
 def test_commit_certificate_threshold_is_strict_and_unique():
     votes = tuple(vote(i) for i in range(4))
     cert = CommitCertificate(chain_id=7, height=2, round=0,

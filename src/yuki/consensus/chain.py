@@ -49,6 +49,13 @@ def params_hash(chain_id: int, validators: Iterable[str],
     if isinstance(chain_id, bool) or not isinstance(chain_id, int) or chain_id < 0:
         raise ChainError("chain_id must be a non-negative integer")
     items = list(validators)
+    if (not isinstance(model_root, str) or len(model_root) != 64
+            or model_root != model_root.lower()):
+        raise ChainError("model_root must be 64 lowercase hex characters")
+    try:
+        bytes.fromhex(model_root)
+    except ValueError as exc:
+        raise ChainError("model_root must be valid hex") from exc
     payload = {
         "domain": "yuki-consensus-params/v1",
         "chain_id": chain_id,
@@ -93,9 +100,14 @@ class Chain:
             raise ChainError("genesis chain_id mismatch")
         # Rebuild the initial ledger from the caller's balances and verify the
         # genesis header commits exactly that state.
+        if (genesis.header.version != 1 or genesis.header.height != 0
+                or genesis.header.previous_hash != ZERO_HASH
+                or genesis.transactions
+                or genesis.header.proposer not in params.validators):
+            raise ChainError("invalid genesis header")
         ledger = Ledger()
         for account, amount in (balances or {}).items():
-            ledger.credit(account, int(amount))
+            ledger.credit(account, amount)
         expected = AppState(
             ledger.root_hex(), params.model_root, params.params_hash).digest_hex()
         if genesis.header.app_hash != expected:
@@ -118,7 +130,7 @@ class Chain:
                 balances: Mapping[str, int], *, timestamp: int = 0) -> "Chain":
         ledger = Ledger()
         for account, amount in balances.items():
-            ledger.credit(account, int(amount))
+            ledger.credit(account, amount)
         header = BlockHeader(
             version=1,
             chain_id=params.chain_id,
@@ -182,8 +194,12 @@ class Chain:
         return block
 
     def validate_block(self, block: Block) -> None:
+        if block.header.version != 1:
+            raise ChainError("block version mismatch")
         if block.header.chain_id != self.params.chain_id:
             raise ChainError("block chain_id mismatch")
+        if block.header.proposer not in self.params.validators:
+            raise ChainError("block proposer is not a validator")
         if block.header.height != self.head.header.height + 1:
             raise ChainError("block height is not head+1")
         if block.header.previous_hash != self.head.header.hash_hex():
@@ -218,6 +234,8 @@ class Chain:
         self.head = block
 
     def block_by_height(self, height: int) -> Block:
+        if isinstance(height, bool) or not isinstance(height, int):
+            raise ChainError("height must be an integer")
         if not 0 <= height < len(self.blocks):
             raise ChainError(f"unknown height: {height}")
         return self.blocks[height]

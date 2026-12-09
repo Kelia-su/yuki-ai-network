@@ -1,8 +1,8 @@
-"""Experimental native-consensus types for the plan-B migration.
+"""Native-consensus prototype for the plan-B migration.
 
-This package is a scaffold, not a running consensus engine.  It fixes the block,
-transaction, app-hash and vote interfaces before P2P/BFT code is added, so the
-current single-producer testnode is not silently mixed with a half-built network.
+The package contains executable local ledger/chain, 4-validator BFT, P2P and
+four-node demo code. It is still a prototype: test signatures, no TLS, no
+persistence and no NativeNode/reward-state integration.
 """
 from .types import (
     Block,

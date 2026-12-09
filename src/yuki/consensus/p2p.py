@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass
+import uuid
 from typing import Any, Awaitable, Callable
 
 MAX_FRAME = 4 * 1024 * 1024
+READ_TIMEOUT = 30.0
 
 Message = dict[str, Any]
 Handler = Callable[[str, Message], Awaitable[Message | None]]
@@ -27,7 +28,7 @@ def encode_frame(message: Message) -> bytes:
         raise P2PError("message must be a dict")
     try:
         payload = json.dumps(message, sort_keys=True, separators=(",", ":"),
-                             ensure_ascii=False).encode("utf-8")
+                             ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise P2PError(f"message is not JSON serializable: {exc}") from exc
     if not payload or len(payload) > MAX_FRAME:
@@ -42,19 +43,18 @@ async def read_frame(reader: asyncio.StreamReader) -> Message:
         raise P2PError(f"invalid frame length: {length}")
     payload = await reader.readexactly(length)
     try:
-        value = json.loads(payload.decode("utf-8"))
+        value = json.loads(
+            payload.decode("utf-8"),
+            parse_constant=lambda value: (_ for _ in ()).throw(
+                P2PError(f"non-finite JSON constant: {value}")),
+            parse_float=lambda value: (_ for _ in ()).throw(
+                P2PError(f"floating-point JSON value: {value}")),
+        )
     except (UnicodeDecodeError, ValueError) as exc:
         raise P2PError("frame is not valid JSON") from exc
     if not isinstance(value, dict):
         raise P2PError("frame must be a JSON object")
     return value
-
-
-@dataclass
-class PeerInfo:
-    node_id: str
-    host: str
-    port: int
 
 
 class P2PServer:
@@ -108,6 +108,7 @@ class P2PServer:
     async def _handle(self, reader: asyncio.StreamReader,
                       writer: asyncio.StreamWriter) -> None:
         peer_id = "unknown"
+        registered_id = None
         task = asyncio.current_task()
         if task is not None:
             self._handlers.add(task)
@@ -118,18 +119,30 @@ class P2PServer:
                 if isinstance(peer, str) and peer:
                     peer_id = peer
                     async with self._lock:
+                        if registered_id is not None and registered_id != peer_id:
+                            self._writers.pop(registered_id, None)
                         self._writers[peer_id] = writer
-                response = await self.handler(peer_id, message)
+                    registered_id = peer_id
+                response = await asyncio.wait_for(
+                    self.handler(peer_id, message), timeout=READ_TIMEOUT)
                 if response is not None:
+                    if isinstance(response, dict) and "request_id" in message:
+                        response = dict(response)
+                        response["request_id"] = message["request_id"]
                     writer.write(encode_frame(response))
                     await writer.drain()
-        except (asyncio.IncompleteReadError, ConnectionError, P2PError):
+        except (asyncio.IncompleteReadError, ConnectionError, P2PError,
+                asyncio.TimeoutError):
             pass
         finally:
             if task is not None:
                 self._handlers.discard(task)
             async with self._lock:
-                self._writers.pop(peer_id, None)
+                if self._writers.get(peer_id) is writer:
+                    self._writers.pop(peer_id, None)
+                if registered_id is not None and registered_id != peer_id:
+                    if self._writers.get(registered_id) is writer:
+                        self._writers.pop(registered_id, None)
             writer.close()
             try:
                 await writer.wait_closed()
@@ -176,12 +189,32 @@ class P2PClient:
             if self._writer is None or self._reader is None:
                 await self.connect()
             assert self._writer is not None and self._reader is not None
+            request_id = uuid.uuid4().hex
             payload = dict(message)
             payload.setdefault("node_id", self.node_id)
-            self._writer.write(encode_frame(payload))
-            await self._writer.drain()
-            return await asyncio.wait_for(
-                read_frame(self._reader), timeout=self.timeout)
+            payload["request_id"] = request_id
+            try:
+                self._writer.write(encode_frame(payload))
+                await self._writer.drain()
+                while True:
+                    response = await asyncio.wait_for(
+                        read_frame(self._reader), timeout=self.timeout)
+                    if response.get("request_id") == request_id:
+                        return response
+            except (asyncio.IncompleteReadError, ConnectionError, OSError,
+                    asyncio.TimeoutError, P2PError) as exc:
+                await self._reset_locked()
+                raise P2PError(f"peer request failed: {type(exc).__name__}") from exc
+
+    async def _reset_locked(self) -> None:
+        writer, self._writer = self._writer, None
+        self._reader = None
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (ConnectionError, OSError):
+                pass
 
     async def receive(self) -> Message:
         async with self._lock:

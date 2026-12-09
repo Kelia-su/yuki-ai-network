@@ -57,19 +57,29 @@ def _signature(value: str, field: str) -> str:
     return value
 
 
-def _integer(value: int, field: str, minimum: int = 0) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise ConsensusError(f"{field} must be an integer >= {minimum}")
+def _integer(value: int, field: str, minimum: int = 0,
+             maximum: int = 2**63 - 1) -> int:
+    if (isinstance(value, bool) or not isinstance(value, int)
+            or value < minimum or value > maximum):
+        raise ConsensusError(f"{field} must be an integer in [{minimum}, {maximum}]")
     return value
 
 
 def _freeze_value(value: Any) -> Any:
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return MappingProxyType({
             str(key): _freeze_value(item) for key, item in value.items()
         })
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return tuple(_freeze_value(item) for item in value)
+    return value
+
+
+def _thaw_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _thaw_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_thaw_value(item) for item in value]
     return value
 
 
@@ -77,11 +87,34 @@ def _freeze_json(value: Mapping[str, Any]) -> tuple[Mapping[str, Any], bytes]:
     if not isinstance(value, Mapping):
         raise ConsensusError("payload must be a mapping")
     try:
-        encoded = canonical.canonical_json(dict(value))
+        encoded = canonical.canonical_json(_thaw_value(value))
     except canonical.CanonicalError as exc:
         raise ConsensusError(f"payload is not canonical JSON: {exc}") from exc
     parsed = json.loads(encoded)
     return _freeze_value(parsed), encoded
+
+
+def _field(data: Mapping[str, Any], name: str, kind: type, *,
+           optional: bool = False, default: Any = None) -> Any:
+    if name not in data:
+        if optional:
+            return default
+        raise ConsensusError(f"missing field: {name}")
+    value = data[name]
+    if kind is int:
+        _integer(value, name)
+    elif kind is str:
+        if not isinstance(value, str):
+            raise ConsensusError(f"{name} must be a string")
+    elif not isinstance(value, kind):
+        raise ConsensusError(f"{name} has the wrong type")
+    return value
+
+
+def _reject_unknown(data: Mapping[str, Any], allowed: set[str]) -> None:
+    extra = set(data) - allowed
+    if extra:
+        raise ConsensusError(f"unknown fields: {sorted(extra)}")
 
 
 @dataclass(frozen=True)
@@ -137,13 +170,17 @@ class Transaction:
     def from_dict(cls, data: Mapping[str, Any]) -> "Transaction":
         if not isinstance(data, Mapping):
             raise ConsensusError("transaction must be an object")
+        _reject_unknown(data, {"domain", "tx_type", "chain_id", "nonce",
+                               "sender", "payload", "signature"})
+        if "domain" in data and data["domain"] != "yuki-consensus-tx/v1":
+            raise ConsensusError("unexpected transaction domain")
         return cls(
-            tx_type=str(data.get("tx_type", "")),
-            chain_id=data.get("chain_id"),
-            nonce=data.get("nonce"),
-            sender=str(data.get("sender", "")),
-            payload=data.get("payload", {}),
-            signature=str(data.get("signature", "")),
+            tx_type=_field(data, "tx_type", str),
+            chain_id=_field(data, "chain_id", int),
+            nonce=_field(data, "nonce", int),
+            sender=_field(data, "sender", str),
+            payload=_field(data, "payload", Mapping),
+            signature=_field(data, "signature", str, optional=True, default=""),
         )
 
 
@@ -231,20 +268,26 @@ class BlockHeader:
     def from_dict(cls, data: Mapping[str, Any]) -> "BlockHeader":
         if not isinstance(data, Mapping):
             raise ConsensusError("header must be an object")
+        required = {"version", "chain_id", "height", "previous_hash", "app_hash",
+                    "ledger_root", "model_root", "params_hash", "tx_root",
+                    "timestamp", "proposer", "validator_set_hash"}
+        _reject_unknown(data, required | {"domain", "signature"})
+        if "domain" in data and data["domain"] != "yuki-consensus-block-header/v1":
+            raise ConsensusError("unexpected block-header domain")
         return cls(
-            version=data.get("version"),
-            chain_id=data.get("chain_id"),
-            height=data.get("height"),
-            previous_hash=str(data.get("previous_hash", "")),
-            app_hash=str(data.get("app_hash", "")),
-            ledger_root=str(data.get("ledger_root", "")),
-            model_root=str(data.get("model_root", "")),
-            params_hash=str(data.get("params_hash", "")),
-            tx_root=str(data.get("tx_root", "")),
-            timestamp=data.get("timestamp"),
-            proposer=str(data.get("proposer", "")),
-            validator_set_hash=str(data.get("validator_set_hash", "")),
-            signature=str(data.get("signature", "")),
+            version=_field(data, "version", int),
+            chain_id=_field(data, "chain_id", int),
+            height=_field(data, "height", int),
+            previous_hash=_field(data, "previous_hash", str),
+            app_hash=_field(data, "app_hash", str),
+            ledger_root=_field(data, "ledger_root", str),
+            model_root=_field(data, "model_root", str),
+            params_hash=_field(data, "params_hash", str),
+            tx_root=_field(data, "tx_root", str),
+            timestamp=_field(data, "timestamp", int),
+            proposer=_field(data, "proposer", str),
+            validator_set_hash=_field(data, "validator_set_hash", str),
+            signature=_field(data, "signature", str, optional=True, default=""),
         )
 
 
@@ -275,8 +318,11 @@ class Block:
     def from_dict(cls, data: Mapping[str, Any]) -> "Block":
         if not isinstance(data, Mapping):
             raise ConsensusError("block must be an object")
-        raw_header = data.get("header")
-        raw_txs = data.get("transactions", [])
+        _reject_unknown(data, {"header", "transactions"})
+        if "header" not in data or "transactions" not in data:
+            raise ConsensusError("block requires header and transactions")
+        raw_header = data["header"]
+        raw_txs = data["transactions"]
         if not isinstance(raw_header, Mapping) or not isinstance(raw_txs, list):
             raise ConsensusError("malformed block")
         return cls(
@@ -328,6 +374,7 @@ class Vote:
 
     def to_dict(self) -> dict:
         return {
+            "domain": "yuki-consensus-vote/v1",
             "chain_id": self.chain_id,
             "validator": self.validator,
             "height": self.height,
@@ -341,14 +388,19 @@ class Vote:
     def from_dict(cls, data: Mapping[str, Any]) -> "Vote":
         if not isinstance(data, Mapping):
             raise ConsensusError("vote must be an object")
+        required = {"chain_id", "validator", "height", "block_hash", "round",
+                    "phase", "signature"}
+        _reject_unknown(data, required | {"domain"})
+        if "domain" in data and data["domain"] != "yuki-consensus-vote/v1":
+            raise ConsensusError("unexpected vote domain")
         return cls(
-            chain_id=data.get("chain_id"),
-            validator=str(data.get("validator", "")),
-            height=data.get("height"),
-            block_hash=str(data.get("block_hash", "")),
-            round=data.get("round"),
-            phase=str(data.get("phase", "")),
-            signature=str(data.get("signature", "")),
+            chain_id=_field(data, "chain_id", int),
+            validator=_field(data, "validator", str),
+            height=_field(data, "height", int),
+            block_hash=_field(data, "block_hash", str),
+            round=_field(data, "round", int),
+            phase=_field(data, "phase", str),
+            signature=_field(data, "signature", str),
         )
 
 
@@ -432,3 +484,28 @@ class CommitCertificate:
             if block_hash == self.block_hash
         }
         return len(target) > (2 * total_validators) // 3
+
+    def to_dict(self) -> dict:
+        return {
+            "chain_id": self.chain_id,
+            "height": self.height,
+            "round": self.round,
+            "block_hash": self.block_hash,
+            "votes": [vote.to_dict() for vote in self.votes],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "CommitCertificate":
+        if not isinstance(data, Mapping):
+            raise ConsensusError("certificate must be an object")
+        _reject_unknown(data, {"chain_id", "height", "round", "block_hash", "votes"})
+        raw_votes = data.get("votes")
+        if not isinstance(raw_votes, list):
+            raise ConsensusError("certificate votes must be a list")
+        return cls(
+            chain_id=_field(data, "chain_id", int),
+            height=_field(data, "height", int),
+            round=_field(data, "round", int),
+            block_hash=_field(data, "block_hash", str),
+            votes=tuple(Vote.from_dict(item) for item in raw_votes),
+        )
