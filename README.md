@@ -45,6 +45,8 @@ It implements the issuance schedule, pool settlement arithmetic (1% fee, floor12
 
 The newer [text training path](docs/text-lm.md) trains a real byte-level causal Transformer, measures held-out loss, and safely resumes model/optimizer checkpoints. A local 478,976-parameter GPU experiment reduced validation loss from 5.759 to 2.355 after 500 steps; this is a small-model learning result, not a chat-quality claim. Install the optional training dependency with `pip install -e .[train]`. The original numpy demo remains available for accounting experiments.
 
+A small research checkpoint is published in [release/yuki-genesis-0.1-research](release/yuki-genesis-0.1-research), with a model card, MIT license, manifest and a verifier. It is an open research artifact with no quality, correctness or production claim; it is not a chatbot.
+
 The native testnet library adds durable accounts, signed transfers and single-producer blocks. `native_rpc` provides a loopback integration API; `exchange_sandbox` tests signed withdrawal retries and reversible deposit observations. See [implementation evidence and limits](IMPLEMENTATION.md#12-native-testnet-and-measured-text-training-2026-12-06). These local components do not provide peer-to-peer consensus, a public testnet, an inference service, an exchange listing or a production asset. Test YUKI has no value.
 
 The [local node launcher and independent worker](docs/native-testnet-node.md#local-launcher-python--m-yukinode_cli) now provide `python -m yuki.node_cli init/serve/status` and `python -m yuki.text_dispatch`. The optional `serve --text-dispatch` path distributes fixed tasks over loopback HTTP to a separately signing worker, replays results on CPU, and persists accepted work for native testnet settlement. Encrypted producer recovery, input authorization, restart retries and rejected-result recovery are exercised locally. This phase uses one machine and audits every submission.
@@ -106,4 +108,4 @@ No investment offer, guaranteed return, listing, buyback, fixed redemption value
 
 ## Licensing
 
-A repository-wide license has not yet been selected. Public visibility alone does not grant an open-source license. Future software, model weights, data and documentation licenses must be specified separately, after third-party rights are reviewed. No license is asserted here for unprovided code, models or datasets.
+Original repository code is released under the MIT License (see [LICENSE](LICENSE)). The research model in [release/yuki-genesis-0.1-research](release/yuki-genesis-0.1-research) is released under the same MIT License, with a separate FineWeb ODC-BY attribution in its NOTICE. Training data is not redistributed, and dataset licenses remain separate from the code/model license. This is a research artifact, not a quality or production claim.

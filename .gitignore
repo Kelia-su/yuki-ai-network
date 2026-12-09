@@ -20,3 +20,6 @@ Thumbs.db
 # Generated model weights and experiment runs are reproducible artifacts.
 *.pt
 runs/
+
+# The research model artifact is an explicit release, not a cache.
+!release/**/*.pt

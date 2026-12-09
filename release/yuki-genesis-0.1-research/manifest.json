@@ -1,0 +1,97 @@
+{
+  "format": "yuki-model-release/v1",
+  "model_id": "yuki-genesis-0.1-research",
+  "created_at": "2026-12-09T16:10:00+08:00",
+  "license": "MIT",
+  "license_file": "LICENSE",
+  "code_commit_at_release": "9c98174",
+  "checkpoint": {
+    "file": "model.pt",
+    "bytes": 5687217,
+    "sha256": "bba39389332b88329eb6e1c030f57cae4f774f2a48e2160f7faa23338762e73b",
+    "step": 10752,
+    "parameters": 470784,
+    "weights_digest": "8a1e764d59dbd9160b62ece9fc35e9b988345081494e111cbc00f16f897ff950",
+    "config_digest": "ce8c2940ea5618820dadb79d212c819118c98a353bca3a3271dc9920bffcef35",
+    "base_digest": "10311e84d97a9d3bf096208ba24495d33f3f3037077c87c56614d5dc9f1a1a6f",
+    "format": "yuki-text-lm/checkpoint",
+    "format_version": 1
+  },
+  "training": {
+    "dataset": "HuggingFaceFW/fineweb",
+    "dataset_url": "https://huggingface.co/datasets/HuggingFaceFW/fineweb",
+    "dataset_license": "ODC-BY-1.0",
+    "streaming": true,
+    "downloaded_in_full": false,
+    "blocks": 21,
+    "block_bytes": 67108864,
+    "streamed_network_bytes": 1621704922,
+    "steps": 10752,
+    "batch": 16,
+    "context": 64,
+    "effective_tokens": 11010048,
+    "seed": 20261209,
+    "device": "cpu",
+    "optimizer": "adamw",
+    "target_val_loss": 1.8,
+    "best_val_loss": 1.7908951834202569,
+    "final_train_loss": 1.829879879951477,
+    "note": "21 streamed 64MB blocks were trained; the full FineWeb corpus was not downloaded or redistributed."
+  },
+  "config": {
+    "context": 64,
+    "n_layer": 2,
+    "n_head": 4,
+    "d_model": 128,
+    "d_ff": 512,
+    "dropout": 0.0,
+    "batch": 16,
+    "lr": 0.0003,
+    "weight_decay": 0.0,
+    "seed": 20261209,
+    "precision": "float32",
+    "train_fraction": 0.8,
+    "val_fraction": 0.1,
+    "eval_batch": 2
+  },
+  "last_stream_block": {
+    "bytes": 66584576,
+    "sha256": "12be82e830275018057c2db11553df907e08dc1e7db037906b325ff72b9ab417",
+    "path": "stream:fineweb",
+    "note": "Checkpoint corpus metadata describes the last 64MB block only; it is not a full corpus manifest."
+  },
+  "claims": {
+    "quality_claim": false,
+    "correctness_claim": false,
+    "production_ready": false,
+    "bitcoin_anchor": false,
+    "token_or_coin": false,
+    "purpose": "Open research artifact for reproducibility and format experiments."
+  },
+  "sample": {
+    "prompt": "The future of artificial intelligence",
+    "max_new_tokens": 60,
+    "temperature": 0.8,
+    "top_k": 40,
+    "seed": 7,
+    "text": "singtorra area has being in a process to cach your menth.ci",
+    "warning": "This sample is poor. It is included to show that the checkpoint is not a usable text model."
+  },
+  "limitations": [
+    "Byte-level model with 470,784 parameters; no tokenizer or instruction tuning.",
+    "Trained on 21 streamed 64MB blocks of FineWeb, not the full dataset.",
+    "Validation loss is from a 512 KiB in-memory holdout and is not comparable across runs.",
+    "Generated samples are not coherent English and must not be used as a chatbot.",
+    "No safety, bias, privacy, legal or factual evaluation was performed.",
+    "No Bitcoin, chain, wallet, token or payment integration is part of this release."
+  ],
+  "files": [
+    "model.pt",
+    "manifest.json",
+    "MODEL_CARD.md",
+    "README.md",
+    "LICENSE",
+    "NOTICE.md",
+    "checksums.txt"
+  ]
+}
