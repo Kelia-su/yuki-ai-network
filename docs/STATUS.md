@@ -10,7 +10,7 @@ question does not belong in the second.
 
 
 
-Current baseline: commit `305be00`. The working tree is clean and
+Current baseline: commit `873de94`. The working tree is clean and
 
 `pyflakes src scripts tests` reports nothing.
 
