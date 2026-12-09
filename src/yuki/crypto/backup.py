@@ -31,6 +31,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .. import NETWORK_NAME, canonical
+from ..fileio import atomic_replace
 from .hybrid import SUITE_NAME
 from .wallet import MASTER_SEED_BYTES
 
@@ -255,7 +256,7 @@ def write_backup(path: str | os.PathLike, blob: bytes) -> None:
             handle.write(blob)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
+        atomic_replace(tmp_name, target)
     except BaseException:
         try:
             os.unlink(tmp_name)

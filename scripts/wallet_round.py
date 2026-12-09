@@ -1,4 +1,4 @@
-﻿"""Map a finished round to wallet addresses, settle, and print balances.
+"""Map a finished round to wallet addresses, settle, and print balances.
 
 Takes the newest run directory, groups units by device, attributes each unit to
 that device's account, freezes a settlement day at the whitepaper's day-0 cap,

@@ -1,4 +1,4 @@
-﻿"""Pool with a real /share endpoint: signed submissions set the payout weights.
+"""Pool with a real /share endpoint: signed submissions set the payout weights.
 
 Flow exercised end to end:
 

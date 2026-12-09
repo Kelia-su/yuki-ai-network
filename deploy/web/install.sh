@@ -21,12 +21,14 @@ else
     if [ -f /etc/caddy/Caddyfile ]; then
         cp -a /etc/caddy/Caddyfile "$BACKUP_DIR/Caddyfile.bak"
     fi
+    # Back up only the generic web-facing configuration.  Do not enumerate
+    # unrelated services or private application directories in this public
+    # installer.
     tar czf "$BACKUP_DIR/configs.tar.gz" -C / \
-        etc/caddy etc/nginx/nginx.conf etc/nginx/sites-enabled etc/nginx/sites-available \
-        etc/systemd/system/topofcloud-shop.service etc/systemd/system/aerovpn-api.service \
+        etc/caddy etc/nginx \
         2>/dev/null || true
     tar czf "$BACKUP_DIR/static-sites.tar.gz" -C / \
-        var/www/transformers var/www/topofcloud opt/topofcloud-shop/public usr/share/caddy \
+        var/www usr/share/caddy \
         2>/dev/null || true
     systemctl list-units --type=service --state=running --no-pager \
         > "$BACKUP_DIR/running-services.txt" 2>/dev/null || true
@@ -55,25 +57,27 @@ install -d -m 0755 "$VENDOR"
 if /usr/bin/python3 -c 'import dilithium_py' >/dev/null 2>&1; then
     echo "dilithium_py already available system-wide"
 else
-    /usr/bin/python3 - "$VENDOR" <<'PY'
-import io
-import json
+    DILITHIUM_VERSION="1.5.1"
+    DILITHIUM_SHA256="21ab0cbd56e959d22b9dca59bd8af0e2a6f73703b14ad71d483ecf70438c73d7"
+    DILITHIUM_WHEEL="dilithium_py-${DILITHIUM_VERSION}-py3-none-any.whl"
+    DILITHIUM_URL="https://files.pythonhosted.org/packages/90/a2/2b9d0ce0ae5354145664e10252bb87488592bbbfb58e2c8883ce35231b6c/${DILITHIUM_WHEEL}"
+    TMP_WHEEL="$(mktemp)"
+    trap 'rm -f "$TMP_WHEEL"' EXIT
+    curl -fsSL --max-time 120 "$DILITHIUM_URL" -o "$TMP_WHEEL"
+    printf '%s  %s\n' "$DILITHIUM_SHA256" "$TMP_WHEEL" | sha256sum -c -
+    /usr/bin/python3 - "$TMP_WHEEL" "$VENDOR" <<'PY'
 import sys
-import urllib.request
 import zipfile
-
-vendor = sys.argv[1]
-meta = json.load(urllib.request.urlopen("https://pypi.org/pypi/dilithium-py/json", timeout=30))
-candidates = [u for u in meta["urls"] if u["filename"].endswith(".whl")]
-candidates.sort(key=lambda u: ("py3-none-any" not in u["filename"], u["filename"]))
-if not candidates:
-    raise SystemExit("no wheel published for dilithium-py")
-chosen = candidates[0]
-data = urllib.request.urlopen(chosen["url"], timeout=90).read()
-with zipfile.ZipFile(io.BytesIO(data)) as archive:
+wheel, vendor = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(wheel) as archive:
+    for name in archive.namelist():
+        if name.startswith("/") or ".." in name.split("/"):
+            raise SystemExit(f"unsafe wheel member: {name}")
     archive.extractall(vendor)
-print(f"vendored {chosen['filename']} ({len(data)} bytes)")
 PY
+    rm -f "$TMP_WHEEL"
+    trap - EXIT
+    echo "vendored $DILITHIUM_WHEEL (sha256 pinned)"
 fi
 chmod -R a+rX "$VENDOR"
 /usr/bin/python3 -c 'import sys; sys.path.insert(0, "'"$VENDOR"'"); import dilithium_py; print("dilithium_py import ok")' || \

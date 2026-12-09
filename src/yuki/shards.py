@@ -1,4 +1,4 @@
-﻿"""Content-addressed data shards and the manifest that lists them.
+"""Content-addressed data shards and the manifest that lists them.
 
 Independent verification needs the verifier to obtain *the same bytes* the
 trainer used.  That only works if data is addressed by its hash and the manifest

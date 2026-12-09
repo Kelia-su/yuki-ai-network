@@ -1,4 +1,4 @@
-﻿"""Real worker subprocess -> HTTP -> independent replay -> durable settlement."""
+"""Real worker subprocess -> HTTP -> independent replay -> durable settlement."""
 import base64
 import concurrent.futures
 from dataclasses import replace
@@ -1337,6 +1337,26 @@ def test_sealing_respects_a_minimum_age(tmp_path, fixture):
         sealed = context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"),
                                                    min_age_days=8)
         assert sealed["window_id"] == "window-0"
+    finally:
+        stop(context)
+
+
+def test_revoked_challenger_is_refused(tmp_path, fixture):
+    context = setup(tmp_path, fixture)
+    try:
+        receipt = post(context.url, fixture.payload)
+        challenger = Wallet.generate(account="revoked-challenger", network="yuki-testnet")
+        key = challenger.key_pair()
+        message = registration_message(key.public_key, network="yuki-testnet",
+                                       suite=SIGNATURE_SUITE, activation_height=0)
+        context.node.register(key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP))
+        with context.node.store.transaction() as conn:
+            state, registry = context.node._load(conn)
+            registry.revoke(challenger.address())
+            context.node._save_state(conn, registry, height=int(state["height"]),
+                                     day=int(state["current_day"]))
+        with pytest.raises(DispatchConflict, match="revoked"):
+            context.coordinator.challenge_allowed(receipt["work_id"], challenger.address())
     finally:
         stop(context)
 

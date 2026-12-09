@@ -1,4 +1,4 @@
-﻿"""Reward fairness: class quotas, concave shares and entity caps.
+"""Reward fairness: class quotas, concave shares and entity caps.
 
 The whitepaper fixes the daily emission and splits it by contribution share.
 That alone is linear in hashrate: a card 7.5x faster earns 7.5x more.  This

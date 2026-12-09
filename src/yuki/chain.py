@@ -1,4 +1,4 @@
-﻿"""Block headers that commit to the previous block and to a settlement batch.
+"""Block headers that commit to the previous block and to a settlement batch.
 
 A block here is a *settlement window* with a hash commitment, not a consensus
 block: nobody votes on it, but the chain of hashes makes the settlement history

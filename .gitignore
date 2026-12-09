@@ -16,3 +16,7 @@ htmlcov/
 ~$*.docx
 .DS_Store
 Thumbs.db
+
+# Generated model weights and experiment runs are reproducible artifacts.
+*.pt
+runs/

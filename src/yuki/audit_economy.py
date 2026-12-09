@@ -66,15 +66,26 @@ def split_audit_payment(price, accuracy, audits) -> tuple[Decimal, Decimal]:
     return junior, senior
 
 
-def assign_pair(work_key: str, juniors, seniors, seed: bytes = b"") -> tuple[str, str]:
-    """Pick one junior and one senior deterministically, never the same worker."""
-    junior_pool = sorted({str(worker) for worker in juniors})
-    senior_pool = sorted({str(worker) for worker in seniors if str(worker) not in junior_pool})
+def assign_pair(work_key: str, juniors, seniors, seed: bytes = b"",
+                exclude=()) -> tuple[str, str]:
+    """Pick one junior and one senior deterministically.
+
+    Only the selected junior is removed from the senior pool.  Filtering every
+    junior out of the senior list was wrong when the two pools share members: it
+    could report "no senior auditors" even though a valid senior existed.  The
+    worker that submitted the work can be excluded explicitly.
+    """
+    blocked = {str(worker) for worker in exclude}
+    junior_pool = sorted({str(worker) for worker in juniors} - blocked)
     if not junior_pool:
         raise AuditError("no junior auditors available")
-    if not senior_pool:
-        raise AuditError("no senior auditors available")
+
     def pick(pool):
         return min(pool, key=lambda worker: hashlib.sha256(
             b"|".join((seed, work_key.encode(), worker.encode()))).digest())
-    return pick(junior_pool), pick(senior_pool)
+
+    junior = pick(junior_pool)
+    senior_pool = sorted({str(worker) for worker in seniors} - {junior} - blocked)
+    if not senior_pool:
+        raise AuditError("no senior auditors available")
+    return junior, pick(senior_pool)

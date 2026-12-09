@@ -563,6 +563,11 @@ class AccountRegistry:
     def exists(self, address: bytes) -> bool:
         return bytes(address) in self._accounts
 
+    def is_revoked(self, address: bytes) -> bool:
+        """Return revocation state without raising for a revoked account."""
+        account = self._accounts.get(bytes(address))
+        return bool(account is not None and account.revoked)
+
     def addresses(self) -> tuple[bytes, ...]:
         return tuple(self._accounts)
 

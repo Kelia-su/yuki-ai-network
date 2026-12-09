@@ -412,6 +412,9 @@ class TextCoordinator:
         if not 0.0 < self.audit_rate <= 1.0:
             raise DispatchError("YUKI_AUDIT_RATE must be in (0, 1]")
         self._audit_gate = threading.BoundedSemaphore(self.audit_parallel)
+        # /promote-pending triggers full pending replays.  It must not be
+        # callable concurrently by many accounts; one sweep at a time.
+        self._promote_lock = threading.Lock()
         # Result uploads serialise the expensive replay, so the slot count and the
         # audit gate should be raised together; a hard-coded two kept concurrency
         # at two no matter what YUKI_AUDIT_PARALLEL said.
@@ -566,10 +569,9 @@ class TextCoordinator:
                 raise DispatchError("input is not assigned to this worker")
             _, registry = self.node._load(conn)
             address = bytes.fromhex(json.loads(row["descriptor"])["account"])
-            account = registry.account(address)
-            if account.revoked:
+            if registry.is_revoked(address):
                 raise DispatchError("worker account is revoked")
-            public = account.public_key
+            public = registry.account(address).public_key
         from .crypto.hybrid import verify
         verify(public, read_message(path, key, stamp),
                HybridSignature.from_bytes(bytes.fromhex(headers.get("X-Yuki-Signature", ""))), ctx=READ_CONTEXT)
@@ -591,10 +593,9 @@ class TextCoordinator:
         from .crypto.hybrid import verify
         with self.node.store.read() as conn:
             _, registry = self.node._load(conn)
-            current = registry.account(account)
-            if current.revoked:
+            if registry.is_revoked(account):
                 raise DispatchError("worker account is revoked")
-            public = current.public_key
+            public = registry.account(account).public_key
         verify(public, mining_message("/mining/job", account, stamp), signature, ctx=MINING_CONTEXT)
         if admit is not None:
             admit(account)
@@ -630,10 +631,9 @@ class TextCoordinator:
                 raise DispatchAuthError("unknown result authorization")
             address = bytes.fromhex(json.loads(row["descriptor"])["account"])
             _, registry = self.node._load(conn)
-            account = registry.account(address)
-            if account.revoked:
+            if registry.is_revoked(address):
                 raise DispatchAuthError("worker account is revoked")
-            public = account.public_key
+            public = registry.account(address).public_key
         from .crypto.hybrid import verify
         try:
             verify(public, result_message(key, stamp, content_length, body_sha), signature, ctx=RESULT_CONTEXT)
@@ -714,10 +714,9 @@ class TextCoordinator:
             assignment = assignment_from_dict(json.loads(row["descriptor"]))
             with self.node.store.read() as conn:
                 _, registry = self.node._load(conn)
-                account = registry.account(assignment.account)
-                if account.revoked:
+                if registry.is_revoked(assignment.account):
                     raise DispatchAuthError("worker account is revoked")
-                public = account.public_key
+                public = registry.account(assignment.account).public_key
             try:
                 evidence = base64.b64decode(payload["evidence"], validate=True)
                 checkpoint = base64.b64decode(payload["checkpoint"], validate=True)
@@ -906,6 +905,11 @@ class TextCoordinator:
             work = conn.execute("SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
             if work is None:
                 raise DispatchError("unknown work")
+            _, registry = self.node._load(conn)
+            if not registry.exists(bytes(challenger)):
+                raise DispatchConflict("challenger is not registered")
+            if registry.is_revoked(bytes(challenger)):
+                raise DispatchConflict("challenger account is revoked")
             # Each challenge buys a full replay.  The per-(work, challenger) unique
             # row stops repeats on one work, but an account could walk through new
             # work ids; cap how many it may buy per day.
@@ -1000,6 +1004,49 @@ class TextCoordinator:
                 ).fetchone()
                 if sealed is not None:
                     raise DispatchConflict("work's settlement window is already sealed; too late to challenge")
+
+                # Re-check the quotas inside the write transaction.  The read-only
+                # pre-check is only a fast path; two concurrent challenges could
+                # otherwise both pass it and then both insert.
+                from .chain import epoch_for_height, epoch_start_height
+                height = int(state["height"])
+                epoch_start = epoch_start_height(epoch_for_height(height))
+                used = conn.execute(
+                    "SELECT COUNT(*) FROM challenges WHERE challenger = ? "
+                    "AND created_height >= ?", (bytes(challenger), epoch_start)
+                ).fetchone()[0]
+                if used >= self.challenges_per_day:
+                    raise DispatchConflict(
+                        f"daily challenge limit reached ({self.challenges_per_day} per day)")
+                accepted = conn.execute(
+                    "SELECT COUNT(*) FROM works WHERE account = ? "
+                    "AND status IN ('audited', 'confirmed')", (bytes(challenger),)
+                ).fetchone()[0]
+                if int(accepted) < 20 and used >= self.new_challenges_per_day:
+                    raise DispatchConflict(
+                        f"new accounts may file {self.new_challenges_per_day} challenge(s) per epoch")
+                if self.challenge_ban_after:
+                    false_challenges = conn.execute(
+                        "SELECT COUNT(*) FROM challenges WHERE challenger = ? "
+                        "AND verdict = 'upheld'", (bytes(challenger),)
+                    ).fetchone()[0]
+                    if false_challenges >= self.challenge_ban_after:
+                        raise DispatchConflict(
+                            f"challenger banned after {false_challenges} false challenges")
+                if self.audit_budget_seconds:
+                    used_seconds = conn.execute(
+                        "SELECT seconds FROM audit_usage WHERE account = ? AND epoch = ?",
+                        (bytes(challenger), epoch_for_height(height))).fetchone()
+                    if used_seconds is not None and float(used_seconds["seconds"]) >= self.audit_budget_seconds:
+                        raise DispatchConflict("audit budget exhausted for this account in this epoch")
+                if str(work["status"]) == "pending_review":
+                    raise DispatchConflict(
+                        "work is pending review: this coordinator cannot replay its backend")
+                deadline = int(work["accepted_height"]) + CHALLENGE_WINDOW_BLOCKS
+                if height > deadline:
+                    raise DispatchConflict(
+                        f"challenge window closed: work accepted at height "
+                        f"{work['accepted_height']}, deadline {deadline}, current {height}")
 
                 # Now insert pending - UNIQUE constraint enforces no concurrent duplicates
                 conn.execute(
@@ -1329,6 +1376,8 @@ class TextDispatchHandler(NativeRequestHandler):
             _, registry = coordinator.node._load(conn)
             if not registry.exists(account):
                 return self.reply({"error": "challenger is not registered"}, 401)
+            if registry.is_revoked(account):
+                return self.reply({"error": "challenger account is revoked"}, 403)
             public = registry.account(account).public_key
         from .crypto.hybrid import verify
         try:
@@ -1350,7 +1399,7 @@ class TextDispatchHandler(NativeRequestHandler):
             count = conn.execute(
                 "SELECT COUNT(*) FROM challenges WHERE challenger = ? "
                 "AND verdict = 'upheld'", (bytes(account),)).fetchone()[0]
-        if count >= coordinator.challenge_ban_after:
+        if coordinator.challenge_ban_after and count >= coordinator.challenge_ban_after:
             try:
                 coordinator.node.ban_account(account, "repeated false challenges")
             except Exception:
@@ -1435,6 +1484,8 @@ class TextDispatchHandler(NativeRequestHandler):
             _, registry = coordinator.node._load(conn)
             if not registry.exists(account):
                 return self.reply({"error": "account is not registered"}, 401)
+            if registry.is_revoked(account):
+                return self.reply({"error": "account is revoked"}, 403)
             public = registry.account(account).public_key
         if bytes(assignment.account) != account:
             return self.reply({"error": "commitment account does not own the assignment"}, 403)
@@ -1478,6 +1529,8 @@ class TextDispatchHandler(NativeRequestHandler):
             _, registry = coordinator.node._load(conn)
             if not registry.exists(account):
                 return self._reject_unread(401, "account is not registered")
+            if registry.is_revoked(account):
+                return self._reject_unread(403, "account is revoked")
             public = registry.account(account).public_key
         from .crypto.hybrid import verify
         try:
@@ -1486,7 +1539,17 @@ class TextDispatchHandler(NativeRequestHandler):
             return self._reject_unread(401, "promotion signature does not match the account key")
         if length:
             self._read_body(length)
-        return self._promote_pending()
+        limits = self.server.limits
+        if not self._admit(limits.account, account.hex()):
+            return
+        if not limits.first_use(signature.to_bytes()):
+            return self._reject_unread(409, "promotion authorization was already used")
+        if not coordinator._promote_lock.acquire(blocking=False):
+            return self._too_many(5, "a promotion sweep is already running")
+        try:
+            return self._promote_pending()
+        finally:
+            coordinator._promote_lock.release()
 
     def _post_result(self):
         """Authenticate from headers, then bound, then (only then) read the body.

@@ -1,4 +1,4 @@
-﻿"""Compare reward schemes on a mixed fleet (consumer / mid / datacenter).
+"""Compare reward schemes on a mixed fleet (consumer / mid / datacenter).
 
     python scripts/fairness_sim.py
 

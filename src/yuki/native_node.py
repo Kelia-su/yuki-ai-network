@@ -1944,6 +1944,12 @@ class NativeNode:
                 senior = bytes(senior)
                 if not registry.exists(senior):
                     raise NativeNodeError("senior auditor account is not registered")
+                senior_banned = conn.execute(
+                    "SELECT 1 FROM bans WHERE account = ? AND "
+                    "(until_height IS NULL OR until_height > ?)",
+                    (senior, int(state["height"]))).fetchone()
+                if senior_banned is not None:
+                    raise NativeNodeError("senior auditor account is banned")
                 junior_amount, senior_amount = split_audit_payment(total, accuracy, audits)
                 rows = [("junior", account, junior_amount)]
                 if senior_amount > units.ZERO:
@@ -2339,40 +2345,66 @@ class NativeNode:
                 "WHERE status = 'active' AND (block_height IS NULL OR block_height > ?)",
                 (height,),
             )
+            # A seal/confirm performed at state height H is not in the block H
+            # snapshot; it enters H+1.  Rollback to H must therefore undo it.
+            # Remove whole windows sealed at or above the target, including their
+            # rewards, treasury payout, audit pool and reservations; otherwise the
+            # sealed window is an orphan that can never be resealed.
+            removed_windows = conn.execute(
+                "SELECT day, window_id, pool FROM sealed_windows WHERE sealed_height >= ?",
+                (height,)).fetchall()
+            for window in removed_windows:
+                day, window_id, pool = int(window["day"]), str(window["window_id"]), str(window["pool"])
+                conn.execute("DELETE FROM rewards WHERE day = ? AND window_id = ? AND pool = ?",
+                             (day, window_id, pool))
+                conn.execute("DELETE FROM treasury_payouts WHERE day = ? AND window_id = ? AND pool = ?",
+                             (day, window_id, pool))
+                conn.execute("DELETE FROM audit_pool WHERE day = ? AND window_id = ? AND pool = ?",
+                             (day, window_id, pool))
+                conn.execute("DELETE FROM audit_rewards WHERE day = ? AND window_id = ? AND pool = ?",
+                             (day, window_id, pool))
+                conn.execute("DELETE FROM audit_payouts WHERE day = ? AND window_id = ? AND pool = ?",
+                             (day, window_id, pool))
+                conn.execute("DELETE FROM sealed_windows WHERE day = ? AND window_id = ? AND pool = ?",
+                             (day, window_id, pool))
+                if conn.execute("SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
+                                (day, window_id)).fetchone() is None:
+                    conn.execute("DELETE FROM settlement_windows WHERE day = ? AND window_id = ?",
+                                 (day, window_id))
             conn.execute(
                 "UPDATE rewards SET status = 'pending', frozen_height = NULL, "
                 "credited_height = NULL, confirmed_height = NULL "
-                "WHERE frozen_height IS NOT NULL AND frozen_height > ?",
+                "WHERE frozen_height IS NOT NULL AND frozen_height >= ?",
                 (height,),
             )
             conn.execute(
                 "UPDATE rewards SET status = 'frozen', credited_height = NULL, "
-                "confirmed_height = NULL WHERE status = 'confirmed' AND confirmed_height > ?",
+                "confirmed_height = NULL WHERE status = 'confirmed' AND confirmed_height >= ?",
                 (height,),
             )
             conn.execute(
                 "UPDATE treasury_payouts SET status = 'pending', frozen_height = NULL, "
                 "confirmed_height = NULL "
-                "WHERE frozen_height IS NOT NULL AND frozen_height > ?",
+                "WHERE frozen_height IS NOT NULL AND frozen_height >= ?",
                 (height,),
             )
             conn.execute(
                 "UPDATE treasury_payouts SET status = 'frozen', confirmed_height = NULL "
-                "WHERE status = 'confirmed' AND confirmed_height > ?",
+                "WHERE status = 'confirmed' AND confirmed_height >= ?",
                 (height,),
             )
-            conn.execute("DELETE FROM frozen_days WHERE frozen_height > ?", (height,))
+            conn.execute("DELETE FROM frozen_days WHERE frozen_height >= ?", (height,))
             # Audit rewards and their window pool follow the same rollback: a
             # reward issued above the target did not exist there, and a reward
             # confirmed above it must become frozen again because the restored
             # snapshot has no mint for it.
-            conn.execute("DELETE FROM audit_rewards WHERE frozen_height > ?", (height,))
+            conn.execute("DELETE FROM audit_rewards WHERE frozen_height >= ?", (height,))
             conn.execute(
                 "UPDATE audit_rewards SET status = 'frozen', confirmed_height = NULL "
-                "WHERE status = 'confirmed' AND confirmed_height > ?", (height,))
-            conn.execute("DELETE FROM audit_pool WHERE created_height > ?", (height,))
-            conn.execute("DELETE FROM audit_payouts WHERE created_height > ?", (height,))
-            conn.execute("DELETE FROM text_commitments WHERE committed_height > ?", (height,))
+                "WHERE status = 'confirmed' AND confirmed_height >= ?", (height,))
+            conn.execute("DELETE FROM audit_pool WHERE created_height >= ?", (height,))
+            conn.execute("DELETE FROM audit_payouts WHERE created_height >= ?", (height,))
+            conn.execute("DELETE FROM text_commitments WHERE committed_height >= ?", (height,))
             # Mints recorded at state height >= target are absent from the
             # target snapshot (they would have entered block target+1 or later).
             conn.execute("DELETE FROM faucet_mints WHERE height >= ?", (height,))
@@ -2382,13 +2414,14 @@ class NativeNode:
             # lost the work it disputed.
             conn.execute(
                 "UPDATE bonds SET status = 'locked', resolved_height = NULL, beneficiary = NULL "
-                "WHERE status = 'slashed' AND resolved_height > ?", (height,))
+                "WHERE status = 'slashed' AND resolved_height >= ?", (height,))
             conn.execute(
                 "UPDATE bonds SET status = 'released', resolved_height = ? "
                 "WHERE status = 'locked' AND created_height > ?", (height, height))
             # A challenge recorded above the target disputes a work that the rollback
             # may remove; drop it so the work can be challenged again.
-            conn.execute("DELETE FROM challenges WHERE created_height > ?", (height,))
+            conn.execute("DELETE FROM challenges WHERE created_height >= ?", (height,))
+            conn.execute("DELETE FROM bans WHERE created_height >= ?", (height,))
             self._save_state(
                 conn,
                 registry,

@@ -1,4 +1,4 @@
-﻿"""Stress the wallet and ledger with many virtual miners that churn.
+"""Stress the wallet and ledger with many virtual miners that churn.
 
 Each virtual miner owns a registered account, funds it from the testnet faucet,
 then sends signed, fee-paying transfers to random peers.  Miners go offline and

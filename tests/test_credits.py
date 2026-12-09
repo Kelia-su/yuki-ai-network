@@ -1,4 +1,4 @@
-﻿"""Credits must wait for four blocks, and only audited-pass shares may credit."""
+"""Credits must wait for four blocks, and only audited-pass shares may credit."""
 
 from __future__ import annotations
 

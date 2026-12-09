@@ -524,7 +524,7 @@ def test_immediate_rotation_persists_and_old_key_is_stale(tmp_path):
     assert restarted.account(alice).next_nonce == 2
 
 
-def test_rollback_below_seal_height_reverts_treasury_and_refreezes_together(tmp_path):
+def test_rollback_to_seal_height_removes_window_and_allows_reseal(tmp_path):
     db = tmp_path / "node.db"
     producer = HybridKeyPair.generate()
     alice_key = HybridKeyPair.generate()
@@ -532,17 +532,12 @@ def test_rollback_below_seal_height_reverts_treasury_and_refreezes_together(tmp_
     treasury = address_commitment(
         treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE
     )
-    node = make_node(
-        db,
-        producer=producer,
-        window_cap=Decimal("10"),
-        treasury_account=treasury,
-    )
+    node = make_node(db, producer=producer, window_cap=Decimal("10"),
+                     treasury_account=treasury)
     alice = register(node, alice_key)
     assert register(node, treasury_key) == treasury
-    node.produce_block()  # height 1: snapshot contains alice and treasury
-    node.produce_block()  # height 2: seal happens here
-
+    node.produce_block()
+    node.produce_block()
     task = add_task(node, "sealed-rollback-task", alice, step_start=0)
     audited_work(node, task["task_id"], alice, day=0, window="w-seal")
     node.advance_test_clock(8)
@@ -550,48 +545,30 @@ def test_rollback_below_seal_height_reverts_treasury_and_refreezes_together(tmp_
     sealed = node.seal_training_window(0, "w-seal", window_cap=Decimal("10"))
     assert sealed["audit"] == "0.100000000000"
     assert sealed["surcharge"] == "0.400000000000"
-    assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.5")
+    for _ in range(4):
+        node.produce_block()
+    assert node.account(alice).balance == Decimal("9.4")
+    assert node.account(treasury).balance == Decimal("0.1")
+
+    node.rollback_to(1)
+    assert node.account(alice).balance == units.ZERO
+    assert node.account(treasury).balance == units.ZERO
     with node.store.read() as conn:
-        rows = conn.execute(
-            "SELECT source, amount FROM audit_pool ORDER BY source").fetchall()
-    assert [(str(row["source"]), str(row["amount"])) for row in rows] == [
-        ("base", "0.100000000000"), ("surcharge", "0.400000000000")]
-    for _ in range(4):  # heights 3..6
+        assert conn.execute("SELECT COUNT(*) FROM sealed_windows").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM rewards").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM audit_pool").fetchone()[0] == 0
+    state = node.reconcile()
+    assert Decimal(state["pending_rewards"]) == units.ZERO
+    assert Decimal(state["pending_treasury"]) == units.ZERO
+    assert state["reconciled"] is True
+
+    # The work is still audited; the window can be sealed again after rollback.
+    node.seal_training_window(0, "w-seal", window_cap=Decimal("10"))
+    for _ in range(4):
         node.produce_block()
     assert node.account(alice).balance == Decimal("9.4")
     assert node.account(treasury).balance == Decimal("0.1")
-
-    node.rollback_to(1)
-    assert node.account(alice).balance == units.ZERO
-    assert node.account(treasury).balance == units.ZERO
-    pending_state = node.reconcile()
-    assert Decimal(pending_state["pending_rewards"]) == Decimal("9.4")
-    assert Decimal(pending_state["pending_treasury"]) == Decimal("0.1")
-    assert Decimal(pending_state["frozen_rewards"]) == units.ZERO
-    assert Decimal(pending_state["frozen_treasury"]) == units.ZERO
-    assert pending_state["reconciled"] is True
-
-    # Without re-freezing day 0, neither user rewards nor treasury may mint.
-    for _ in range(5):
-        node.produce_block()
-    assert node.account(alice).balance == units.ZERO
-    assert node.account(treasury).balance == units.ZERO
-
-    node.rollback_to(1)
-    node.freeze_day(0)
-    frozen_state = node.reconcile()
-    assert Decimal(frozen_state["frozen_rewards"]) == Decimal("9.4")
-    assert Decimal(frozen_state["frozen_treasury"]) == Decimal("0.1")
-    for _ in range(3):
-        node.produce_block()
-    assert node.account(alice).balance == units.ZERO
-    assert node.account(treasury).balance == units.ZERO
-    node.produce_block()
-    assert node.account(alice).balance == Decimal("9.4")
-    assert node.account(treasury).balance == Decimal("0.1")
-    confirmed_state = node.reconcile()
-    assert Decimal(confirmed_state["total_supply"]) == Decimal("9.5")
-    assert confirmed_state["reconciled"] is True
+    assert node.reconcile()["reconciled"] is True
 
 
 def test_mint_sources_reconcile_faucet_rewards_and_treasury_across_rollback(tmp_path):
@@ -613,11 +590,11 @@ def test_mint_sources_reconcile_faucet_rewards_and_treasury_across_rollback(tmp_
         assert Decimal(state["minted"]) == Decimal(expected_minted)
 
     check("0", "0")
-    node.testnet_faucet(alice, Decimal("3"))  # recorded at state height 0
-    node.produce_block()  # height 1 snapshot includes the faucet mint
+    node.testnet_faucet(alice, Decimal("3"))
+    node.produce_block()
     check("3", "3")
-    node.testnet_faucet(alice, Decimal("2"))  # recorded at height 1, enters block 2
-    node.produce_block()  # height 2
+    node.testnet_faucet(alice, Decimal("2"))
+    node.produce_block()
     check("5", "5")
 
     task = add_task(node, "mint-source-task", alice, step_start=0)
@@ -625,13 +602,13 @@ def test_mint_sources_reconcile_faucet_rewards_and_treasury_across_rollback(tmp_
     node.advance_test_clock(8)
     node.resolve_disputes(0)
     node.seal_training_window(0, "w-mint", window_cap=Decimal("10"))
-    for _ in range(4):  # heights 3..6 confirm 9.4 reward + 0.1 treasury
+    for _ in range(4):
         node.produce_block()
     check("5", "14.5")
 
-    node.rollback_to(1)  # drops the second faucet mint and both confirmations
+    node.rollback_to(1)  # drops the second faucet mint and the whole sealed window
     check("3", "3")
-    node.freeze_day(0)
+    node.seal_training_window(0, "w-mint", window_cap=Decimal("10"))
     for _ in range(4):
         node.produce_block()
     check("3", "12.5")
@@ -806,7 +783,35 @@ def test_audit_pair_split_and_forfeit_return_to_the_window_pool(tmp_path):
         node.store.close()
 
 
-def test_rollback_reverts_a_confirmed_audit_reward_and_its_pool(tmp_path):
+def test_banned_senior_auditor_cannot_receive_an_audit_task(tmp_path):
+    db = tmp_path / "node.db"
+    producer = HybridKeyPair.generate()
+    alice_key, bob_key = HybridKeyPair.generate(), HybridKeyPair.generate()
+    treasury_key = HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE)
+    node = make_node(db, producer=producer, window_cap=Decimal("10"),
+                     treasury_account=treasury)
+    try:
+        alice = register(node, alice_key)
+        bob = register(node, bob_key)
+        assert register(node, treasury_key) == treasury
+        node.produce_block()
+        node.produce_block()
+        task = add_task(node, "banned-senior-task", alice, step_start=0)
+        audited_work(node, task["task_id"], alice, day=0, window="w-banned-senior")
+        node.advance_test_clock(8)
+        node.resolve_disputes(0)
+        node.seal_training_window(0, "w-banned-senior", window_cap=Decimal("10"))
+        node.ban_account(bob, "test ban")
+        with pytest.raises(NativeNodeError, match="senior auditor account is banned"):
+            node.issue_audit_task("audit-banned-senior", day=0, window_id="w-banned-senior",
+                                  cpu_seconds=126, account=alice, senior=bob)
+    finally:
+        node.store.close()
+
+
+def test_rollback_to_seal_height_removes_audit_reward_and_pool(tmp_path):
     db = tmp_path / "node.db"
     producer = HybridKeyPair.generate()
     alice_key, treasury_key = HybridKeyPair.generate(), HybridKeyPair.generate()
@@ -833,15 +838,15 @@ def test_rollback_reverts_a_confirmed_audit_reward_and_its_pool(tmp_path):
         node.rollback_to(2)
         assert Decimal(node.account(alice).balance) == units.ZERO
         with node.store.read() as conn:
-            row = conn.execute(
-                "SELECT status FROM audit_rewards WHERE audit_task_id = ?",
-                ("audit-rollback",)).fetchone()
-            pool = conn.execute(
-                "SELECT COUNT(*) AS n FROM audit_pool WHERE window_id = ?",
-                ("w-rollback-audit",)).fetchone()["n"]
-        assert row["status"] == "frozen"
-        assert pool == 2
-        assert Decimal(node.reconcile()["audit_pool_pending"]) == Decimal("0.48")
+            assert conn.execute("SELECT COUNT(*) FROM audit_rewards").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM audit_pool").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM sealed_windows").fetchone()[0] == 0
+        assert Decimal(node.reconcile()["audit_pool_pending"]) == units.ZERO
+
+        # Re-seal and re-issue the audit task; the rolled-back window is reusable.
+        node.seal_training_window(0, "w-rollback-audit", window_cap=Decimal("10"))
+        node.issue_audit_task("audit-rollback-2", day=0, window_id="w-rollback-audit",
+                              cpu_seconds=126, account=alice)
         for _ in range(4):
             node.produce_block()
         assert Decimal(node.account(alice).balance) == Decimal("9.42")

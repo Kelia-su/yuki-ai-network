@@ -223,12 +223,12 @@ def training_html(training: dict) -> str:
     rows = "".join(
         "<tr><td class=num>{}</td><td class=num>{}</td><td class=num>{}</td>"
         "<td class=num>{:.3f} &rarr; {:.3f}</td><td class=num>{:.3f}</td></tr>".format(
-            worker["worker"],
-            worker["steps"],
-            worker["tokens"],
-            worker["first_loss"],
-            worker["last_loss"],
-            worker["val_loss"],
+            esc(str(worker["worker"])),
+            int(worker["steps"]),
+            int(worker["tokens"]),
+            float(worker["first_loss"]),
+            float(worker["last_loss"]),
+            float(worker["val_loss"]),
         )
         for worker in training["workers"]
     )
@@ -238,7 +238,7 @@ def training_html(training: dict) -> str:
         rows=rows,
         averaged=training["averaged_val_loss"],
         verified="<span class=ok>通过</span>" if training["verified"] else "<span class=bad>失败</span>",
-        config_digest=training["workers"][0]["config_digest"][:32] + "...",
+        config_digest=esc(str(training["workers"][0]["config_digest"])[:32]) + "...",
     )
 
 
@@ -314,7 +314,7 @@ def render(state: dict) -> str:
   <div class="grid">
     <div class="card"><div class="k">当日毛预算</div><div class="v">{esc(settlement["gross"])}</div><div class="u">上限 {esc(settlement["cap"])}</div></div>
     <div class="card"><div class="k">冻结分母</div><div class="v">{esc(settlement["denominator"])}</div><div class="u">有效权重合计</div></div>
-    <div class="card"><div class="k">用户合计</div><div class="v">{esc(settlement["user_total"])}</div><div class="u">99% · floor8</div></div>
+    <div class="card"><div class="k">用户合计</div><div class="v">{esc(settlement["user_total"])}</div><div class="u">12 位小数</div></div>
     <div class="card"><div class="k">国库发行</div><div class="v">{esc(settlement["treasury"])}</div><div class="u">未发行 {esc(settlement["unissued"])}</div></div>
   </div>
 
@@ -383,8 +383,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, b"ok\n", "text/plain; charset=utf-8")
             else:
                 self._send(404, b"not found\n", "text/plain; charset=utf-8")
-        except Exception as exc:  # noqa: BLE001 - never 500 without a body
-            self._send(500, f"error: {exc}\n".encode(), "text/plain; charset=utf-8")
+        except Exception as exc:  # noqa: BLE001 - never leak internals
+            sys.stderr.write(f"dashboard request failed: {type(exc).__name__}: {exc}\n")
+            self._send(500, b"internal dashboard error\n", "text/plain; charset=utf-8")
 
     def do_HEAD(self) -> None:  # noqa: N802
         self.do_GET()

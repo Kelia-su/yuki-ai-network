@@ -1,4 +1,4 @@
-﻿"""End-to-end wallet CLI: create, fund, offline sign, submit, replay, history."""
+"""End-to-end wallet CLI: create, fund, offline sign, submit, replay, history."""
 
 from __future__ import annotations
 

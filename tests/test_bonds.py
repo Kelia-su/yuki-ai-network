@@ -185,6 +185,24 @@ def test_rollback_undoes_a_slash_above_the_target(tmp_path):
         node.store.close()
 
 
+def test_rollback_to_the_slash_height_undoes_the_slash(tmp_path):
+    node, worker, challenger = setup(tmp_path)
+    try:
+        node.produce_block()  # height 1
+        bond = node.lock_bond(worker.address(), "work-slash-at-target", "2")
+        node.produce_block()  # height 2
+        before = node.account(worker.address()).balance
+        node.slash_bond(bond["bond_id"], challenger.address())
+        assert node.account(worker.address()).balance == before - Decimal("2")
+        node.produce_block()  # height 3 gives a target below current
+        node.rollback_to(2)
+        assert node.bond(bond["bond_id"])["status"] == "locked"
+        assert node.account(worker.address()).balance == before
+        assert node.reconcile()["locked_bonds"] == units.format_amount(Decimal("2"))
+    finally:
+        node.store.close()
+
+
 def test_rollback_removes_challenges_recorded_above_the_target(tmp_path):
     node, worker, challenger = setup(tmp_path)
     try:

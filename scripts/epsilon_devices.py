@@ -1,4 +1,4 @@
-﻿"""Cross-device determinism probe: train the same steps on CPU and GPU, compare.
+"""Cross-device determinism probe: train the same steps on CPU and GPU, compare.
 
 Why this exists
 ---------------

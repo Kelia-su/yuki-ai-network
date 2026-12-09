@@ -1,4 +1,4 @@
-﻿"""LoRA + low-frequency synchronisation (DiLoCo-style) across two GPU machines.
+"""LoRA + low-frequency synchronisation (DiLoCo-style) across two GPU machines.
 
 Preparation for the "large model" path: the base network is frozen and only
 rank-8 adapters are trained locally for K steps; every K steps the adapters are

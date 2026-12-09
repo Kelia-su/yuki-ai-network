@@ -45,6 +45,16 @@ def test_pairing_is_deterministic_and_disjoint():
     assert first[0] not in ("s1", "s2")
 
 
+def test_pairing_shares_a_pool_without_false_starvation_and_excludes_worker():
+    junior, senior = assign_pair("work-overlap", ["a", "b"], ["a", "b"], seed=b"beacon")
+    assert {junior, senior} == {"a", "b"}
+
+    junior, senior = assign_pair(
+        "work-overlap-exclude", ["a", "b"], ["a", "b", "c"],
+        seed=b"beacon", exclude=["c"])
+    assert junior in {"a", "b"} and senior in {"a", "b"} and junior != senior
+
+
 def test_pairing_needs_both_sides():
     with pytest.raises(AuditError, match="junior"):
         assign_pair("work-1", [], ["s1"])

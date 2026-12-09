@@ -1,4 +1,4 @@
-﻿"""Issuance schedule, exact amounts and Merkle proofs.
+"""Issuance schedule, exact amounts and Merkle proofs.
 
 The schedule tests are transcriptions of whitepaper Table 7.  They are the
 cheapest possible guard against a well-meaning refactor changing who gets paid.

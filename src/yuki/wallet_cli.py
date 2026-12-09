@@ -1,4 +1,4 @@
-﻿"""Wallet CLI: keystore, registry state file, signed transfers.
+"""Wallet CLI: keystore, registry state file, signed transfers.
 
 The wallet is deliberately local and explicit: a keystore file (Argon2id +
 AES-256-GCM) and a JSON chain-state file that plays the role of chain state.

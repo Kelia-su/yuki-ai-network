@@ -1,4 +1,4 @@
-﻿"""Contribution statistics, freezing, settlement and idempotent execution.
+"""Contribution statistics, freezing, settlement and idempotent execution.
 
 Implements Section 14 and Section 16.4-16.5 of the whitepaper as an in-process
 simulation:
