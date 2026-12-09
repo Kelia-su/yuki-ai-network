@@ -24,6 +24,25 @@ A pending proof already records that the calendars received the digest. It does
 not yet prove a Bitcoin block time. Do not claim a confirmed Bitcoin timestamp
 until the proof is upgraded and verified.
 
+## How many Bitcoin confirmations?
+
+OpenTimestamps does not require a fixed number of confirmations to produce a
+Bitcoin block attestation. The proof becomes upgradable as soon as the
+calendar's aggregation transaction is included in a Bitcoin block. The
+attestation records the block height/hash, not "N confirmations".
+
+- **1 confirmation** — the digest is included in a block; enough to upgrade the
+  proof, but a reorg is still possible.
+- **4 confirmations** — practically strong for a timestamp, but not absolute
+  finality.
+- **6 confirmations** — the conventional Bitcoin confidence threshold.
+
+Yuki's own `CONFIRMATIONS = 4` is a separate internal settlement rule and has
+nothing to do with Bitcoin confirmations.
+
+The current proof has no block attestation yet: the calendars report
+`Pending confirmation in Bitcoin blockchain`.
+
 ## Upgrade later
 
 Use a Linux or macOS environment with the OpenTimestamps client:
