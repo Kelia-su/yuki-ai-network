@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 import tempfile
 import threading
+import secrets
 import time
 import uuid
 from urllib.parse import urlsplit
@@ -329,12 +330,12 @@ def atomic_blob(path, data):
 
 
 def would_sample(assignment_digest: str, rate: float) -> bool:
-    """Deterministic sampling decision, stable for a given assignment.
+    """Deterministic decision for a *post-submission* sampling seed.
 
-    Nothing depends on this yet: the coordinator still replays every submission and
-    only records what it would have done.  Making it a pure function of the digest
-    means two coordinators agree without coordinating, which is what a real
-    sampling rule needs.
+    The argument is a 32-byte hex sampling seed, not the assignment digest.
+    The seed is derived only after the evidence and checkpoint have been
+    received, using a fresh coordinator nonce.  A miner therefore cannot
+    compute the audit draw before doing the work.
     """
     if not 0.0 < rate <= 1.0:
         raise DispatchError("audit rate must be in (0, 1]")
@@ -364,6 +365,9 @@ def _log_audit_stats(runtime: Path, result: dict) -> None:
         "stats": audit.get("stats"),
         "rtol": audit.get("rtol"),
         "atol": audit.get("atol"),
+        "account": (result.get("work") or {}).get("account"),
+        "sampling_seed": result.get("sampling_seed"),
+        "sampling_nonce": result.get("sampling_nonce"),
     }
     try:
         with (Path(runtime) / "audit-stats.jsonl").open("a", encoding="utf-8") as handle:
@@ -419,8 +423,9 @@ class TextCoordinator:
         # Quota counters are rechecked in a write transaction, but the audit
         # budget is charged only after replay; without this lock two concurrent
         # challenges from one account could both pass the budget check.
-        self._challenge_locks_guard = threading.Lock()
-        self._challenge_locks: dict[bytes, threading.Lock] = {}
+        # A fixed pool avoids unbounded per-account lock allocation.  Hash
+        # collisions only serialise two unrelated accounts; they do not leak.
+        self._challenge_locks = tuple(threading.Lock() for _ in range(256))
         # Result uploads serialise the expensive replay, so the slot count and the
         # audit gate should be raised together; a hard-coded two kept concurrency
         # at two no matter what YUKI_AUDIT_PARALLEL said.
@@ -678,13 +683,10 @@ class TextCoordinator:
                 (assignment_digest,)).fetchone()
 
     def challenge_lock(self, account: bytes) -> threading.Lock:
-        key = bytes(account)
-        with self._challenge_locks_guard:
-            lock = self._challenge_locks.get(key)
-            if lock is None:
-                lock = threading.Lock()
-                self._challenge_locks[key] = lock
-            return lock
+        index = int.from_bytes(
+            hashlib.sha256(bytes(account)).digest()[:2], "big"
+        ) % len(self._challenge_locks)
+        return self._challenge_locks[index]
 
     def _audit_epoch(self) -> int:
         from .chain import epoch_for_height
@@ -805,7 +807,15 @@ class TextCoordinator:
                 text_work.precheck_evidence(assignment, evidence)
             except text_work.TextWorkError as exc:
                 raise DispatchError(f"result failed cheap pre-check: {exc}") from exc
-            sampled = would_sample(assignment.digest, self.audit_rate)
+            sample_nonce = secrets.token_bytes(32)
+            sampling_seed = hashlib.sha256(
+                b"YUKI/audit-sample/v1|"
+                + bytes.fromhex(assignment.digest)
+                + bytes.fromhex(digest(evidence))
+                + bytes.fromhex(checkpoint_sha)
+                + sample_nonce
+            ).hexdigest()
+            sampled = would_sample(sampling_seed, self.audit_rate)
             if self.trust_unsampled and not sampled:
                 # Trust mode: the commitment, signature, shape and digest checks above
                 # are the whole audit.  Store the work as audited so it can settle, but
@@ -817,6 +827,8 @@ class TextCoordinator:
                     trusted=True)
                 result = dict(result)
                 result["sampled"] = False
+                result["sampling_seed"] = sampling_seed
+                result["sampling_nonce"] = sample_nonce.hex()
                 result["audit"] = {
                     "passed": False,
                     "reason": "trusted sample skip: replay not run",
@@ -864,6 +876,8 @@ class TextCoordinator:
                         result["trusted"] = True
                 result = dict(result)
                 result["sampled"] = sampled
+                result["sampling_seed"] = sampling_seed
+                result["sampling_nonce"] = sample_nonce.hex()
                 _log_audit_stats(self.runtime, result)
                 archive = self.runtime / "accepted"
                 self._put_object(archive, checkpoint_sha, checkpoint)

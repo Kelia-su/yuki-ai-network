@@ -56,8 +56,8 @@ def run(out: str) -> int:
 
 
 def compare(left_path: str, right_path: str) -> int:
-    left = torch.load(left_path, map_location="cpu", weights_only=False)
-    right = torch.load(right_path, map_location="cpu", weights_only=False)
+    left = torch.load(left_path, map_location="cpu", weights_only=True)
+    right = torch.load(right_path, map_location="cpu", weights_only=True)
     print(f"A: {left['device']} sm{left['capability']} | B: {right['device']} sm{right['capability']}")
     print(f"torch {left['torch']} / {right['torch']}\n")
     print(f"{'shape':<20} {'elements':>10} {'max_abs':>12} {'mean_abs':>12} {'max_rel':>12} {'bitwise':>9}")

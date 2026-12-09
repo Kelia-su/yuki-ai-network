@@ -868,6 +868,9 @@ def test_trust_mode_skips_replay_only_for_unsampled_work(tmp_path, fixture, monk
             .read_text("utf-8").splitlines()[-1])
         assert stats["sampled"] is False
         assert stats["passed"] is False
+        assert stats["sampling_seed"] != fixture.assignment.digest
+        assert len(stats["sampling_seed"]) == 64
+        assert len(stats["sampling_nonce"]) == 64
         assert context.node.status()["works"] == 1
     finally:
         stop(context)

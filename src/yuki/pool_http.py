@@ -92,20 +92,37 @@ class PoolRequestHandler(BaseHTTPRequestHandler):
         except (PoolError, ValueError) as exc:
             self._error(400, str(exc))
 
+    def setup(self) -> None:
+        super().setup()
+        # A slow or stalled client must not pin a worker forever.
+        self.connection.settimeout(10)
+
     def do_POST(self) -> None:  # noqa: N802
         if self.path != "/share":
             self._error(404, "not found")
             return
+        raw_length = self.headers.get("Content-Length", "0")
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0 or length > MAX_BODY:
-                raise PoolError("invalid Content-Length")
+            length = int(raw_length)
+        except (TypeError, ValueError):
+            self._error(400, "invalid Content-Length")
+            return
+        if length <= 0:
+            self._error(400, "invalid Content-Length")
+            return
+        if length > MAX_BODY:
+            self._error(413, "request body too large")
+            return
+        try:
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise PoolError("request body must be a JSON object")
             signed, artefact_id = _share_from_payload(data)
-        except (KeyError, TypeError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError, PoolError) as exc:
             self._error(400, f"malformed share payload: {exc}")
+            return
+        except TimeoutError:
+            self._error(408, "request body read timed out")
             return
 
         try:

@@ -72,7 +72,7 @@ def main() -> int:
         for index, path in enumerate(units_files):
             if index % blocks != block:
                 continue
-            payload = torch.load(path, map_location="cpu", weights_only=False)
+            payload = torch.load(path, map_location="cpu", weights_only=True)
             label = "3070" if "3070" in payload["device"] else "5060"
             tokens = int(payload["tokens"])
             tokens_by_label[label] = tokens_by_label.get(label, 0) + tokens

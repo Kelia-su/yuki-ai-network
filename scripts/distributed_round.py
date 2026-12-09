@@ -49,7 +49,7 @@ def train_unit(base_path: Path, unit: int, seed: int, steps: int, out_dir: Path)
     torch.backends.cudnn.allow_tf32 = False
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = Net().to(device)
-    model.load_state_dict(torch.load(base_path, map_location="cpu"))
+    model.load_state_dict(torch.load(base_path, map_location="cpu", weights_only=True))
     optimiser = torch.optim.SGD(model.parameters(), lr=0.02)
     loss_fn = torch.nn.MSELoss()
 
@@ -135,7 +135,7 @@ def run(units: int, steps: int, root: Path) -> int:
 
     results = []
     for path in sorted(run_dir.glob("unit_*.pt")):
-        payload = torch.load(path, map_location="cpu", weights_only=False)
+        payload = torch.load(path, map_location="cpu", weights_only=True)
         results.append({key: payload[key] for key in ("unit", "device", "steps", "tokens", "seconds",
                                                       "loss_first", "loss_last")})
 
@@ -145,7 +145,7 @@ def run(units: int, steps: int, root: Path) -> int:
               f"{item['seconds']:>8.3f} {item['loss_last']:>10.6f}")
 
     weights = {
-        name: torch.stack([torch.load(p, map_location="cpu", weights_only=False)["weights"][name]
+        name: torch.stack([torch.load(p, map_location="cpu", weights_only=True)["weights"][name]
                            for p in sorted(run_dir.glob("unit_*.pt"))]).mean(dim=0)
         for name in ("fc1.weight", "fc1.bias", "fc2.weight", "fc2.bias")
     }

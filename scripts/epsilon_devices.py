@@ -44,7 +44,7 @@ def build_config(precision: str, *, d_model: int = 128, context: int = 128) -> "
 
 def resolve_tensors(checkpoint_path: Path) -> dict[str, torch.Tensor]:
     """Find the parameter tensors inside a checkpoint, whatever they are called."""
-    blob = torch.load(str(checkpoint_path), map_location="cpu", weights_only=False)
+    blob = torch.load(str(checkpoint_path), map_location="cpu", weights_only=True)
     for key in ("model_state", "model", "state_dict", "weights", "parameters"):
         value = blob.get(key) if isinstance(blob, dict) else None
         if isinstance(value, dict) and value and all(torch.is_tensor(v) for v in value.values()):
@@ -73,8 +73,8 @@ def run(args) -> int:
 
 
 def compare(a_path: str, b_path: str) -> int:
-    a = torch.load(a_path, map_location="cpu", weights_only=False)
-    b = torch.load(b_path, map_location="cpu", weights_only=False)
+    a = torch.load(a_path, map_location="cpu", weights_only=True)
+    b = torch.load(b_path, map_location="cpu", weights_only=True)
     if set(a) != set(b):
         print("tensor sets differ"); return 1
     worst_abs = 0.0

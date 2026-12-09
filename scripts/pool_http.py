@@ -129,7 +129,7 @@ def main() -> int:
         for index, path in enumerate(unit_files):
             if index % blocks != block:
                 continue
-            payload = torch.load(path, map_location="cpu", weights_only=False)
+            payload = torch.load(path, map_location="cpu", weights_only=True)
             label = "3070" if "3070" in payload["device"] else "5060"
             engine.add_event(ContributionEvent(
                 event_id=f"u{payload['unit']}", work_unit_id=f"u{payload['unit']}",

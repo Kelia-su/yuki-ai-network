@@ -70,7 +70,7 @@ def main() -> int:
     engine = SettlementEngine()
     totals = {}
     for path in units_files:
-        payload = torch.load(path, map_location="cpu", weights_only=False)
+        payload = torch.load(path, map_location="cpu", weights_only=True)
         device = payload["device"]
         label = "3070" if "3070" in device else "5060"
         tokens = int(payload["tokens"])

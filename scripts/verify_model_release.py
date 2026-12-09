@@ -39,8 +39,14 @@ def main() -> int:
         declared[name] = digest
 
     failures = []
+    root_resolved = root.resolve()
     for name, expected in declared.items():
-        path = root / name
+        path = (root / name).resolve()
+        try:
+            path.relative_to(root_resolved)
+        except ValueError:
+            failures.append(f"unsafe path outside release: {name}")
+            continue
         if not path.is_file():
             failures.append(f"missing file: {name}")
             continue

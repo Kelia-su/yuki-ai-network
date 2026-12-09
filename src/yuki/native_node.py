@@ -2417,7 +2417,7 @@ class NativeNode:
                 "WHERE status = 'slashed' AND resolved_height >= ?", (height,))
             conn.execute(
                 "UPDATE bonds SET status = 'released', resolved_height = ? "
-                "WHERE status = 'locked' AND created_height > ?", (height, height))
+                "WHERE status = 'locked' AND created_height >= ?", (height, height))
             # A challenge recorded above the target disputes a work that the rollback
             # may remove; drop it so the work can be challenged again.
             conn.execute("DELETE FROM challenges WHERE created_height >= ?", (height,))

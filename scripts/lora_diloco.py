@@ -164,7 +164,7 @@ def run(rounds: int, steps: int, root: Path) -> int:
             raise RuntimeError(f"remote worker produced no output: {remote_out[-300:]!r}")
         remote_result = json.loads(remote_out.strip().splitlines()[-1])
 
-        remote_adapter = torch.load(run_dir / f"adapter_out_remote_{round_index}.pt", map_location="cpu", weights_only=False)
+        remote_adapter = torch.load(run_dir / f"adapter_out_remote_{round_index}.pt", map_location="cpu", weights_only=True)
         # DiLoCo outer step: pseudo-gradient = sync point - trained point, averaged.
         pseudo = {
             name: ((adapter[name] - local_result["adapter"][name])
@@ -201,8 +201,8 @@ def run(rounds: int, steps: int, root: Path) -> int:
 
 
 def worker(base: str, adapter: str, out: str, seed: int, steps: int) -> int:
-    base_state = torch.load(base, map_location="cpu")
-    adapter_state = torch.load(adapter, map_location="cpu")
+    base_state = torch.load(base, map_location="cpu", weights_only=True)
+    adapter_state = torch.load(adapter, map_location="cpu", weights_only=True)
     result = train_local(base_state, adapter_state, seed, steps)
     torch.save(result["adapter"], out)
     print(json.dumps({"device": result["device"], "seconds": result["seconds"],

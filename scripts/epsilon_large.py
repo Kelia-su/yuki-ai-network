@@ -79,8 +79,8 @@ def run(out: str, steps: int = STEPS) -> int:
 
 
 def compare(left_path: str, right_path: str) -> int:
-    left = torch.load(left_path, map_location="cpu", weights_only=False)
-    right = torch.load(right_path, map_location="cpu", weights_only=False)
+    left = torch.load(left_path, map_location="cpu", weights_only=True)
+    right = torch.load(right_path, map_location="cpu", weights_only=True)
     print(f"A: {left['device']} sm{left['capability']} torch {left['torch']}")
     print(f"B: {right['device']} sm{right['capability']} torch {right['torch']}")
     print(f"loss A {left['loss_last']:.10f} | B {right['loss_last']:.10f} "

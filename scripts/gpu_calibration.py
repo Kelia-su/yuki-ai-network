@@ -58,8 +58,8 @@ def train(args: argparse.Namespace) -> int:
 def compare(args: argparse.Namespace) -> int:
     import torch
 
-    left = torch.load(args.left)
-    right = torch.load(args.right)
+    left = torch.load(args.left, weights_only=True)
+    right = torch.load(args.right, weights_only=True)
     if set(left) != set(right):
         print("tensor sets differ; the runs are not comparable")
         return 2
