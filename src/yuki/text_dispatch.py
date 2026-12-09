@@ -415,6 +415,12 @@ class TextCoordinator:
         # /promote-pending triggers full pending replays.  It must not be
         # callable concurrently by many accounts; one sweep at a time.
         self._promote_lock = threading.Lock()
+        # Per-account serialization for challenge pre-check -> replay -> charge.
+        # Quota counters are rechecked in a write transaction, but the audit
+        # budget is charged only after replay; without this lock two concurrent
+        # challenges from one account could both pass the budget check.
+        self._challenge_locks_guard = threading.Lock()
+        self._challenge_locks: dict[bytes, threading.Lock] = {}
         # Result uploads serialise the expensive replay, so the slot count and the
         # audit gate should be raised together; a hard-coded two kept concurrency
         # at two no matter what YUKI_AUDIT_PARALLEL said.
@@ -670,6 +676,15 @@ class TextCoordinator:
             return conn.execute(
                 "SELECT * FROM text_commitments WHERE assignment_digest = ?",
                 (assignment_digest,)).fetchone()
+
+    def challenge_lock(self, account: bytes) -> threading.Lock:
+        key = bytes(account)
+        with self._challenge_locks_guard:
+            lock = self._challenge_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._challenge_locks[key] = lock
+            return lock
 
     def _audit_epoch(self) -> int:
         from .chain import epoch_for_height
@@ -1406,6 +1421,12 @@ class TextDispatchHandler(NativeRequestHandler):
                 pass
 
     def _challenge_authenticated(self, coordinator, account, work_id):
+        # One in-flight challenge per account makes the budget check and its
+        # later charge atomic with respect to another challenge from that account.
+        with coordinator.challenge_lock(account):
+            return self._challenge_authenticated_locked(coordinator, account, work_id)
+
+    def _challenge_authenticated_locked(self, coordinator, account, work_id):
         # Pre-check before replay: cheap read-only validations.
         try:
             coordinator.challenge_allowed(work_id, account)
