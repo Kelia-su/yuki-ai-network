@@ -45,7 +45,7 @@ It implements the issuance schedule, pool settlement arithmetic (1% fee, floor12
 
 The newer [text training path](docs/text-lm.md) trains a real byte-level causal Transformer, measures held-out loss, and safely resumes model/optimizer checkpoints. A local 478,976-parameter GPU experiment reduced validation loss from 5.759 to 2.355 after 500 steps; this is a small-model learning result, not a chat-quality claim. Install the optional training dependency with `pip install -e .[train]`. The original numpy demo remains available for accounting experiments.
 
-A small research checkpoint is published in [release/yuki-genesis-0.1-research](release/yuki-genesis-0.1-research), with a model card, MIT license, manifest and a verifier. It is an open research artifact with no quality, correctness or production claim; it is not a chatbot.
+A small research checkpoint is published in [release/yuki-genesis-0.1-research](release/yuki-genesis-0.1-research), with a model card, MIT license, manifest and a verifier. It is an open research artifact with no quality, correctness or production claim; it is not a chatbot. A pending OpenTimestamps proof over the release hash is included in that directory; it is not yet a confirmed Bitcoin attestation.
 
 The native testnet library adds durable accounts, signed transfers and single-producer blocks. `native_rpc` provides a loopback integration API; `exchange_sandbox` tests signed withdrawal retries and reversible deposit observations. See [implementation evidence and limits](IMPLEMENTATION.md#12-native-testnet-and-measured-text-training-2026-12-06). These local components do not provide peer-to-peer consensus, a public testnet, an inference service, an exchange listing or a production asset. Test YUKI has no value.
 
