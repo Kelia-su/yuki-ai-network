@@ -1,9 +1,8 @@
 """Deterministic commitment over the native node's consensus state tables.
 
 This is the bridge between the prototype's ``ledger_root`` concept and the real
-SQLite testnode. It deliberately does not change the v2 native block format yet:
-``NativeNode.state_commitment()`` exposes the root, and a future block-version
-bump can put it into the header.
+SQLite testnode. Native block v3 carries this root together with model_root,
+params_hash and a composite app_hash; v2 blocks remain readable.
 
 Excluded tables are append-only transport/history logs (``meta``, ``blocks``,
 ``transactions``), not current consensus state.
@@ -11,14 +10,13 @@ Excluded tables are append-only transport/history logs (``meta``, ``blocks``,
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 from . import canonical, merkle
 
 DOMAIN_TABLE = b"YUKI/native/state-table/v1"
 DOMAIN_STATE = b"YUKI/native/state-root/v1"
 DOMAIN_PARAMS = b"YUKI/native/params/v1"
-DOMAIN_APP = b"YUKI/native/app/v1"
-DOMAIN_EMPTY = b"YUKI/native/state-empty/v1"
 
 # Order is part of the commitment format.
 STATE_TABLES: tuple[str, ...] = (
@@ -43,6 +41,10 @@ STATE_TABLES: tuple[str, ...] = (
     "faucet_mints",
     "challenges",
 )
+
+
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_HEX_PRODUCER = re.compile(r"^[0-9a-f]+$")
 
 
 class NativeStateError(ValueError):
@@ -104,8 +106,9 @@ def params_hash(chain_id: int, network: str, producer: str) -> str:
     if not isinstance(network, str) or not network:
         raise NativeStateError("network must be a non-empty string")
     if (not isinstance(producer, str) or len(producer) < 128
-            or len(producer) % 2):
-        raise NativeStateError("producer must be an even-length public key in hex")
+            or len(producer) % 2 or not _HEX_PRODUCER.fullmatch(producer)):
+        raise NativeStateError(
+            "producer must be an even-length lowercase hex public key")
     try:
         bytes.fromhex(producer)
     except ValueError as exc:
@@ -123,15 +126,12 @@ def app_commitment(ledger_root_hex: str, model_root_hex: str,
     for name, value in (("ledger_root", ledger_root_hex),
                         ("model_root", model_root_hex),
                         ("params_hash", params_hash_hex)):
-        if (not isinstance(value, str) or len(value) != 64
-                or value != value.lower()):
+        if not isinstance(value, str) or not _HEX64.fullmatch(value):
             raise NativeStateError(f"{name} must be 64 lowercase hex characters")
-    return hashlib.sha256(canonical.tagged(
-        DOMAIN_APP, canonical.canonical_json({
-            "ledger_root": ledger_root_hex,
-            "model_root": model_root_hex,
-            "params_hash": params_hash_hex,
-        }))).hexdigest()
+    # Reuse the consensus state domain so native and prototype app_hash are one
+    # formula when the same three roots are committed.
+    from .consensus.state import AppState
+    return AppState(ledger_root_hex, model_root_hex, params_hash_hex).digest_hex()
 
 
 def snapshot(conn: sqlite3.Connection) -> dict:

@@ -5,7 +5,8 @@ from pathlib import Path
 
 from yuki.anchors import EMPTY_MODEL_ROOT
 from yuki.crypto.hybrid import HybridKeyPair
-from yuki.native_node import NativeBlock, NativeNode
+from yuki.native_node import BlockValidationError, NativeBlock, NativeNode
+import pytest
 from yuki.native_state import app_commitment, params_hash
 
 
@@ -44,6 +45,27 @@ def test_genesis_and_blocks_carry_v3_commitments(tmp_path):
         assert parsed.version == 3
         assert parsed.hash == block["hash"]
         assert node.blocks()[1] == block
+    finally:
+        node.store.close()
+
+
+def test_v3_commitments_are_self_checked_and_strict(tmp_path):
+    node = make_node(tmp_path)
+    try:
+        block = node.produce_block()
+        payload = dict(block)
+        payload["app_hash"] = "0" * 64
+        with pytest.raises(BlockValidationError):
+            NativeBlock.from_dict(payload)
+        payload = dict(block)
+        payload["params_hash"] = "z" * 64
+        with pytest.raises(BlockValidationError):
+            NativeBlock.from_dict(payload)
+        payload = dict(block)
+        payload["version"] = 2
+        payload["domain"] = "yuki-native-block/v2"
+        with pytest.raises(BlockValidationError):
+            NativeBlock.from_dict(payload)
     finally:
         node.store.close()
 

@@ -122,6 +122,9 @@ are v3. Genesis is v3.
 3. Add round timeouts/view change; then TLS and peer authentication.
 4. Add genesis/snapshot sync and adversarial partition tests.
 5. Feed the model timeline root into `model_root` instead of the empty root.
+6. Extend rollback: `rollback_to()` restores the registry snapshot but does not
+   reconstruct the full v3 `ledger_root`; a full app-state snapshot/replay is
+   still required before multi-node rollback can be trusted.
 
 Do not call this a live decentralized network. It is a runnable skeleton that
 proves the local four-validator path and its failure boundaries.

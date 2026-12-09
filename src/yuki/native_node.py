@@ -10,10 +10,10 @@ reported as ``manual-test-clock``.  The seven-day dispute window and the four
 subsequent blocks used for confirmation are separate checks and never consult
 wall time.
 
-Blocks use an explicit v2/native format with their own domain
-(``YUKI/native/v2/...``).  The existing ``BlockHeader``/whitepaper format is not
-silently changed.  A native block commits to its transaction ids, work-credit
-ids, state snapshot root and previous block hash, and is signed by the producer.
+Blocks use explicit v2/v3 native formats with versioned domains.  v3 adds
+full ledger/model/params commitments and a composite app hash; v2 blocks remain
+parseable and verifiable.  The existing ``BlockHeader``/whitepaper format is not
+silently changed.
 
 Rollback is intentionally controlled: only a canonical prefix can be restored,
 the old blocks are marked non-canonical, included/transactions accepted after
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -55,6 +56,7 @@ from .settlement import (
 )
 
 GENESIS_PREVIOUS = "0" * 64
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
 NATIVE_BLOCK_VERSION = 3
 NATIVE_BLOCK_VERSION_V2 = 2
 DOMAIN_NATIVE_BLOCK_V2 = b"YUKI/native/v2/block"
@@ -185,13 +187,20 @@ class NativeBlock:
         if self.version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION):
             raise BlockValidationError(f"unsupported native block version: {self.version}")
         for name in ("previous_hash", "state_root", "tx_root"):
-            if len(getattr(self, name)) != 64:
-                raise BlockValidationError(f"{name} must be a 64-character digest")
+            if not isinstance(getattr(self, name), str) or not _HEX64.fullmatch(
+                    getattr(self, name)):
+                raise BlockValidationError(
+                    f"{name} must be 64 lowercase hex characters")
         if self.version == NATIVE_BLOCK_VERSION:
             for name in ("ledger_root", "model_root", "params_hash", "app_hash"):
-                if len(getattr(self, name)) != 64:
+                value = getattr(self, name)
+                if not isinstance(value, str) or not _HEX64.fullmatch(value):
                     raise BlockValidationError(
-                        f"{name} must be a 64-character digest for v3")
+                        f"{name} must be 64 lowercase hex characters for v3")
+            expected = native_state.app_commitment(
+                self.ledger_root, self.model_root, self.params_hash)
+            if self.app_hash != expected:
+                raise BlockValidationError("v3 app_hash does not match commitments")
         elif any((self.ledger_root, self.model_root,
                   self.params_hash, self.app_hash)):
             raise BlockValidationError("v2 block must not carry v3 commitments")
@@ -251,24 +260,69 @@ class NativeBlock:
 
     @classmethod
     def from_dict(cls, data: dict) -> "NativeBlock":
-        version = int(data.get("version", 0))
+        if not isinstance(data, dict):
+            raise BlockValidationError("native block must be an object")
+        version = data.get("version")
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise BlockValidationError("native block version must be an integer")
         if version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION):
             raise BlockValidationError("unsupported native block version")
-        block = cls(
-            height=int(data["height"]),
-            previous_hash=str(data["previous_hash"]),
-            state_root=str(data["state_root"]),
-            tx_root=str(data["tx_root"]),
-            txids=tuple(str(item) for item in data.get("txids", [])),
-            reward_ids=tuple(int(item) for item in data.get("reward_ids", [])),
-            producer=str(data["producer"]),
-            signature=str(data.get("signature", "")),
-            version=version,
-            ledger_root=str(data.get("ledger_root", "")),
-            model_root=str(data.get("model_root", "")),
-            params_hash=str(data.get("params_hash", "")),
-            app_hash=str(data.get("app_hash", "")),
-        )
+        expected_domain = ("yuki-native-block/v2"
+                           if version == NATIVE_BLOCK_VERSION_V2
+                           else "yuki-native-block/v3")
+        if data.get("domain") != expected_domain:
+            raise BlockValidationError("native block domain/version mismatch")
+        try:
+            required = ("height", "previous_hash", "state_root", "tx_root",
+                        "producer")
+            for name in required:
+                if name not in data:
+                    raise BlockValidationError(f"native block is missing {name}")
+            height = data["height"]
+            if isinstance(height, bool) or not isinstance(height, int) or height < 0:
+                raise BlockValidationError("height must be a non-negative integer")
+            txids = data.get("txids", [])
+            reward_ids = data.get("reward_ids", [])
+            if not isinstance(txids, list) or not isinstance(reward_ids, list):
+                raise BlockValidationError("txids/reward_ids must be lists")
+            if any(not isinstance(item, str) for item in txids):
+                raise BlockValidationError("txids must be strings")
+            if any(isinstance(item, bool) or not isinstance(item, int)
+                   for item in reward_ids):
+                raise BlockValidationError("reward_ids must be integers")
+            producer = data["producer"]
+            signature = data.get("signature", "")
+            if not isinstance(producer, str) or not isinstance(signature, str):
+                raise BlockValidationError("producer/signature must be strings")
+            if version == NATIVE_BLOCK_VERSION_V2:
+                for name in ("ledger_root", "model_root", "params_hash", "app_hash"):
+                    if data.get(name) not in (None, ""):
+                        raise BlockValidationError(
+                            "v2 block must not carry v3 commitments")
+                commitments = {name: "" for name in (
+                    "ledger_root", "model_root", "params_hash", "app_hash")}
+            else:
+                commitments = {}
+                for name in ("ledger_root", "model_root", "params_hash", "app_hash"):
+                    value = data.get(name)
+                    if not isinstance(value, str):
+                        raise BlockValidationError(
+                            f"v3 block requires {name}")
+                    commitments[name] = value
+            block = cls(
+                height=height,
+                previous_hash=data["previous_hash"],
+                state_root=data["state_root"],
+                tx_root=data["tx_root"],
+                txids=tuple(txids),
+                reward_ids=tuple(reward_ids),
+                producer=producer,
+                signature=signature,
+                version=version,
+                **commitments,
+            )
+        except KeyError as exc:
+            raise BlockValidationError(f"native block is missing {exc}") from exc
         if data.get("hash") != block.hash:
             raise BlockValidationError("native block hash does not match its contents")
         return block
@@ -493,6 +547,7 @@ class NativeNode:
         if not rows:
             raise BlockValidationError("canonical chain is empty")
         previous_hash = GENESIS_PREVIOUS
+        seen_v3 = False
         for expected, row in enumerate(rows):
             if int(row["height"]) != expected:
                 raise BlockValidationError("canonical block heights are not contiguous")
@@ -522,6 +577,19 @@ class NativeNode:
                 raise BlockValidationError(f"block {expected} is malformed: {exc}") from exc
             if block.hash != str(row["hash"]):
                 raise BlockValidationError(f"block {expected} hash mismatch")
+            if block.version == NATIVE_BLOCK_VERSION:
+                if block.app_hash != native_state.app_commitment(
+                        block.ledger_root, block.model_root, block.params_hash):
+                    raise BlockValidationError(
+                        f"block {expected} v3 app_hash mismatch")
+                if block.params_hash != native_state.params_hash(
+                        self.chain_id, self.network, block.producer):
+                    raise BlockValidationError(
+                        f"block {expected} v3 params_hash mismatch")
+                seen_v3 = True
+            elif seen_v3:
+                raise BlockValidationError(
+                    f"block {expected} downgrades a v3 chain to v2")
             if block.previous_hash != previous_hash:
                 raise BlockValidationError(f"block {expected} does not link to its predecessor")
             if block.tx_root != _tx_root(block.txids):
@@ -2376,7 +2444,7 @@ class NativeNode:
     # -- blocks and rollback ----------------------------------------------
 
     def produce_block(self) -> dict:
-        """Confirm eligible rewards and append one signed native v2 block."""
+        """Confirm eligible rewards and append one signed native v3 block."""
         with self.store.transaction() as conn:
             state, registry = self._load(conn)
             height = int(state["height"]) + 1

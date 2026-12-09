@@ -64,7 +64,7 @@ claimed.
 
 ## Native block commitment is narrow
 
-The native v2 block commits to its canonical transaction ids, user reward ids,
+The native v2/v3 block commits to its canonical transaction ids, user reward ids,
 transaction root and **the full account-registry state snapshot root**, previous
 block hash and producer signature.
 
