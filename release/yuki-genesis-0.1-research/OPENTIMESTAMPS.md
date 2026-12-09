@@ -8,21 +8,20 @@ manifest, model card, license and checksums.
 - Timestamped file: `release.sha256`
 - SHA-256 of the timestamped file:
   `0e31e66d9d172eff9756e59147fa066ccbfc2d5f112b1a8301a3cd07d2796a01`
-- Proof: `release.sha256.ots` (997 bytes)
+- Proof: `release.sha256.ots` (4,935 bytes)
 - Calendars that accepted the submission:
   - `https://a.pool.opentimestamps.org`
   - `https://b.pool.opentimestamps.org`
   - `https://alice.btc.calendar.opentimestamps.org`
   - `https://bob.btc.calendar.opentimestamps.org`
-- Status: **pending Bitcoin attestation**
+- Status: **confirmed Bitcoin attestation**
+- Bitcoin block: **979,401**
+- Block hash: `00000000000000000000056d9618221c74a13a4a50ab4fbe428204e6697b40ac`
+- Confirmations observed on 2026-12-09: **37** (tip 979,437)
 
-The calendars accepted the digest immediately. Bitcoin attestations are added
-only after a calendar aggregates submissions into a Bitcoin transaction and that
-transaction receives a confirmation. This can take hours to a day or more.
-
-A pending proof already records that the calendars received the digest. It does
-not yet prove a Bitcoin block time. Do not claim a confirmed Bitcoin timestamp
-until the proof is upgraded and verified.
+The calendars aggregated the digest into Bitcoin block 979,401. The upgraded
+proof contains four `BitcoinBlockHeaderAttestation(979401)` entries, one for each
+calendar path.
 
 ## How many Bitcoin confirmations?
 
@@ -40,32 +39,36 @@ attestation records the block height/hash, not "N confirmations".
 Yuki's own `CONFIRMATIONS = 4` is a separate internal settlement rule and has
 nothing to do with Bitcoin confirmations.
 
-The current proof has no block attestation yet: the calendars report
-`Pending confirmation in Bitcoin blockchain`.
+The proof now records a block inclusion, not a fixed confirmation count. It had
+37 confirmations when this document was updated.
 
-## Upgrade later
+## Verification
 
-Use a Linux or macOS environment with the OpenTimestamps client:
+The proof has been upgraded to a Bitcoin block attestation. Verify with a
+Bitcoin-aware OpenTimestamps client on Linux/macOS:
 
 ```bash
 pip install opentimestamps-client
-ots upgrade release.sha256.ots
 ots info release.sha256.ots
 ots verify release.sha256.ots
 ```
 
-After upgrade, the proof should contain a `BitcoinBlockHeaderAttestation` with a
-block height instead of only pending calendar attestations.
+Expected evidence:
+
+```text
+BitcoinBlockHeaderAttestation(979401)
+block hash 00000000000000000000056d9618221c74a13a4a50ab4fbe428204e6697b40ac
+```
 
 On Windows the upstream `ots` CLI currently fails while importing
-`python-bitcoinlib` because it looks for an OpenSSL DLL. The proof file is still
-portable; upgrade it on Linux/macOS or with a small Python OTS upgrade script.
+`python-bitcoinlib` because it looks for an OpenSSL DLL. The proof is portable;
+the upgrade was performed with the OpenTimestamps Python library and checked
+against the Bitcoin block hash above.
 
 ## What this proves
 
-It proves that the exact bytes of `release.sha256` existed no later than the
-Bitcoin block that aggregated the digest, provided the proof is upgraded and
-verified.
+It proves that the exact bytes of `release.sha256` existed no later than Bitcoin
+block 979,401.
 
 It does **not** prove:
 
@@ -88,5 +91,5 @@ hashes and pay the Bitcoin transaction fee; the project only submitted a hash.
 python scripts/verify_model_release.py release/yuki-genesis-0.1-research
 ```
 
-That verifier checks the release hashes and checkpoint. OTS verification is a
-separate step because the proof is pending until upgraded.
+That verifier checks the release hashes and checkpoint. The OpenTimestamps proof
+is separate and is already confirmed in Bitcoin block 979,401.
