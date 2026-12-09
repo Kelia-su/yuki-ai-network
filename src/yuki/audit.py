@@ -25,6 +25,7 @@ Design, in the order it must happen:
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
@@ -132,6 +133,10 @@ class AuditStats:
     mean_abs: float = 0.0
     max_rel: float = 0.0
     mean_rel: float = 0.0
+    #: Global Delta-W metrics: ||submitted - recomputed||_2 / ||recomputed||_2
+    #: and cosine similarity between the two full delta vectors.
+    relative_l2: float = 0.0
+    cosine: float = 0.0
     tensors: int = 0
     elements: int = 0
 
@@ -141,6 +146,8 @@ class AuditStats:
             "mean_abs": canonical.decimal_text(self.mean_abs),
             "max_rel": canonical.decimal_text(self.max_rel),
             "mean_rel": canonical.decimal_text(self.mean_rel),
+            "relative_l2": canonical.decimal_text(self.relative_l2),
+            "cosine": canonical.decimal_text(self.cosine),
             "tensors": self.tensors,
             "elements": self.elements,
         }
@@ -176,6 +183,8 @@ def compare(
     *,
     rtol: float = 1e-6,
     atol: float = 1e-8,
+    max_relative_l2: float | None = None,
+    min_cosine: float | None = None,
 ) -> tuple[bool, AuditStats, str]:
     """Element-wise comparison with structural checks before tolerances."""
     if set(submitted) != set(recomputed):
@@ -186,6 +195,10 @@ def compare(
     stats = AuditStats(tensors=len(submitted))
     total_rel = 0.0
     total_abs = 0.0
+    diff_sq = 0.0
+    submitted_sq = 0.0
+    recomputed_sq = 0.0
+    dot = 0.0
     for name in sorted(submitted):
         a = np.asarray(submitted[name], dtype=np.float64)
         b = np.asarray(recomputed[name], dtype=np.float64)
@@ -205,11 +218,26 @@ def compare(
             stats.max_rel = max(stats.max_rel, float(rel.max()))
             total_rel += float(rel.sum())
         total_abs += float(diff.sum())
+        diff_sq += float(np.sum((a - b) ** 2))
+        submitted_sq += float(np.sum(a ** 2))
+        recomputed_sq += float(np.sum(b ** 2))
+        dot += float(np.sum(a * b))
         if bad.any():
             index = int(np.argmax(bad))
             return False, stats, f"{name}: {int(bad.sum())} elements outside tolerance (first at {index})"
     stats.mean_rel = total_rel / stats.elements if stats.elements else 0.0
     stats.mean_abs = total_abs / stats.elements if stats.elements else 0.0
+    stats.relative_l2 = (math.sqrt(diff_sq) /
+                         max(math.sqrt(recomputed_sq), 1e-300))
+    stats.cosine = (dot /
+                    max(math.sqrt(submitted_sq) * math.sqrt(recomputed_sq), 1e-300))
+    if max_relative_l2 is not None and stats.relative_l2 > max_relative_l2:
+        return False, stats, (
+            f"global delta relative L2 {stats.relative_l2:.3e} exceeds "
+            f"{max_relative_l2:.3e}")
+    if min_cosine is not None and stats.cosine < min_cosine:
+        return False, stats, (
+            f"delta cosine {stats.cosine:.6f} below {min_cosine:.6f}")
     return True, stats, "within tolerance"
 
 

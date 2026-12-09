@@ -56,6 +56,10 @@ FORMAT_AUDIT = "yuki-text-work-audit/v1"
 EVIDENCE_MAGIC = b"YUKI/text-work-evidence/v1\n"
 DOMAIN = b"YUKI/v2/text-work"
 AUDIT_MODE = "audit_all_cpu_test"
+#: Global Delta-W guard.  Element-wise rtol/atol remains the primary check;
+#: these catch a uniformly scaled or directionally wrong delta.
+MAX_DELTA_RELATIVE_L2 = 1e-5
+MIN_DELTA_COSINE = 0.9999
 
 
 class TextWorkError(ValueError):
@@ -925,7 +929,9 @@ def audit_worker_result(
             loaded_worker.payload["model_state"], recomputed["baseline_model_state"]
         )
         model_ok, _, model_reason = audit.compare(
-            submitted_delta, worker_delta, rtol=rtol, atol=atol
+            submitted_delta, worker_delta, rtol=rtol, atol=atol,
+            max_relative_l2=MAX_DELTA_RELATIVE_L2,
+            min_cosine=MIN_DELTA_COSINE,
         )
         if not model_ok:
             return _failed_audit(
@@ -965,7 +971,9 @@ def audit_worker_result(
     submitted_digest = audit.delta_digest(submitted_delta)
     recomputed_digest = audit.delta_digest(recomputed_delta)
     passed, stats, reason = audit.compare(
-        submitted_delta, recomputed_delta, rtol=rtol, atol=atol
+        submitted_delta, recomputed_delta, rtol=rtol, atol=atol,
+        max_relative_l2=MAX_DELTA_RELATIVE_L2,
+        min_cosine=MIN_DELTA_COSINE,
     )
     if passed and not any(float(np.any(array != 0.0)) for array in recomputed_delta.values()):
         passed = False

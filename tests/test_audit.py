@@ -43,6 +43,37 @@ def test_honest_replay_passes():
     assert len(auditor.settle_eligible()) == 1
 
 
+def test_global_delta_relative_l2_and_cosine_are_exposed_and_enforced():
+    exact = delta(1.0)
+    ok, stats, reason = compare(
+        exact, delta(1.0), rtol=1e-6, atol=1e-8,
+        max_relative_l2=1e-5, min_cosine=0.9999)
+    assert ok, reason
+    assert stats.relative_l2 == 0.0
+    assert stats.cosine == 1.0
+
+    # Within element-wise tolerance, but a uniform 1e-6 scale error is caught
+    # by the global Delta-W guard.
+    near = delta(1.000001)
+    ok, stats, reason = compare(
+        near, exact, rtol=1e-6, atol=1e-8,
+        max_relative_l2=1e-12, min_cosine=0.9999)
+    assert not ok
+    assert "relative L2" in reason
+    assert stats.relative_l2 > 1e-7
+
+
+def test_old_weights_with_zero_delta_fail_the_relative_check():
+    zero = {"w": np.zeros((2, 3)), "b": np.zeros(3)}
+    ok, stats, reason = compare(
+        zero, delta(1.0), rtol=1.0, atol=1.0,
+        max_relative_l2=1e-5, min_cosine=0.9999)
+    assert not ok
+    assert "relative L2" in reason
+    assert stats.relative_l2 == pytest.approx(1.0)
+    assert stats.cosine == pytest.approx(0.0)
+
+
 def test_fewer_steps_fails_the_audit():
     s = spec()
     auditor = Auditor()
