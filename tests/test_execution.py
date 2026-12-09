@@ -24,7 +24,7 @@ from yuki.settlement import verify_manifest_digest
 
 from .conftest import register_into
 
-GENESIS = Decimal("306300.00")
+GENESIS = units.ZERO
 
 
 @pytest.fixture()
@@ -33,7 +33,6 @@ def stack():
     wallets = [Wallet.generate(account=f"worker-{index}") for index in range(3)]
     addresses = [register_into(registry, wallet) for wallet in wallets]
     treasury = addresses[2]
-    registry.mint(treasury, GENESIS)
 
     ledger = ExecutionLedger(registry, treasury_account=treasury)
     ledger.set_genesis(GENESIS)

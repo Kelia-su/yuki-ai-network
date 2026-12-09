@@ -524,6 +524,23 @@ def test_immediate_rotation_persists_and_old_key_is_stale(tmp_path):
     assert restarted.account(alice).next_nonce == 2
 
 
+def test_genesis_has_no_premined_balances(tmp_path):
+    node = make_node(tmp_path / "zero-genesis.db")
+    try:
+        with node.store.read() as conn:
+            state, registry = node._load(conn)
+            block = conn.execute(
+                "SELECT * FROM blocks WHERE height = 0 AND canonical = 1").fetchone()
+            assert int(state["height"]) == 0
+            assert registry.minted == units.ZERO
+            assert registry.addresses() == ()
+            assert block is not None
+            assert block["txids_json"] == "[]"
+            assert block["reward_ids_json"] == "[]"
+    finally:
+        node.store.close()
+
+
 def test_rollback_to_seal_height_removes_window_and_allows_reseal(tmp_path):
     db = tmp_path / "node.db"
     producer = HybridKeyPair.generate()

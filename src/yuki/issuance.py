@@ -33,12 +33,13 @@ NEW_ACCOUNT_SURCHARGE_RATE = Decimal("0.04")
 USER_SHARE = Decimal("0.99")  # retained for older callers; work share is 1 - protocol - audit
 
 
-#: Genesis allocation is accounted separately from contribution caps.
-GENESIS_ALLOCATION = Decimal("306300.00")
+#: v0.8 zero-premine genesis.  No YUKI exists at block 0.
+GENESIS_ALLOCATION = Decimal("0")
 #: Theoretical upper bound of contribution issuance over 181 protocol months.
 CONTRIBUTION_UPPER_BOUND = Decimal("1474077.52")
-#: Reference total supply upper bound without burns.
-TOTAL_SUPPLY_UPPER_BOUND = Decimal("1780377.52")
+#: Reference total supply upper bound without burns.  With zero premine this is
+#: the contribution bound only; there is no genesis term.
+TOTAL_SUPPLY_UPPER_BOUND = CONTRIBUTION_UPPER_BOUND
 
 
 class ScheduleError(ValueError):

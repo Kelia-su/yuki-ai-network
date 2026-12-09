@@ -40,8 +40,10 @@ It does **not** define fee burning, and it does **not** treat lost keys as defla
   remove operator funding that Section 14.5 already restricts;
 * a lost key does not reduce `total_supply`; it makes coins unspendable, and the ledger
   cannot distinguish that from long-term holding;
-* the published supply upper bound (1,780,377.51850486) is explicitly stated "with no
-  burns", so any burn changes the reconciliation identity rather than a target.
+* under the v0.8 zero-premine rule the reference supply upper bound is
+  1,474,077.51850486 (contribution issuance only, with no genesis term), explicitly
+  stated "with no burns"; any burn changes the reconciliation identity rather than a
+  target.
 
 ## What the code does today
 

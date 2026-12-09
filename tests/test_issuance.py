@@ -41,6 +41,11 @@ def test_total_scheduled_cap_matches_published_upper_bound():
     )
 
 
+def test_zero_premine_genesis_has_no_allocation():
+    assert issuance.GENESIS_ALLOCATION == units.ZERO
+    assert issuance.TOTAL_SUPPLY_UPPER_BOUND == issuance.CONTRIBUTION_UPPER_BOUND
+
+
 def test_schedule_length():
     assert issuance.SCHEDULE_DAYS == 5430
     assert issuance.SCHEDULE_DAYS / 365 == pytest.approx(14.8767, abs=1e-4)

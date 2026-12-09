@@ -16,6 +16,12 @@ the audit-duty economy of Section 16A. The settlement split, audit-pool payouts,
 256-step limit, challenge deadline, bans and device binding are implemented in the
 testnet code; coordinator pairing and full timing automation remain proposed.
 
+> **v0.8 zero-premine amendment (draft):** The 306,300 Genesis allocation in this
+> v0.7 document is superseded. v0.8 sets the Genesis allocation to **0 YUKI**;
+> see [genesis-zero-premine-v0.8.md](genesis-zero-premine-v0.8.md). The 306,300
+> table and references below are retained as v0.7 history, not as the active v0.8
+> allocation. No retroactive claim, conversion or testnet-to-mainnet mapping exists.
+
 | Document Status |
 | --- |
 | This document describes design intentions, parameter hypotheses and launch boundaries. It is not an offer, investment advice or a return promise. Only explicitly identified external sources were checked; project code, funds, identities, partnerships and performance were not independently tested. Freeze numerical proposals and pass acceptance before production issuance or services. |
