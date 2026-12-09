@@ -1,0 +1,112 @@
+"""Four-node networked BFT prototype test."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+
+from yuki.consensus.chain import Chain, ChainParams
+from yuki.consensus.node import ConsensusNode
+
+
+def digest(label: str) -> str:
+    return hashlib.sha256(label.encode()).hexdigest()
+
+
+def params() -> ChainParams:
+    return ChainParams(chain_id=7, validators=tuple(digest(f"val{i}") for i in range(4)))
+
+
+async def wait_height(nodes, height: int, timeout: float = 8.0) -> None:
+    async def wait_one(node):
+        deadline = asyncio.get_running_loop().time() + timeout
+        while node.chain.head.header.height < height:
+            if asyncio.get_running_loop().time() > deadline:
+                raise TimeoutError(
+                    f"{node.node_id} stuck at {node.chain.head.header.height}")
+            await asyncio.sleep(0.02)
+    await asyncio.gather(*(wait_one(node) for node in nodes))
+
+
+async def scenario() -> None:
+    p = params()
+    balances = {digest("alice"): 100}
+    nodes = [
+        ConsensusNode(Chain.genesis(p, balances), i, port=0)
+        for i in range(4)
+    ]
+    try:
+        for node in nodes:
+            await node.start()
+        endpoints = {node.node_id: (node.host, node.port) for node in nodes}
+        for node in nodes:
+            await node.connect_peers(endpoints)
+        # Height 1, round 0: proposer is validators[1].
+        await nodes[1].propose(timestamp=1)
+        await wait_height(nodes, 1)
+        hashes = {node.chain.head.header.hash_hex() for node in nodes}
+        roots = {node.chain.ledger.root_hex() for node in nodes}
+        assert len(hashes) == 1
+        assert len(roots) == 1
+        assert all(node.chain.head.header.height == 1 for node in nodes)
+    finally:
+        for node in nodes:
+            await node.stop()
+
+
+async def sync_scenario() -> None:
+    p = params()
+    balances = {digest("alice"): 100}
+    source_chain = Chain.genesis(p, balances)
+    source_chain.produce_block((), timestamp=1, proposer=p.validators[1])
+    source = ConsensusNode(source_chain, 0, port=0)
+    target = ConsensusNode(Chain.genesis(p, balances), 2, port=0)
+    try:
+        await source.start()
+        await target.start()
+        await target.connect_peers({source.node_id: (source.host, source.port)})
+        assert await target.sync_from(source.node_id) == 1
+        assert target.chain.head.header.hash_hex() == source.chain.head.header.hash_hex()
+        assert target.chain.ledger.root_hex() == source.chain.ledger.root_hex()
+    finally:
+        await target.stop()
+        await source.stop()
+
+
+def test_peer_block_sync():
+    asyncio.run(sync_scenario())
+
+
+def test_four_nodes_commit_one_block():
+    asyncio.run(scenario())
+
+
+async def run_with_offline(offline_count: int) -> list[ConsensusNode]:
+    p = params()
+    balances = {digest("alice"): 100}
+    nodes = [ConsensusNode(Chain.genesis(p, balances), i, port=0) for i in range(4)]
+    for node in nodes:
+        await node.start()
+    endpoints = {node.node_id: (node.host, node.port) for node in nodes}
+    for node in nodes:
+        await node.connect_peers(endpoints)
+    for node in nodes[4 - offline_count:]:
+        await node.stop()
+    try:
+        await nodes[1].propose(timestamp=1)
+        if offline_count == 1:
+            await wait_height(nodes[:3], 1)
+        else:
+            await asyncio.sleep(0.8)
+            assert all(node.chain.head.header.height == 0 for node in nodes[:2])
+    finally:
+        for node in nodes:
+            await node.stop()
+    return nodes
+
+
+def test_one_validator_offline_still_commits():
+    asyncio.run(run_with_offline(1))
+
+
+def test_two_validators_offline_stall_without_commit():
+    asyncio.run(run_with_offline(2))

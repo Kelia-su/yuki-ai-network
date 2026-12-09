@@ -1,0 +1,106 @@
+"""Executable ledger and chain tests for the native-consensus prototype."""
+from __future__ import annotations
+
+import hashlib
+
+import pytest
+
+from yuki.consensus.chain import Chain, ChainError, ChainParams, params_hash
+from yuki.consensus.ledger import Ledger, LedgerError
+from yuki.consensus.types import Transaction
+
+
+def digest(label: str) -> str:
+    return hashlib.sha256(label.encode()).hexdigest()
+
+
+def tx(chain_id: int, sender: str, to: str, amount: int, nonce: int = 0,
+       signature: str = "") -> Transaction:
+    return Transaction(
+        tx_type="TRANSFER", chain_id=chain_id, nonce=nonce, sender=sender,
+        payload={"to": to, "amount": amount}, signature=signature)
+
+
+def params() -> ChainParams:
+    return ChainParams(chain_id=7, validators=tuple(digest(f"val{i}") for i in range(4)))
+
+
+def test_ledger_transfer_and_nonce_rules():
+    alice, bob = digest("alice"), digest("bob")
+    ledger = Ledger()
+    ledger.credit(alice, 100)
+    before = ledger.root_hex()
+    ledger.apply(tx(7, alice, bob, 25))
+    assert ledger.balance(alice) == 75
+    assert ledger.balance(bob) == 25
+    assert ledger.nonce(alice) == 1
+    assert ledger.root_hex() != before
+    with pytest.raises(LedgerError):
+        ledger.apply(tx(7, alice, bob, 25))  # stale nonce
+    with pytest.raises(LedgerError):
+        ledger.apply(tx(7, alice, bob, 100, nonce=1))  # insufficient
+    with pytest.raises(LedgerError):
+        ledger.apply(tx(7, alice, alice, 1, nonce=1))  # self transfer
+    assert ledger.balance(alice) == 75
+
+
+def test_ledger_root_is_deterministic_and_source_independent():
+    alice, bob = digest("alice"), digest("bob")
+    one = Ledger()
+    one.credit(alice, 10)
+    one.credit(bob, 20)
+    two = Ledger()
+    two.credit(bob, 20)
+    two.credit(alice, 10)
+    assert one.root_hex() == two.root_hex()
+    assert one.root_hex() != Ledger().root_hex()
+
+
+def test_genesis_and_block_application_are_deterministic():
+    alice, bob = digest("alice"), digest("bob")
+    chain = Chain.genesis(params(), {alice: 100})
+    block = chain.produce_block(
+        (tx(7, alice, bob, 25),), timestamp=1, proposer=params().validators[0])
+    assert block.header.height == 1
+    assert chain.ledger.balance(bob) == 25
+    other = Chain.genesis(params(), {alice: 100})
+    other.apply_block(block)
+    assert other.head.header.hash_hex() == chain.head.header.hash_hex()
+    assert other.ledger.root_hex() == chain.ledger.root_hex()
+
+
+def test_chain_rejects_wrong_previous_hash_and_timestamp():
+    alice = digest("alice")
+    chain = Chain.genesis(params(), {alice: 100})
+    chain.produce_block(
+        (tx(7, alice, digest("bob"), 1),), timestamp=1,
+        proposer=params().validators[0])
+    with pytest.raises(ChainError):
+        chain.produce_block((), timestamp=1, proposer=params().validators[0])
+    with pytest.raises(ChainError):
+        chain.produce_block((), timestamp=2, proposer=digest("not-validator"))
+    # A block from another genesis cannot be applied.
+    other = Chain.genesis(params(), {alice: 100})
+    foreign = other.produce_block((), timestamp=1,
+                                  proposer=params().validators[0])
+    with pytest.raises(ChainError):
+        chain.apply_block(foreign)
+
+
+def test_chain_rejects_transaction_from_other_chain():
+    alice = digest("alice")
+    chain = Chain.genesis(params(), {alice: 100})
+    with pytest.raises(ChainError):
+        chain.produce_block(
+            (tx(8, alice, digest("bob"), 1),), timestamp=1,
+            proposer=params().validators[0])
+
+
+def test_chain_params_include_model_root_and_validators():
+    p = params()
+    assert params_hash(p.chain_id, p.validators, p.model_root) == p.params_hash
+    other = ChainParams(chain_id=7, validators=p.validators,
+                        model_root=digest("model"))
+    assert other.params_hash != p.params_hash
+    with pytest.raises(ChainError):
+        ChainParams(chain_id=7, validators=(p.validators[0], p.validators[0]))
