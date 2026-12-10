@@ -114,6 +114,35 @@ def test_chain_rejects_non_validator_proposer_and_wrong_version():
         chain.validate_block(bad_version)
 
 
+def test_chain_executes_work_treasury_audit_founder_settlement():
+    authority = HybridKeyPair.generate()
+    sender = digest("settlement-authority")
+    worker, treasury, audit, founder = (digest("worker"), digest("treasury"),
+                                        digest("audit"), digest("founder"))
+    p = params()
+    chain = Chain.genesis(
+        p, {sender: 10000}, account_keys={sender: authority.public_key},
+        require_signatures=True)
+    payload = {"work_id": "work-1", "worker": worker, "work": 9800,
+               "treasury_account": treasury, "treasury": 100,
+               "audit_account": audit, "audit": 90,
+               "founder_account": founder, "founder": 10}
+    unsigned = Transaction(tx_type="SETTLE", chain_id=7, nonce=0,
+                           sender=sender, payload=payload)
+    signed = Transaction(tx_type="SETTLE", chain_id=7, nonce=0,
+                         sender=sender, payload=payload,
+                         signature=authority.sign(
+                             unsigned.signing_digest(), ctx=TX_CTX).to_bytes().hex())
+    block = chain.build_block((signed,), timestamp=1,
+                              proposer=p.validators[1])
+    chain.apply_block(block)
+    assert chain.ledger.balance(worker) == 9800
+    assert chain.ledger.balance(treasury) == 100
+    assert chain.ledger.balance(audit) == 90
+    assert chain.ledger.balance(founder) == 10
+    assert chain.ledger.balance(sender) == 0
+
+
 def test_chain_requires_and_verifies_transaction_signatures():
     alice_key, bob_key = HybridKeyPair.generate(), HybridKeyPair.generate()
     alice, bob = digest("alice"), digest("bob")

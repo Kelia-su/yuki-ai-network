@@ -118,14 +118,36 @@ class Ledger:
         return self.root().hex()
 
     def apply(self, tx: Transaction) -> None:
-        if tx.tx_type != "TRANSFER":
+        if tx.tx_type not in ("TRANSFER", "SETTLE"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
-        if "to" not in payload or "amount" not in payload:
-            raise LedgerError("TRANSFER requires to and amount")
-        recipient = _account(payload["to"], "to")
-        amount = _amount(payload["amount"])
-        sender = _account(tx.sender, "sender")
+        if tx.tx_type == "TRANSFER":
+            if "to" not in payload or "amount" not in payload:
+                raise LedgerError("TRANSFER requires to and amount")
+            recipient = _account(payload["to"], "to")
+            amount = _amount(payload["amount"])
+            sender = _account(tx.sender, "sender")
+        else:
+            required = {"work_id", "worker", "work", "treasury_account",
+                        "treasury", "audit_account", "audit", "founder_account",
+                        "founder"}
+            if set(payload) != required:
+                raise LedgerError(
+                    "SETTLE requires work_id,worker,work,treasury_account,treasury,"
+                    "audit_account,audit,founder_account,founder")
+            worker = _account(payload["worker"], "worker")
+            allocations = {
+                worker: _amount(payload["work"]),
+                _account(payload["treasury_account"], "treasury_account"):
+                    _amount(payload["treasury"]),
+                _account(payload["audit_account"], "audit_account"):
+                    _amount(payload["audit"]),
+                _account(payload["founder_account"], "founder_account"):
+                    _amount(payload["founder"]),
+            }
+            sender = _account(tx.sender, "sender")
+            amount = sum(allocations.values())
+            recipient = worker
         if sender == recipient:
             raise LedgerError("self-transfer is not allowed")
         account = self.accounts.get(sender)
@@ -149,6 +171,18 @@ class Ledger:
                 raise LedgerError("invalid transaction signature")
         if account.balance < amount:
             raise LedgerError("insufficient balance")
+        if tx.tx_type == "SETTLE":
+            for target, value in allocations.items():
+                receiver = self.accounts.get(target, Account())
+                if receiver.balance + value > MAX_BALANCE:
+                    raise LedgerError("balance overflow")
+            self.accounts[sender] = Account(
+                account.balance - amount, account.nonce + 1, account.public_key)
+            for target, value in allocations.items():
+                receiver = self.accounts.get(target, Account())
+                self.accounts[target] = Account(
+                    receiver.balance + value, receiver.nonce, receiver.public_key)
+            return
         receiver = self.accounts.get(recipient, Account())
         if receiver.balance + amount > MAX_BALANCE:
             raise LedgerError("balance overflow")
