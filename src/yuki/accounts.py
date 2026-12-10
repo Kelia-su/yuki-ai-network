@@ -606,9 +606,13 @@ class AccountRegistry:
         return total
 
     def check_supply(self) -> None:
-        """``sum(balances) + fees == minted - burned`` must hold exactly."""
+        """``sum(balances) + fees == minted - burned`` must hold exactly.
+
+        Locked bonds remain part of the account balance; they only reduce
+        spendable funds and must not be added again here.
+        """
         expected = self.minted - self.burned
-        actual = self.supply() + self.fees_collected + self.locked_total()
+        actual = self.supply() + self.fees_collected
         if actual != expected:
             raise AccountError(
                 f"supply reconciliation failed: balances+fees={actual}, minted-burned={expected}"

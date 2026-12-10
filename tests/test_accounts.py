@@ -268,3 +268,11 @@ def test_supply_reconciliation(chain):
     registry.check_supply()
     assert registry.supply() + registry.fees_collected == registry.minted - registry.burned
     assert units.format_amount(registry.minted) == "100.000000000000"
+
+
+def test_locked_bonds_are_not_double_counted_in_supply(chain):
+    registry, _, _, addr_alice, _ = chain
+    registry.set_locked({addr_alice: Decimal("20")})
+    assert registry.locked_total() == Decimal("20")
+    assert registry.supply() == Decimal("100")
+    registry.check_supply()
