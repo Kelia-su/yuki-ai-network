@@ -6,6 +6,7 @@ import hashlib
 import pytest
 
 from yuki.consensus.chain import Chain, ChainError, ChainParams, params_hash
+from yuki.consensus.native_bridge import settlement_payload_from_manifest
 from yuki.consensus.ledger import Ledger, LedgerError
 from yuki.consensus.types import Block, Transaction
 from yuki.consensus.signing import TX_CTX
@@ -112,6 +113,47 @@ def test_chain_rejects_non_validator_proposer_and_wrong_version():
         replace(block.header, version=99), block.transactions)
     with pytest.raises(ChainError):
         chain.validate_block(bad_version)
+
+
+def test_native_manifest_bridges_to_executable_settlement():
+    authority = HybridKeyPair.generate()
+    sender = digest("bridge-authority")
+    worker, treasury, audit, founder = (digest("bridge-worker"),
+                                        digest("bridge-treasury"),
+                                        digest("bridge-audit"),
+                                        digest("bridge-founder"))
+    manifest = {
+        "manifest_digest": "a" * 64,
+        "entries": [{"allocation": "9.4"}],
+        "treasury": "0.1",
+        "audit": "0.1",
+        "founder": "0.01",
+    }
+    payload = settlement_payload_from_manifest(
+        manifest, worker=worker, treasury_account=treasury,
+        audit_account=audit, founder_account=founder)
+    assert payload["work"] == 9_400_000_000_000
+    assert payload["treasury"] == 100_000_000_000
+    assert payload["audit"] == 100_000_000_000
+    assert payload["founder"] == 10_000_000_000
+    total = sum(payload[key] for key in ("work", "treasury", "audit", "founder"))
+    p = params()
+    chain = Chain.genesis(
+        p, {sender: total}, account_keys={sender: authority.public_key},
+        require_signatures=True)
+    unsigned = Transaction(tx_type="SETTLE", chain_id=7, nonce=0,
+                           sender=sender, payload=payload)
+    signed = Transaction(
+        tx_type="SETTLE", chain_id=7, nonce=0, sender=sender, payload=payload,
+        signature=authority.sign(
+            unsigned.signing_digest(), ctx=TX_CTX).to_bytes().hex())
+    chain.apply_block(chain.build_block((signed,), timestamp=1,
+                                        proposer=p.validators[1]))
+    assert chain.ledger.balance(worker) == 9_400_000_000_000
+    assert chain.ledger.balance(treasury) == 100_000_000_000
+    assert chain.ledger.balance(audit) == 100_000_000_000
+    assert chain.ledger.balance(founder) == 10_000_000_000
+    assert chain.ledger.balance(sender) == 0
 
 
 def test_chain_executes_work_treasury_audit_founder_settlement():
