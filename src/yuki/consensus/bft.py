@@ -11,7 +11,9 @@ and view-change/liveness implementation.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from .types import Block, CommitCertificate, ConsensusError, Vote
+from .types import (
+    Block, CommitCertificate, ConsensusError, PolkaCertificate, Vote,
+)
 
 PHASES = ("prevote", "precommit")
 
@@ -31,6 +33,11 @@ class BFTEngine:
     _votes: dict[tuple[int, str, str, str], Vote] = field(default_factory=dict)
     _by_validator: dict[tuple[int, str, str], str] = field(default_factory=dict)
     committed: bool = False
+    locked_block: Block | None = None
+    locked_round: int = -1
+    valid_block: Block | None = None
+    valid_round: int = -1
+    polka: PolkaCertificate | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.chain_id, bool) or not isinstance(self.chain_id, int):
@@ -54,6 +61,10 @@ class BFTEngine:
         return self.validators[(h + r) % len(self.validators)]
 
     def start_round(self, *, height: int, round: int) -> None:
+        if (isinstance(height, bool) or not isinstance(height, int)
+                or isinstance(round, bool) or not isinstance(round, int)
+                or height < 0 or round < 0):
+            raise BFTError("height/round must be non-negative integers")
         if height < self.height or (height == self.height and round <= self.round):
             raise BFTError("height/round must advance")
         self.height = height
@@ -64,7 +75,8 @@ class BFTEngine:
         self._by_validator.clear()
         self.committed = False
 
-    def propose(self, block: Block) -> None:
+    def propose(self, block: Block, *, valid_round: int = -1,
+                polka: PolkaCertificate | None = None) -> None:
         if self.committed:
             raise BFTError("round already committed")
         if self.proposal is not None:
@@ -73,10 +85,31 @@ class BFTEngine:
             raise BFTError("proposal chain_id mismatch")
         if block.header.height != self.height:
             raise BFTError("proposal height mismatch")
-        if block.header.proposer != self.proposer():
+        block_hash = block.header.hash_hex()
+        re_proposing_locked = (
+            self.locked_block is not None
+            and block_hash == self.locked_block.header.hash_hex())
+        if not re_proposing_locked and block.header.proposer != self.proposer():
             raise BFTError("proposal proposer is not the round proposer")
+        if isinstance(valid_round, bool) or not isinstance(valid_round, int):
+            raise BFTError("valid_round must be an integer")
+        if valid_round < -1:
+            raise BFTError("valid_round must be -1 or non-negative")
+        if self.locked_block is not None and block_hash != self.locked_block.header.hash_hex():
+            if valid_round < self.locked_round:
+                raise BFTError("proposal does not carry the locked value")
+            if polka is None or polka.block_hash != block_hash:
+                raise BFTError("proposal changes the locked value without a polka")
+            if polka.height != self.height or polka.round != valid_round:
+                raise BFTError("polka height/round mismatch")
+            if not polka.has_threshold(
+                    len(self.validators), self.validators):
+                raise BFTError("proposal polka lacks a 2/3 prevote quorum")
         self.proposal = block
-        self.proposal_hash = block.header.hash_hex()
+        self.proposal_hash = block_hash
+        self.valid_round = valid_round if valid_round >= 0 else self.valid_round
+        if polka is not None:
+            self.polka = polka
 
     def add_vote(self, vote: Vote) -> None:
         if vote.chain_id != self.chain_id:
@@ -98,6 +131,12 @@ class BFTEngine:
         self._by_validator[key] = vote.block_hash
         self._votes[(vote.height, vote.round, vote.phase,
                      vote.validator, vote.block_hash)] = vote
+        if (vote.phase == "precommit" and self.proposal is not None
+                and self.has_precommit_quorum()):
+            # Tendermint lock: once 2/3 precommit the proposed value, later
+            # rounds may not replace it without a higher-round polka proof.
+            self.locked_block = self.proposal
+            self.locked_round = self.round
 
     def votes_for(self, phase: str, block_hash: str | None = None) -> tuple[Vote, ...]:
         target = self.proposal_hash if block_hash is None else block_hash
@@ -116,6 +155,23 @@ class BFTEngine:
     def has_precommit_quorum(self) -> bool:
         return len({v.validator for v in self.votes_for("precommit")}) >= self.quorum
 
+    def prevote_certificate(self) -> PolkaCertificate | None:
+        if self.proposal_hash is None or not self.has_prevote_quorum():
+            return None
+        certificate = PolkaCertificate(
+            chain_id=self.chain_id,
+            height=self.height,
+            round=self.round,
+            block_hash=self.proposal_hash,
+            votes=self.votes_for("prevote"),
+        )
+        if not certificate.has_threshold(len(self.validators), self.validators):
+            return None
+        self.valid_block = self.proposal
+        self.valid_round = self.round
+        self.polka = certificate
+        return certificate
+
     def commit_certificate(self) -> CommitCertificate | None:
         if self.proposal_hash is None or not self.has_precommit_quorum():
             return None
@@ -129,6 +185,8 @@ class BFTEngine:
         )
         if not certificate.has_threshold(len(self.validators), self.validators):
             return None
+        self.locked_block = self.proposal
+        self.locked_round = self.round
         self.committed = True
         return certificate
 

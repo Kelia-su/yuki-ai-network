@@ -346,6 +346,7 @@ class Vote:
     round: int
     phase: str
     signature: str
+    valid_round: int = -1
 
     def __post_init__(self) -> None:
         _integer(self.chain_id, "chain_id")
@@ -353,6 +354,10 @@ class Vote:
         _digest(self.block_hash, "block_hash")
         _integer(self.height, "height")
         _integer(self.round, "round")
+        if isinstance(self.valid_round, bool) or not isinstance(self.valid_round, int):
+            raise ConsensusError("valid_round must be an integer")
+        if self.valid_round < -1:
+            raise ConsensusError("valid_round must be -1 or non-negative")
         _signature(self.signature, "signature")
         if not self.signature:
             raise ConsensusError("vote signature must not be empty")
@@ -368,6 +373,7 @@ class Vote:
             "block_hash": self.block_hash,
             "round": self.round,
             "phase": self.phase,
+            "valid_round": self.valid_round,
         }
 
     def signing_digest(self) -> bytes:
@@ -387,6 +393,7 @@ class Vote:
             "block_hash": self.block_hash,
             "round": self.round,
             "phase": self.phase,
+            "valid_round": self.valid_round,
             "signature": self.signature,
         }
 
@@ -396,7 +403,8 @@ class Vote:
             raise ConsensusError("vote must be an object")
         required = {"chain_id", "validator", "height", "block_hash", "round",
                     "phase", "signature"}
-        _reject_unknown(data, required | {"domain"})
+        optional = {"domain", "valid_round"}
+        _reject_unknown(data, required | optional)
         if "domain" in data and data["domain"] != "yuki-consensus-vote/v1":
             raise ConsensusError("unexpected vote domain")
         return cls(
@@ -407,6 +415,100 @@ class Vote:
             round=_field(data, "round", int),
             phase=_field(data, "phase", str),
             signature=_field(data, "signature", str),
+            valid_round=(data.get("valid_round", -1)
+                         if isinstance(data.get("valid_round", -1), int)
+                         and not isinstance(data.get("valid_round", -1), bool)
+                         else -1),
+        )
+
+
+@dataclass(frozen=True)
+class PolkaCertificate:
+    chain_id: int
+    height: int
+    round: int
+    block_hash: str
+    votes: tuple[Vote, ...]
+
+    def __post_init__(self) -> None:
+        _integer(self.chain_id, "chain_id")
+        _integer(self.height, "height")
+        _integer(self.round, "round")
+        _digest(self.block_hash, "block_hash")
+        votes = tuple(self.votes)
+        if any(not isinstance(vote, Vote) for vote in votes):
+            raise ConsensusError("polka votes must contain Vote objects")
+        object.__setattr__(self, "votes", votes)
+
+    @property
+    def prevotes(self) -> tuple[Vote, ...]:
+        return tuple(
+            vote for vote in self.votes
+            if vote.phase == "prevote" and vote.chain_id == self.chain_id
+            and vote.height == self.height and vote.round == self.round
+            and vote.block_hash == self.block_hash
+        )
+
+    def has_threshold(self, total_validators: int,
+                      validator_set: Sequence[str] | None = None) -> bool:
+        if isinstance(total_validators, bool) or total_validators <= 0:
+            return False
+        allowed = None
+        if validator_set is not None:
+            if isinstance(validator_set, (str, bytes)):
+                return False
+            values = list(validator_set)
+            if len(values) != total_validators or len(set(values)) != len(values):
+                return False
+            try:
+                for item in values:
+                    _digest(item, "validator")
+            except ConsensusError:
+                return False
+            allowed = set(values)
+        validators = set()
+        seen: dict[str, str] = {}
+        for vote in self.votes:
+            if not (vote.phase == "prevote" and vote.chain_id == self.chain_id
+                    and vote.height == self.height and vote.round == self.round):
+                continue
+            if allowed is not None and vote.validator not in allowed:
+                continue
+            if not vote.signature:
+                return False
+            prior = seen.get(vote.validator)
+            if prior is not None and prior != vote.block_hash:
+                return False
+            seen[vote.validator] = vote.block_hash
+            if vote.block_hash == self.block_hash:
+                validators.add(vote.validator)
+        if len(seen) > total_validators:
+            return False
+        return len(validators) > (2 * total_validators) // 3
+
+    def to_dict(self) -> dict:
+        return {
+            "chain_id": self.chain_id,
+            "height": self.height,
+            "round": self.round,
+            "block_hash": self.block_hash,
+            "votes": [vote.to_dict() for vote in self.votes],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "PolkaCertificate":
+        if not isinstance(data, Mapping):
+            raise ConsensusError("polka certificate must be an object")
+        _reject_unknown(data, {"chain_id", "height", "round", "block_hash", "votes"})
+        raw_votes = data.get("votes")
+        if not isinstance(raw_votes, list):
+            raise ConsensusError("polka votes must be a list")
+        return cls(
+            chain_id=_field(data, "chain_id", int),
+            height=_field(data, "height", int),
+            round=_field(data, "round", int),
+            block_hash=_field(data, "block_hash", str),
+            votes=tuple(Vote.from_dict(item) for item in raw_votes),
         )
 
 

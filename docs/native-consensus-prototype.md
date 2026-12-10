@@ -77,9 +77,11 @@ These are **not** production-ready:
    When a node is constructed with `key_pair` and `validator_public_keys`, the
    prototype verifies Ed25519+ML-DSA proposal/vote/certificate signatures. The
    legacy test mode is retained only for older tests.
-2. **No view change or timeouts.**
-   If the round proposer is offline, the cluster stops. There is no round
-   timeout, no `+2/3` unlock rule and no external liveness mechanism.
+2. **View-change primitives exist; no network timeout coordinator yet.**
+   The BFT state machine carries `valid_round`, a Polka certificate, and a
+   locked value/round; a proposal that changes the locked value without a
+   matching 2/3 prevote proof is rejected. There is still no automatic round
+   timeout loop or `+2/3` unlock path, so an offline proposer stalls the cluster.
 3. **Persistence is a restart-recovery scaffold.**
    Committed blocks, certificates, votes, and current height/round are stored in
    SQLite. Uncommitted proposal/vote replay and double-sign evidence locking are
@@ -128,10 +130,9 @@ are v3. Genesis is v3.
 
 ## Next integration steps
 
-1. Replace test signatures with the project hybrid signature suite and verify
-   votes before tallying.
-2. Persist height/round/vote state and add double-sign protection.
-3. Add round timeouts/view change; then TLS and peer authentication.
+1. Add production validator key custody and persistent double-sign evidence.
+2. Add the round-timeout coordinator and wire view-change proposals over P2P.
+3. Then TLS and peer authentication.
 4. Add genesis/snapshot sync and adversarial partition tests.
 5. Feed the model timeline root into `model_root` instead of the empty root.
 6. Extend rollback: `rollback_to()` restores the registry snapshot but does not
