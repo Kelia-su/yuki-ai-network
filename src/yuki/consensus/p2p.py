@@ -361,6 +361,14 @@ class P2PClient:
             return await asyncio.wait_for(
                 read_frame(self._reader), timeout=self.timeout)
 
+    async def update_expected_fingerprint(self, fingerprint: str | None) -> None:
+        normalized = fingerprint.lower() if fingerprint else None
+        changed = normalized != self.expected_cert_fingerprint
+        self.expected_cert_fingerprint = normalized
+        if changed:
+            async with self._lock:
+                await self._reset_locked()
+
     async def close(self) -> None:
         async with self._lock:
             writer, self._writer = self._writer, None

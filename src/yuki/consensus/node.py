@@ -251,9 +251,16 @@ class ConsensusNode:
     async def update_cert_fingerprints(
             self, fingerprints: dict[str, str] | None) -> int:
         self.p2p_cert_fingerprints = fingerprints
+        closed = 0
+        for node_id, client in list(self._clients.items()):
+            await client.update_expected_fingerprint(
+                (fingerprints or {}).get(node_id))
+            if fingerprints is None or node_id not in fingerprints:
+                closed += 1
         if self._server is None:
-            return 0
-        return await self._server.update_cert_fingerprints(fingerprints)
+            return closed
+        closed += await self._server.update_cert_fingerprints(fingerprints)
+        return closed
 
     async def sync_from(self, peer: str) -> int:
         """Fetch and apply certified blocks from one connected peer."""

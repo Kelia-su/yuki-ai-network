@@ -48,6 +48,14 @@ def _amount(value) -> int:
     return value
 
 
+def _amount_or_zero(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise LedgerError("amount must be an integer")
+    if value < 0 or value > MAX_BALANCE:
+        raise LedgerError("amount must be in [0, 2^63-1]")
+    return value
+
+
 @dataclass
 class Account:
     balance: int = 0
@@ -153,11 +161,11 @@ class Ledger:
             allocations = {
                 worker: _amount(payload["work"]),
                 _account(payload["treasury_account"], "treasury_account"):
-                    _amount(payload["treasury"]),
+                    _amount_or_zero(payload["treasury"]),
                 _account(payload["audit_account"], "audit_account"):
-                    _amount(payload["audit"]),
+                    _amount_or_zero(payload["audit"]),
                 _account(payload["founder_account"], "founder_account"):
-                    _amount(payload["founder"]),
+                    _amount_or_zero(payload["founder"]),
             }
             sender = _account(tx.sender, "sender")
             if len(allocations) != 4:
@@ -165,6 +173,8 @@ class Ledger:
             if sender in allocations:
                 raise LedgerError("SETTLE sender must not be a recipient")
             amount = sum(allocations.values())
+            if amount <= 0:
+                raise LedgerError("SETTLE total must be positive")
             recipient = worker
         if sender == recipient:
             raise LedgerError("self-transfer is not allowed")
