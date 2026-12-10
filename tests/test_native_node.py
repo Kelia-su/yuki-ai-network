@@ -572,6 +572,9 @@ def test_rollback_to_seal_height_removes_window_and_allows_reseal(tmp_path):
     node.rollback_to(1)
     assert node.account(alice).balance == units.ZERO
     assert node.account(treasury).balance == units.ZERO
+    # Full app snapshot restores the clock and dispute state at block 1 as well.
+    node.advance_test_clock(8)
+    node.resolve_disputes(0)
     with node.store.read() as conn:
         assert conn.execute("SELECT COUNT(*) FROM sealed_windows").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM rewards").fetchone()[0] == 0
@@ -581,12 +584,10 @@ def test_rollback_to_seal_height_removes_window_and_allows_reseal(tmp_path):
     assert Decimal(state["pending_treasury"]) == units.ZERO
     assert state["reconciled"] is True
 
-    # The work is still audited; the window can be sealed again after rollback.
-    node.seal_training_window(0, "w-seal", window_cap=Decimal("10"))
-    for _ in range(4):
-        node.produce_block()
-    assert node.account(alice).balance == Decimal("9.4")
-    assert node.account(treasury).balance == Decimal("0.1")
+    # The full snapshot restores block 1, before the work/task existed.
+    with node.store.read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM works").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
     assert node.reconcile()["reconciled"] is True
 
 
@@ -627,10 +628,9 @@ def test_mint_sources_reconcile_faucet_rewards_and_treasury_across_rollback(tmp_
 
     node.rollback_to(1)  # drops the second faucet mint and the whole sealed window
     check("3", "3")
-    node.seal_training_window(0, "w-mint", window_cap=Decimal("10"))
-    for _ in range(4):
-        node.produce_block()
-    check("3", "12.5")
+    with node.store.read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM works").fetchone()[0] == 0
+    check("3", "3")
 
     restarted = make_node(db, producer=producer)
     assert restarted.reconcile()["mint_sources_reconciled"] is True
@@ -939,13 +939,10 @@ def test_rollback_to_seal_height_removes_audit_reward_and_pool(tmp_path):
             assert conn.execute("SELECT COUNT(*) FROM sealed_windows").fetchone()[0] == 0
         assert Decimal(node.reconcile()["audit_pool_pending"]) == units.ZERO
 
-        # Re-seal and re-issue the audit task; the rolled-back window is reusable.
-        node.seal_training_window(0, "w-rollback-audit", window_cap=Decimal("10"))
-        node.issue_audit_task("audit-rollback-2", day=0, window_id="w-rollback-audit",
-                              cpu_seconds=126, account=alice)
-        for _ in range(4):
-            node.produce_block()
-        assert Decimal(node.account(alice).balance) == Decimal("9.42")
+        # The full snapshot restores block 2, before the work/audit task existed.
+        with node.store.read() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM works").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM audit_rewards").fetchone()[0] == 0
     finally:
         node.store.close()
 

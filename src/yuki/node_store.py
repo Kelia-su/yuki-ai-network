@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -90,6 +90,13 @@ CREATE TABLE IF NOT EXISTS blocks (
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_block_canonical_height
     ON blocks(height) WHERE canonical = 1;
+
+CREATE TABLE IF NOT EXISTS app_snapshots(
+    height INTEGER PRIMARY KEY,
+    ledger_root TEXT NOT NULL,
+    app_hash TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT PRIMARY KEY,
@@ -677,6 +684,16 @@ class NodeStore:
             if name not in columns:
                 conn.execute(f"ALTER TABLE blocks ADD COLUMN {name} {declaration}")
 
+    @staticmethod
+    def _migrate_to_13(conn: sqlite3.Connection) -> None:
+        """Version 13: full app-state snapshots for verified rollback."""
+        conn.execute("""CREATE TABLE IF NOT EXISTS app_snapshots(
+            height INTEGER PRIMARY KEY,
+            ledger_root TEXT NOT NULL,
+            app_hash TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL
+        )""")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -684,7 +701,7 @@ class NodeStore:
                  5: cls._migrate_to_5, 6: cls._migrate_to_6, 7: cls._migrate_to_7,
                  8: cls._migrate_to_8, 9: cls._migrate_to_9,
                  10: cls._migrate_to_10, 11: cls._migrate_to_11,
-                 12: cls._migrate_to_12}
+                 12: cls._migrate_to_12, 13: cls._migrate_to_13}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1

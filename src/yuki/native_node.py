@@ -636,6 +636,8 @@ class NativeNode:
             self.chain_id, self.network, self.producer_public)
         app_hash = native_state.app_commitment(
             ledger_root, model_root, params_root)
+        snapshot_json = canonical.canonical_json(
+            native_state.export_snapshot(conn)).decode("utf-8")
         unsigned = NativeBlock(
             height=height,
             previous_hash=previous_hash,
@@ -676,6 +678,11 @@ class NativeNode:
                 block.params_hash,
                 block.app_hash,
             ),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO app_snapshots(height, ledger_root, app_hash, snapshot_json) "
+            "VALUES(?, ?, ?, ?)",
+            (block.height, block.ledger_root, block.app_hash, snapshot_json),
         )
         return block
 
@@ -2558,6 +2565,41 @@ class NativeNode:
             target_json = str(target["state_json"])
             if _state_root(target_json) != str(target["state_root"]):
                 raise BlockValidationError("target block state root mismatch")
+            snapshot_row = conn.execute(
+                "SELECT ledger_root, app_hash, snapshot_json FROM app_snapshots "
+                "WHERE height = ?", (height,)).fetchone()
+            if snapshot_row is not None:
+                try:
+                    snapshot = json.loads(str(snapshot_row["snapshot_json"]))
+                    native_state.restore_snapshot(conn, snapshot)
+                except (ValueError, KeyError, sqlite3.Error,
+                        native_state.NativeStateError) as exc:
+                    raise RollbackRefused(
+                        f"full app snapshot restore failed: {exc}") from exc
+                restored_root = native_state.ledger_root_hex(conn)
+                if restored_root != str(target["ledger_root"]):
+                    raise RollbackRefused(
+                        "restored app-state root does not match target block")
+                conn.execute(
+                    "UPDATE blocks SET canonical = 0 WHERE canonical = 1 AND height > ?",
+                    (height,),
+                )
+                conn.execute(
+                    "UPDATE transactions SET status = 'reverted', block_height = NULL "
+                    "WHERE status = 'active' AND (block_height IS NULL OR block_height > ?)",
+                    (height,),
+                )
+                conn.execute(
+                    "DELETE FROM app_snapshots WHERE height > ?", (height,))
+                return {
+                    "height": height,
+                    "state_root": _state_root(target_json),
+                    "ledger_root": restored_root,
+                    "app_hash": str(target["app_hash"]),
+                    "full_snapshot": True,
+                    "reverted_blocks_above": current - height,
+                    "clock_mode": self.clock_mode,
+                }
             registry = self._registry_from_json(target_json)
             for row in conn.execute("SELECT DISTINCT account FROM works").fetchall():
                 if not registry.exists(bytes(row["account"])):

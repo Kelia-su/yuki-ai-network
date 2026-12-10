@@ -19,7 +19,9 @@ from .store import ConsensusStore
 from .signing import (
     PROPOSAL_CTX, VOTE_CTX, Validator, sign, validator_id,
 )
-from .types import Block, CommitCertificate, ConsensusError, Transaction, Vote
+from .types import (
+    Block, CommitCertificate, ConsensusError, PolkaCertificate, Transaction, Vote,
+)
 
 
 class NodeError(RuntimeError):
@@ -57,6 +59,7 @@ class ConsensusNode:
     key_pair: object | None = None
     validator_public_keys: dict[str, Validator] | None = None
     store_path: str | None = None
+    round_timeout: float = 5.0
     host: str = "127.0.0.1"
     port: int = 0
     max_sync_blocks: int = 32
@@ -73,6 +76,8 @@ class ConsensusNode:
     _pending_proposals: dict[int, Block] = field(default_factory=dict, init=False, repr=False)
     mempool: list[Transaction] = field(default_factory=list, init=False, repr=False)
     _store: ConsensusStore | None = field(default=None, init=False, repr=False)
+    _timeout_task: asyncio.Task | None = field(default=None, init=False, repr=False)
+    _stopping: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not 0 <= self.validator_index < len(self.chain.params.validators):
@@ -164,6 +169,8 @@ class ConsensusNode:
         await self._server.start()
         self.port = self._server.bound_port
         self._persist_state()
+        if self.round_timeout and self.round_timeout > 0:
+            self._timeout_task = asyncio.create_task(self._timeout_loop())
 
     async def connect_peers(self, peers: dict[str, tuple[str, int]]) -> None:
         self.peers = dict(peers)
@@ -236,6 +243,11 @@ class ConsensusNode:
         )
 
     async def stop(self) -> None:
+        self._stopping = True
+        if self._timeout_task is not None:
+            self._timeout_task.cancel()
+            await asyncio.gather(self._timeout_task, return_exceptions=True)
+            self._timeout_task = None
         for task in list(self._background):
             task.cancel()
         if self._background:
@@ -249,6 +261,87 @@ class ConsensusNode:
             self._store.close()
             self._store = None
 
+    async def _timeout_loop(self) -> None:
+        while not self._stopping:
+            await asyncio.sleep(float(self.round_timeout))
+            if self._stopping:
+                return
+            async with self._lock:
+                if self.chain.head.header.height >= self._engine.height:
+                    continue
+                if self._engine.committed:
+                    continue
+                try:
+                    self._engine.start_round(
+                        height=self._engine.height,
+                        round=self._engine.round + 1)
+                except BFTError:
+                    continue
+                self._persist_state()
+                height = self._engine.height
+                round_no = self._engine.round
+            await self._broadcast({
+                "type": "ROUND_CHANGE", "height": height, "round": round_no})
+            if self._engine.proposer() == self.node_id:
+                await self._propose_current()
+
+    async def _on_round_change(self, height: int, round_no: int) -> None:
+        async with self._lock:
+            if height != self._engine.height or round_no <= self._engine.round:
+                return
+            try:
+                self._engine.start_round(height=height, round=round_no)
+            except BFTError:
+                return
+            self._persist_state()
+        if self._engine.proposer() == self.node_id:
+            await self._propose_current()
+
+    async def _propose_current(self) -> Block | None:
+        async with self._lock:
+            if self._engine.proposal is not None:
+                return self._engine.proposal
+            if self._engine.proposer() != self.node_id:
+                return None
+            known = self._engine.locked_block
+            if known is not None:
+                block = known
+                valid_round = self._engine.locked_round
+                polka = self._engine.polka
+            else:
+                timestamp = max(
+                    1, self.chain.head.header.timestamp + 1)
+                block = self.chain.build_block(
+                    tuple(self.mempool), timestamp=timestamp,
+                    proposer=self.node_id)
+                valid_round = -1
+                polka = None
+                if self._hybrid:
+                    block = Block(
+                        replace(block.header,
+                                signature=self._proposal_signature(block)),
+                        block.transactions)
+                else:
+                    block = Block(
+                        replace(block.header, signature=test_signature(
+                            self.chain.params.chain_id, block.header.height, 0,
+                            "propose", self.node_id, block.header.hash_hex())),
+                        block.transactions)
+            try:
+                self._engine.propose(block, valid_round=valid_round,
+                                     polka=polka)
+            except BFTError:
+                return None
+            self._persist_state()
+        message = {"type": "PROPOSAL", "block": block.to_dict(),
+                   "valid_round": valid_round}
+        if polka is not None:
+            message["polka"] = polka.to_dict()
+        await self._broadcast(message)
+        await self._cast_vote("prevote", block.header.height,
+                              self._engine.round, block.header.hash_hex())
+        return block
+
     async def _handle(self, peer: str, message: dict) -> dict | None:
         kind = message.get("type")
         try:
@@ -256,7 +349,20 @@ class ConsensusNode:
                 return {"type": "HELLO_ACK", "height": self.chain.head.header.height}
             if kind == "PROPOSAL":
                 block = Block.from_dict(message.get("block", {}))
-                self._spawn(self._on_proposal(block))
+                valid_round = message.get("valid_round", -1)
+                raw_polka = message.get("polka")
+                polka = (PolkaCertificate.from_dict(raw_polka)
+                         if raw_polka is not None else None)
+                self._spawn(self._on_proposal(block, valid_round, polka))
+                return {"type": "ACK"}
+            if kind == "ROUND_CHANGE":
+                height = message.get("height")
+                round_no = message.get("round")
+                if (isinstance(height, bool) or not isinstance(height, int)
+                        or isinstance(round_no, bool)
+                        or not isinstance(round_no, int)):
+                    return {"type": "ERROR", "error": "invalid round change"}
+                self._spawn(self._on_round_change(height, round_no))
                 return {"type": "ACK"}
             if kind == "VOTE":
                 vote = Vote.from_dict(message.get("vote", {}))
@@ -326,12 +432,15 @@ class ConsensusNode:
                               block.transactions)
             self._engine.propose(block)
             self._persist_state()
-        await self._broadcast({"type": "PROPOSAL", "block": block.to_dict()})
+        await self._broadcast({"type": "PROPOSAL", "block": block.to_dict(),
+                               "valid_round": -1})
         await self._cast_vote("prevote", block.header.height, 0,
                               block.header.hash_hex())
         return block
 
-    async def _on_proposal(self, block: Block) -> None:
+    async def _on_proposal(self, block: Block,
+                           valid_round: int = -1,
+                           polka: PolkaCertificate | None = None) -> None:
         if not self._verify_proposal(block):
             return
         async with self._lock:
@@ -351,7 +460,12 @@ class ConsensusNode:
                 return
             try:
                 self.chain.validate_block(block)
-                self._engine.propose(block)
+                if polka is not None:
+                    for vote in polka.prevotes:
+                        if not self._verify_vote(vote):
+                            return
+                self._engine.propose(block, valid_round=valid_round,
+                                     polka=polka)
                 self._persist_state()
             except (ChainError, BFTError):
                 return
@@ -526,10 +640,13 @@ class ConsensusNode:
             return
         async def send(node_id, client):
             try:
-                await client.request(message)
+                await asyncio.wait_for(
+                    client.request(message),
+                    timeout=max(0.1, min(1.0, float(self.round_timeout) / 2)))
             except (P2PError, OSError, EOFError, asyncio.TimeoutError):
                 return
-        await asyncio.gather(*(send(node_id, client) for node_id, client in clients))
+        for node_id, client in clients:
+            self._spawn(send(node_id, client))
 
     def _reset_engine(self, height: int, round_no: int) -> None:
         self._engine = BFTEngine(

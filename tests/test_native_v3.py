@@ -70,6 +70,23 @@ def test_v3_commitments_are_self_checked_and_strict(tmp_path):
         node.store.close()
 
 
+def test_full_app_snapshot_rollback_restores_target_root(tmp_path):
+    node = make_node(tmp_path)
+    try:
+        block1 = node.produce_block()
+        root1 = block1["ledger_root"]
+        block2 = node.produce_block()
+        assert block2["ledger_root"] != root1
+        result = node.rollback_to(1)
+        assert result["full_snapshot"] is True
+        assert result["ledger_root"] == root1
+        assert node.state_commitment() == root1
+        assert node.blocks()[-1]["height"] == 1
+        assert node.blocks()[-1]["hash"] == block1["hash"]
+    finally:
+        node.store.close()
+
+
 def test_v2_block_payload_remains_parseable_and_hash_stable(tmp_path):
     node = make_node(tmp_path)
     try:

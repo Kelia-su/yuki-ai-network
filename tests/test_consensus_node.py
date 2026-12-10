@@ -161,6 +161,34 @@ def test_commit_without_finality_certificate_is_rejected():
     asyncio.run(forged_commit_scenario())
 
 
+async def timeout_scenario() -> None:
+    p = params()
+    balances = {digest("alice"): 100}
+    nodes = [ConsensusNode(Chain.genesis(p, balances), i, port=0,
+                           round_timeout=0.3) for i in range(4)]
+    try:
+        for node in nodes:
+            await node.start()
+        endpoints = {node.node_id: (node.host, node.port) for node in nodes}
+        for node in nodes:
+            await node.connect_peers(endpoints)
+        # Height 1, round 0 proposer is validators[1]. Take it offline.
+        await nodes[1].stop()
+        await wait_height([nodes[0], nodes[2], nodes[3]], 1, timeout=8.0)
+        hashes = {node.chain.head.header.hash_hex()
+                  for node in (nodes[0], nodes[2], nodes[3])}
+        assert len(hashes) == 1
+        assert all(node.chain.head.header.height == 1
+                   for node in (nodes[0], nodes[2], nodes[3]))
+    finally:
+        for node in nodes:
+            await node.stop()
+
+
+def test_round_timeout_changes_proposer_after_offline_leader():
+    asyncio.run(timeout_scenario())
+
+
 def test_two_consecutive_blocks_commit():
     asyncio.run(multi_height_scenario())
 

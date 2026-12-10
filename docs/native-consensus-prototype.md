@@ -77,15 +77,17 @@ These are **not** production-ready:
    When a node is constructed with `key_pair` and `validator_public_keys`, the
    prototype verifies Ed25519+ML-DSA proposal/vote/certificate signatures. The
    legacy test mode is retained only for older tests.
-2. **View-change primitives exist; no network timeout coordinator yet.**
+2. **View change has a timeout coordinator and lock rules.**
    The BFT state machine carries `valid_round`, a Polka certificate, and a
    locked value/round; a proposal that changes the locked value without a
-   matching 2/3 prevote proof is rejected. There is still no automatic round
-   timeout loop or `+2/3` unlock path, so an offline proposer stalls the cluster.
+   matching 2/3 prevote proof is rejected. A round-timeout loop broadcasts
+   `ROUND_CHANGE`; an offline proposer test reaches the next proposer. Full
+   Tendermint `+2/3` unlock/proposer-rotation edge cases still need adversarial
+   review.
 3. **Persistence is a restart-recovery scaffold.**
    Committed blocks, certificates, votes, and current height/round are stored in
-   SQLite. Uncommitted proposal/vote replay and double-sign evidence locking are
-   not production-complete.
+   SQLite; restart-to-next-height is tested. Uncommitted proposal replay and
+   persistent double-sign evidence locking are not production-complete.
 4. **No TLS or peer authentication.**
    P2P is plain localhost TCP with node-id labels; any local process can connect.
 5. **No block/state sync from genesis or snapshots.**
@@ -124,20 +126,20 @@ params_hash     (network + chain id + producer)
 app_hash        (ledger_root + model_root + params_hash)
 ```
 
-Schema version 12 adds the commitment columns. Existing v2 blocks remain
+Schema version 12 adds the commitment columns; schema version 13 adds full app
+snapshots. `rollback_to()` restores the target snapshot, keeps transaction logs
+and marks post-target transactions reverted, then verifies the restored
+`ledger_root` against the target block. Existing v2 blocks remain
 parseable and verifiable through the v2 domain and signature context; new blocks
 are v3. Genesis is v3.
 
 ## Next integration steps
 
 1. Add production validator key custody and persistent double-sign evidence.
-2. Add the round-timeout coordinator and wire view-change proposals over P2P.
-3. Then TLS and peer authentication.
-4. Add genesis/snapshot sync and adversarial partition tests.
-5. Feed the model timeline root into `model_root` instead of the empty root.
-6. Extend rollback: `rollback_to()` restores the registry snapshot but does not
-   reconstruct the full v3 `ledger_root`; a full app-state snapshot/replay is
-   still required before multi-node rollback can be trusted.
+2. Harden view-change edge cases and add TLS/peer authentication.
+3. Add genesis/snapshot state sync and adversarial partition tests.
+4. Feed the model timeline root into `model_root` instead of the empty root.
+5. Move the real reward/audit execution path onto the four-validator engine.
 
 Do not call this a live decentralized network. It is a runnable skeleton that
 proves the local four-validator path and its failure boundaries.

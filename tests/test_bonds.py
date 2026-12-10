@@ -160,7 +160,8 @@ def test_rollback_releases_bonds_opened_above_the_target(tmp_path):
         for _ in range(2):
             node.produce_block()
         node.rollback_to(2)
-        assert node.bond(bond["bond_id"])["status"] == "released"
+        with pytest.raises(LookupError):
+            node.bond(bond["bond_id"])
         assert node.bonds(status="locked") == []
         assert node.reconcile()["locked_bonds"] == units.format_amount(units.ZERO)
     finally:
@@ -174,7 +175,8 @@ def test_rollback_at_the_bond_creation_height_releases_it(tmp_path):
         bond = node.lock_bond(worker.address(), "work-rb-created-at-target", "1")
         node.produce_block()  # height 2
         node.rollback_to(1)
-        assert node.bond(bond["bond_id"])["status"] == "released"
+        with pytest.raises(LookupError):
+            node.bond(bond["bond_id"])
         assert node.bonds(status="locked") == []
         assert node.reconcile()["locked_bonds"] == units.format_amount(units.ZERO)
     finally:

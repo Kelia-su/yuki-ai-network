@@ -58,6 +58,11 @@ STATE_TABLES: tuple[str, ...] = (
     "challenges",
 )
 
+# Snapshot covers consensus state only. ``transactions`` is a historical log;
+# rollback keeps those rows and marks post-target entries reverted instead of
+# deleting the API-visible history.
+SNAPSHOT_TABLES = STATE_TABLES
+
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _HEX_PRODUCER = re.compile(r"^[0-9a-f]+$")
@@ -158,3 +163,57 @@ def app_commitment(ledger_root_hex: str, model_root_hex: str,
 def snapshot(conn: sqlite3.Connection) -> dict:
     """Return the canonical table contents used by the commitment."""
     return {table: _table_rows(conn, table) for table in STATE_TABLES}
+
+
+def _encode_snapshot_value(value):
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return {"type": "blob", "value": bytes(value).hex()}
+    if isinstance(value, float):
+        raise NativeStateError("REAL values cannot be saved in app snapshots")
+    if isinstance(value, (str, int)) or value is None:
+        return value
+    raise NativeStateError(f"unsupported snapshot value: {type(value).__name__}")
+
+
+def _decode_snapshot_value(value):
+    if isinstance(value, dict) and value.get("type") == "blob":
+        return bytes.fromhex(str(value["value"]))
+    if isinstance(value, (str, int)) or value is None:
+        return value
+    raise NativeStateError("invalid snapshot value")
+
+
+def export_snapshot(conn: sqlite3.Connection) -> dict:
+    """Full row snapshot of consensus state for rollback."""
+    result = {}
+    for table in SNAPSHOT_TABLES:
+        try:
+            rows = conn.execute(f"SELECT * FROM {table}").fetchall()
+        except sqlite3.Error as exc:
+            raise NativeStateError(f"cannot snapshot {table}: {exc}") from exc
+        result[table] = [
+            {str(key): _encode_snapshot_value(row[key]) for key in row.keys()}
+            for row in rows
+        ]
+    return result
+
+
+def restore_snapshot(conn: sqlite3.Connection, snapshot: dict) -> None:
+    if not isinstance(snapshot, dict) or set(snapshot) != set(SNAPSHOT_TABLES):
+        raise NativeStateError("snapshot tables do not match SNAPSHOT_TABLES")
+    conn.execute("PRAGMA defer_foreign_keys = ON")
+    for table in reversed(SNAPSHOT_TABLES):
+        conn.execute(f"DELETE FROM {table}")
+    for table in SNAPSHOT_TABLES:
+        rows = snapshot[table]
+        if not isinstance(rows, list):
+            raise NativeStateError(f"snapshot table {table} is not a list")
+        for row in rows:
+            if not isinstance(row, dict) or not row:
+                raise NativeStateError(f"invalid snapshot row in {table}")
+            columns = list(row)
+            values = [_decode_snapshot_value(row[column]) for column in columns]
+            placeholders = ",".join("?" for _ in columns)
+            quoted = ",".join(f'"{column}"' for column in columns)
+            conn.execute(
+                f"INSERT INTO {table}({quoted}) VALUES({placeholders})", values)
