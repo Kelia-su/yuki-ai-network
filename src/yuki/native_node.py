@@ -635,6 +635,9 @@ class NativeNode:
             if block.hash != str(row["hash"]):
                 raise BlockValidationError(f"block {expected} hash mismatch")
             if block.version >= NATIVE_BLOCK_VERSION_V3:
+                if seen_v4 and block.version < NATIVE_BLOCK_VERSION:
+                    raise BlockValidationError(
+                        f"block {expected} downgrades a v4 chain")
                 if block.app_hash != native_state.app_commitment(
                         block.ledger_root, block.model_root, block.params_hash):
                     raise BlockValidationError(

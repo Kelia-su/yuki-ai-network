@@ -82,7 +82,7 @@ class ConsensusNode:
     _store: ConsensusStore | None = field(default=None, init=False, repr=False)
     _timeout_task: asyncio.Task | None = field(default=None, init=False, repr=False)
     _stopping: bool = field(default=False, init=False, repr=False)
-    _round_change_votes: dict[tuple[int, int], set[str]] = field(
+    _round_change_votes: dict[str, int] = field(
         default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -238,6 +238,7 @@ class ConsensusNode:
             if not blocks:
                 break
             batch_applied = 0
+            applied_txs: set[bytes] = set()
             try:
                 async with self._lock:
                     for raw_block, raw_cert in zip(blocks, certs):
@@ -249,6 +250,7 @@ class ConsensusNode:
                         cert = CommitCertificate.from_dict(raw_cert)
                         self._verify_certificate(cert, block)
                         self.chain.apply_block(block)
+                        applied_txs.update(tx.digest() for tx in block.transactions)
                         self._certificates[block.header.height] = cert
                         if self._store is not None:
                             self._store.save_block(
@@ -262,9 +264,8 @@ class ConsensusNode:
                 if batch_applied:
                     async with self._lock:
                         self._reset_engine(self.chain.head.header.height + 1, 0)
-                        included = {tx.digest() for tx in block.transactions}
                         self.mempool = [tx for tx in self.mempool
-                                        if tx.digest() not in included]
+                                        if tx.digest() not in applied_txs]
                         self._persist_state()
             if batch_applied == 0:
                 raise NodeError("peer made no sync progress")
@@ -428,27 +429,22 @@ class ConsensusNode:
     async def _on_round_change(self, height: int, round_no: int,
                                sender: str) -> None:
         threshold = (len(self.chain.params.validators) - 1) // 3 + 1
-        for key in [key for key in self._round_change_votes
-                    if key[0] < self._engine.height
-                    or (key[0] == self._engine.height
-                        and key[1] <= self._engine.round)]:
-            self._round_change_votes.pop(key, None)
         async with self._lock:
             if height != self._engine.height or round_no <= self._engine.round:
                 return
-            if len(self._round_change_votes) > 64:
+            prior = self._round_change_votes.get(sender, -1)
+            if round_no <= prior:
                 return
-            voters = self._round_change_votes.setdefault(
-                (height, round_no), set())
-            voters.add(sender)
-            if len(voters) < threshold:
+            self._round_change_votes[sender] = round_no
+            if sum(1 for value in self._round_change_votes.values()
+                   if value >= round_no) < threshold:
                 return
             try:
                 self._engine.start_round(height=height, round=round_no)
             except BFTError:
                 return
+            self._round_change_votes.clear()
             self._persist_state()
-        self._round_change_votes.pop((height, round_no), None)
         if self._engine.proposer() == self.node_id:
             await self._propose_current()
 
@@ -637,9 +633,9 @@ class ConsensusNode:
             return
         if height != block.header.height:
             return
-        if height == self._engine.height and round_no != self._engine.round:
-            return
         async with self._lock:
+            if height == self._engine.height and round_no != self._engine.round:
+                return
             if block.header.height <= self.chain.head.header.height:
                 return
             if block.header.height > self._engine.height:
@@ -647,6 +643,7 @@ class ConsensusNode:
                         or block.header.chain_id != self.chain.params.chain_id
                         or block.header.proposer != self._engine.proposer(
                             block.header.height, 0)
+                        or round_no != 0 or valid_round != -1 or polka is not None
                         or block.header.height in self._pending_proposals
                         or len(self._pending_proposals) >= 2):
                     return
@@ -860,6 +857,7 @@ class ConsensusNode:
         )
         self._prevote_sent.clear()
         self._precommit_sent.clear()
+        self._round_change_votes.clear()
         pending = self._pending_proposals.pop(height, None)
         if pending is not None:
             self._spawn(self._on_proposal(pending, height, 0))
