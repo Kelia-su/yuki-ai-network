@@ -63,6 +63,9 @@ class ReplicaOperatorAPI:
                     raise ValueError("body is required")
                 coordinate = _digest(body["coordinate_digest"], "coordinate_digest")
                 if path == "/replica/group":
+                    allow_unregistered = body.get("allow_unregistered_workers", False)
+                    if type(allow_unregistered) is not bool:
+                        raise ValueError("allow_unregistered_workers must be a boolean")
                     slots = body["slots"]
                     if not isinstance(slots, list) or not 2 <= len(slots) <= 8:
                         raise ValueError("slots must be a list of 2..8 objects")
@@ -70,7 +73,10 @@ class ReplicaOperatorAPI:
                     for slot in slots:
                         if not isinstance(slot, dict):
                             raise ValueError("slot must be an object")
-                        account = _digest(slot["account_hex"], "account_hex")
+                        account = _digest(slot.get("payout_account_hex", slot.get("account_hex")),
+                                          "payout_account_hex")
+                        if "account_hex" in slot and _digest(slot["account_hex"], "account_hex") != account:
+                            raise ValueError("account_hex and payout_account_hex must match")
                         normalized.append({
                             "account": bytes.fromhex(account),
                             "worker_public_key": _hex_bytes(
@@ -79,10 +85,14 @@ class ReplicaOperatorAPI:
                             "backend_hash": slot["backend_hash"],
                             "commitment": slot["commitment"],
                         })
+                        if "worker_account_hex" in slot:
+                            normalized[-1]["worker_account"] = bytes.fromhex(
+                                _digest(slot["worker_account_hex"], "worker_account_hex"))
                     return 200, self.node.create_replica_group(
                         coordinate, steps=body["steps"],
                         settlement_day=body["settlement_day"], window_id=body["window_id"],
-                        total_weight=body["total_weight"], slots=normalized)
+                        total_weight=body["total_weight"], slots=normalized,
+                        allow_unregistered_workers=allow_unregistered)
 
                 slot = body["slot"]
                 if type(slot) is not int or not 0 <= slot < 8:

@@ -25,6 +25,7 @@ def test_fresh_database_has_current_version_and_pool_columns(tmp_path):
         assert int(version) == SCHEMA_VERSION
         assert "pool" in _columns(conn, "sealed_windows")
         assert "pool" in _columns(conn, "treasury_payouts")
+        assert {"worker_public_key", "worker_account"} <= _columns(conn, "replica_slots")
         for table, column in (("replica_groups", "total_weight"),
                               ("replica_slots", "share_weight")):
             info = {row[1]: row for row in conn.execute(f"PRAGMA table_info({table})")}
@@ -59,6 +60,7 @@ def test_version_1_database_is_migrated_in_place(tmp_path):
     try:
         assert "pool" in _columns(conn, "sealed_windows")
         assert "pool" in _columns(conn, "treasury_payouts")
+        assert {"worker_public_key", "worker_account"} <= _columns(conn, "replica_slots")
         pool = conn.execute("SELECT pool FROM sealed_windows").fetchone()[0]
         assert pool == "training", "existing rows belong to the training pool"
         version = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]

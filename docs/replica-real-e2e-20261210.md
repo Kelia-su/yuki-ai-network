@@ -5,7 +5,7 @@
 - Evidence A: real RTX 3070 worker result from `D:\YukiRuntime\crossbackend-28trr0mf`
 - Evidence B: real RTX 5060 worker result from the same assignment
 - NativeNode replica group: W=10, 2 slots, share weights 5/5
-- Schema v21 worker keys: each slot has a distinct hybrid worker key and a signed reveal
+- Schema v21 worker keys: each slot has a distinct registered hybrid worker key and a signed reveal covering chain_id, worker_account and payout_account
 - Evidence compared with `replication.compare_replicas` (atol 1e-4)
 
 ## Result

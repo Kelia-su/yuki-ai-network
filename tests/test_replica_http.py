@@ -1,7 +1,8 @@
 ﻿from __future__ import annotations
 import hashlib
 from functools import lru_cache
-from yuki import canonical
+from yuki import SIGNATURE_SUITE, canonical
+from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode
 from yuki.replica_http import ReplicaOperatorAPI
@@ -12,10 +13,13 @@ def _worker(index):
     return HybridKeyPair.from_seeds(bytes([index + 1]) * 32, bytes([index + 11]) * 32)
 
 
-def _signature(coordinate, slot, digests):
+def _signature(node, coordinate, slot, digests):
     return _worker(slot).sign(canonical.canonical_json({
         "domain": "yuki-replica-reveal/v1", "coordinate_digest": coordinate,
-        "slot": slot, **digests}), ctx=canonical.MLDSA_CTX_REPLICA).to_bytes().hex()
+        "slot": slot, "chain_id": node.chain_id,
+        "worker_account": address_commitment(_worker(slot).public_key, network=node.network,
+                                              suite=SIGNATURE_SUITE).hex(),
+        "payout_account": _slots()[slot]["account_hex"], **digests}), ctx=canonical.MLDSA_CTX_REPLICA).to_bytes().hex()
 
 
 def _node(tmp_path):
@@ -33,7 +37,7 @@ def _slots():
 def _create(api, coordinate="a" * 64):
     return api.dispatch("POST", "/replica/group", {
         "coordinate_digest": coordinate, "steps": 32, "settlement_day": 0,
-        "window_id": "http-window", "total_weight": 10, "slots": _slots()})
+        "allow_unregistered_workers": True, "window_id": "http-window", "total_weight": 10, "slots": _slots()})
 
 
 def test_create_reveal_and_get_plan(tmp_path):
@@ -48,7 +52,7 @@ def test_create_reveal_and_get_plan(tmp_path):
                 "coordinate_digest": "a" * 64, "slot": slot,
                 "evidence_digest": digest, "checkpoint_sha256": "e" * 64,
                 "result_digest": digest,
-                "worker_signature_hex": _signature("a" * 64, slot, {
+                "worker_signature_hex": _signature(node, "a" * 64, slot, {
                     "evidence_digest": digest, "checkpoint_sha256": "e" * 64,
                     "result_digest": digest})})
             assert status == 200
@@ -105,5 +109,40 @@ def test_http_worker_hex_validation(tmp_path):
         for invalid in (None, "", "gg" * 2484, "ab" * 2483, "00" * 2484):
             reveal["worker_signature_hex"] = invalid
             assert api.dispatch("POST", "/replica/reveal", reveal)[0] == 400
+    finally:
+        node.store.close()
+
+
+def test_http_registry_default_override_and_account_fields(tmp_path):
+    node = _node(tmp_path)
+    api = ReplicaOperatorAPI(node)
+    try:
+        group = {"coordinate_digest": "a" * 64, "steps": 1, "settlement_day": 0,
+                 "window_id": "registry", "total_weight": 10, "slots": _slots()}
+        status, body = api.dispatch("POST", "/replica/group", group)
+        assert status == 400 and "not registered" in body["error"]
+        for invalid in (None, 0, 1, "true", [], {}):
+            group["allow_unregistered_workers"] = invalid
+            status, body = api.dispatch("POST", "/replica/group", group)
+            assert status == 400 and "boolean" in body["error"]
+        group["allow_unregistered_workers"] = True
+        for index, slot in enumerate(group["slots"]):
+            slot["payout_account_hex"] = slot.pop("account_hex")
+            slot["worker_account_hex"] = address_commitment(_worker(index).public_key,
+                network=node.network, suite=SIGNATURE_SUITE).hex()
+        for field in ("payout_account_hex", "worker_account_hex"):
+            original = group["slots"][0][field]
+            for invalid in (None, 1, [], "", "gg" * 32, "ab" * 31):
+                group["slots"][0][field] = invalid
+                assert api.dispatch("POST", "/replica/group", group)[0] == 400
+            group["slots"][0][field] = original
+        group["slots"][0]["account_hex"] = "33" * 32
+        assert api.dispatch("POST", "/replica/group", group)[0] == 400
+        del group["slots"][0]["account_hex"]
+        worker = group["slots"][0]["worker_account_hex"]
+        group["slots"][0]["worker_account_hex"] = "44" * 32
+        assert api.dispatch("POST", "/replica/group", group)[0] == 400
+        group["slots"][0]["worker_account_hex"] = worker
+        assert api.dispatch("POST", "/replica/group", group)[0] == 200
     finally:
         node.store.close()

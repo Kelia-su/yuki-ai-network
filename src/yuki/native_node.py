@@ -1473,13 +1473,18 @@ class NativeNode:
         window_id: str,
         slots: list[dict],
         total_weight: str | int,
+        allow_unregistered_workers: bool = False,
     ) -> dict:
         """Create a replica group without creating work or rewards.
 
         total_weight is an integer in [1, 2**63 - 1], or an ASCII decimal
         string of 1..19 digits. Earlier slots receive the remainder; zero shares are allowed
         when total_weight is smaller than the slot count.
+        Workers must match active registry keys unless explicitly allowed to be
+        unregistered. An optional worker_account must match the key-derived address.
         """
+        if type(allow_unregistered_workers) is not bool:
+            raise NativeNodeError("allow_unregistered_workers must be a boolean")
         if isinstance(total_weight, str):
             if not re.fullmatch(r"[0-9]{1,19}", total_weight):
                 raise NativeNodeError("total_weight must be a positive integer <= 2**63 - 1")
@@ -1528,14 +1533,30 @@ class NativeNode:
                     public_key, network=self.network, suite=SIGNATURE_SUITE)
             except ValueError as exc:
                 raise NativeNodeError(f"slot {index} invalid worker_public_key: {exc}") from exc
+            if "worker_account" in slot:
+                supplied_worker = slot["worker_account"]
+                if not isinstance(supplied_worker, bytes) or len(supplied_worker) != 32:
+                    raise NativeNodeError(f"slot {index} worker_account must be 32 bytes")
+                if supplied_worker != worker_account:
+                    raise NativeNodeError(f"slot {index} worker_account does not match worker key")
             if worker_key in worker_keys or worker_account in worker_accounts:
                 raise NativeNodeError("replica worker keys/accounts must be distinct")
             worker_keys.add(worker_key)
             worker_accounts.add(worker_account)
             accounts.add(account)
             normalized.append((index, account, backend, commitment, worker_key, worker_account))
+        if accounts & worker_accounts:
+            raise NativeNodeError("replica payout accounts must be distinct from all worker accounts")
         with self.store.transaction() as conn:
-            state, _ = self._load(conn)
+            state, registry = self._load(conn)
+            for index, _, _, _, worker_key, worker_account in normalized:
+                if registry.exists(worker_account):
+                    if registry.is_revoked(worker_account):
+                        raise NativeNodeError(f"slot {index} worker account is revoked")
+                    if registry.account(worker_account).public_key.to_bytes() != worker_key:
+                        raise NativeNodeError(f"slot {index} worker key does not match active registry key")
+                elif not allow_unregistered_workers:
+                    raise NativeNodeError(f"slot {index} worker account is not registered")
             if settlement_day > int(state["current_day"]):
                 raise NativeNodeError("settlement day is in the future of the test clock")
             if conn.execute("SELECT 1 FROM replica_groups WHERE coordinate_digest=?",
@@ -1644,6 +1665,9 @@ class NativeNode:
                 raise NativeNodeError("replica slot has no bound worker key (legacy slot)")
             message = canonical.canonical_json({
                 "domain": "yuki-replica-reveal/v1",
+                "chain_id": self.chain_id,
+                "worker_account": bytes(slot_row["worker_account"]).hex(),
+                "payout_account": bytes(slot_row["account"]).hex(),
                 "coordinate_digest": coordinate_digest, "slot": slot,
                 "evidence_digest": evidence_digest,
                 "checkpoint_sha256": checkpoint_sha256, "result_digest": result_digest})
