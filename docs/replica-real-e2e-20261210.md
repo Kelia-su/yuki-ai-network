@@ -5,6 +5,7 @@
 - Evidence A: real RTX 3070 worker result from `D:\YukiRuntime\crossbackend-28trr0mf`
 - Evidence B: real RTX 5060 worker result from the same assignment
 - NativeNode replica group: W=10, 2 slots, share weights 5/5
+- Schema v21 worker keys: each slot has a distinct hybrid worker key and a signed reveal
 - Evidence compared with `replication.compare_replicas` (atol 1e-4)
 
 ## Result
@@ -27,8 +28,8 @@ seal:
 
 `replica_slots.account` is currently a payout identity. The evidence header's
 assignment account is not cryptographically bound to that slot at reveal time.
-This E2E proves the numeric evidence/share/settlement path, not replica identity
-binding. A production protocol must bind each slot to a worker key/signature and
+This E2E proves the numeric evidence/share/settlement path and the v21 worker
+signature binding, not assignment-account/chain/payout binding. A production protocol must bind each slot to a worker key/signature and
 to the assignment account before accepting evidence.
 
 The HTTP dispatcher is operator/test-only; it starts no server and has no public
