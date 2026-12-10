@@ -57,13 +57,17 @@ from .settlement import (
 
 GENESIS_PREVIOUS = "0" * 64
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
-NATIVE_BLOCK_VERSION = 3
+NATIVE_BLOCK_VERSION = 4
+NATIVE_BLOCK_VERSION_V3 = 3
 SNAPSHOT_RETENTION = 256
 NATIVE_BLOCK_VERSION_V2 = 2
 DOMAIN_NATIVE_BLOCK_V2 = b"YUKI/native/v2/block"
 DOMAIN_NATIVE_BLOCK_SIGN_V2 = b"YUKI/native/v2/block-sign"
-DOMAIN_NATIVE_BLOCK = b"YUKI/native/v3/block"
-DOMAIN_NATIVE_BLOCK_SIGN = b"YUKI/native/v3/block-sign"
+DOMAIN_NATIVE_BLOCK_V3 = b"YUKI/native/v3/block"
+DOMAIN_NATIVE_BLOCK_SIGN_V3 = b"YUKI/native/v3/block-sign"
+DOMAIN_NATIVE_BLOCK = b"YUKI/native/v4/block"
+DOMAIN_NATIVE_BLOCK_SIGN = b"YUKI/native/v4/block-sign"
+DOMAIN_REWARD_REF = b"YUKI/native/v4/reward-ref"
 DOMAIN_NATIVE_STATE = b"YUKI/native/v2/state"
 DOMAIN_NATIVE_TXSET = b"YUKI/native/v2/tx-set"
 DOMAIN_NATIVE_TX = b"YUKI/native/v2/transfer"
@@ -181,18 +185,19 @@ class NativeBlock:
     model_root: str = ""
     params_hash: str = ""
     app_hash: str = ""
+    reward_refs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.height < 0:
             raise BlockValidationError("block height must not be negative")
-        if self.version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION):
+        if self.version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION_V3, NATIVE_BLOCK_VERSION):
             raise BlockValidationError(f"unsupported native block version: {self.version}")
         for name in ("previous_hash", "state_root", "tx_root"):
             if not isinstance(getattr(self, name), str) or not _HEX64.fullmatch(
                     getattr(self, name)):
                 raise BlockValidationError(
                     f"{name} must be 64 lowercase hex characters")
-        if self.version == NATIVE_BLOCK_VERSION:
+        if self.version in (NATIVE_BLOCK_VERSION_V3, NATIVE_BLOCK_VERSION):
             for name in ("ledger_root", "model_root", "params_hash", "app_hash"):
                 value = getattr(self, name)
                 if not isinstance(value, str) or not _HEX64.fullmatch(value):
@@ -223,8 +228,24 @@ class NativeBlock:
                 "reward_ids": list(self.reward_ids),
                 "producer": self.producer,
             }
+        if self.version == NATIVE_BLOCK_VERSION_V3:
+            return {
+                "domain": "yuki-native-block/v3",
+                "version": NATIVE_BLOCK_VERSION_V3,
+                "height": self.height,
+                "previous_hash": self.previous_hash,
+                "state_root": self.state_root,
+                "ledger_root": self.ledger_root,
+                "model_root": self.model_root,
+                "params_hash": self.params_hash,
+                "app_hash": self.app_hash,
+                "tx_root": self.tx_root,
+                "txids": list(self.txids),
+                "reward_ids": list(self.reward_ids),
+                "producer": self.producer,
+            }
         return {
-            "domain": "yuki-native-block/v3",
+            "domain": "yuki-native-block/v4",
             "version": NATIVE_BLOCK_VERSION,
             "height": self.height,
             "previous_hash": self.previous_hash,
@@ -235,14 +256,17 @@ class NativeBlock:
             "app_hash": self.app_hash,
             "tx_root": self.tx_root,
             "txids": list(self.txids),
-            "reward_ids": list(self.reward_ids),
+            "reward_refs": list(self.reward_refs),
             "producer": self.producer,
         }
 
     @property
     def hash(self) -> str:
         domain = (DOMAIN_NATIVE_BLOCK_V2
-                  if self.version == NATIVE_BLOCK_VERSION_V2 else DOMAIN_NATIVE_BLOCK)
+                  if self.version == NATIVE_BLOCK_VERSION_V2
+                  else DOMAIN_NATIVE_BLOCK_V3
+                  if self.version == NATIVE_BLOCK_VERSION_V3
+                  else DOMAIN_NATIVE_BLOCK)
         return hashlib.sha256(
             canonical.tagged(
                 domain,
@@ -253,11 +277,16 @@ class NativeBlock:
     def signing_message(self) -> bytes:
         domain = (DOMAIN_NATIVE_BLOCK_SIGN_V2
                   if self.version == NATIVE_BLOCK_VERSION_V2
+                  else DOMAIN_NATIVE_BLOCK_SIGN_V3
+                  if self.version == NATIVE_BLOCK_VERSION_V3
                   else DOMAIN_NATIVE_BLOCK_SIGN)
         return canonical.tagged(domain, self.hash.encode())
 
     def to_dict(self) -> dict:
-        return {**self.payload(), "signature": self.signature, "hash": self.hash}
+        result = {**self.payload(), "signature": self.signature, "hash": self.hash}
+        if self.version >= NATIVE_BLOCK_VERSION_V3:
+            result["reward_ids"] = list(self.reward_ids)
+        return result
 
     @classmethod
     def from_dict(cls, data: dict) -> "NativeBlock":
@@ -266,11 +295,13 @@ class NativeBlock:
         version = data.get("version")
         if isinstance(version, bool) or not isinstance(version, int):
             raise BlockValidationError("native block version must be an integer")
-        if version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION):
+        if version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION_V3, NATIVE_BLOCK_VERSION):
             raise BlockValidationError("unsupported native block version")
         expected_domain = ("yuki-native-block/v2"
                            if version == NATIVE_BLOCK_VERSION_V2
-                           else "yuki-native-block/v3")
+                           else "yuki-native-block/v3"
+                           if version == NATIVE_BLOCK_VERSION_V3
+                           else "yuki-native-block/v4")
         if data.get("domain") != expected_domain:
             raise BlockValidationError("native block domain/version mismatch")
         try:
@@ -284,13 +315,21 @@ class NativeBlock:
                 raise BlockValidationError("height must be a non-negative integer")
             txids = data.get("txids", [])
             reward_ids = data.get("reward_ids", [])
-            if not isinstance(txids, list) or not isinstance(reward_ids, list):
-                raise BlockValidationError("txids/reward_ids must be lists")
+            reward_refs = data.get("reward_refs", [])
+            if (not isinstance(txids, list) or not isinstance(reward_ids, list)
+                    or not isinstance(reward_refs, list)):
+                raise BlockValidationError("txids/reward_ids/reward_refs must be lists")
             if any(not isinstance(item, str) for item in txids):
                 raise BlockValidationError("txids must be strings")
             if any(isinstance(item, bool) or not isinstance(item, int)
                    for item in reward_ids):
                 raise BlockValidationError("reward_ids must be integers")
+            if version >= NATIVE_BLOCK_VERSION:
+                if any(not isinstance(item, str) or not _HEX64.fullmatch(item)
+                       for item in reward_refs):
+                    raise BlockValidationError("reward_refs must be 64 lowercase hex")
+            elif reward_refs:
+                raise BlockValidationError("pre-v4 block must not carry reward_refs")
             producer = data["producer"]
             signature = data.get("signature", "")
             if not isinstance(producer, str) or not isinstance(signature, str):
@@ -308,8 +347,10 @@ class NativeBlock:
                     value = data.get(name)
                     if not isinstance(value, str):
                         raise BlockValidationError(
-                            f"v3 block requires {name}")
+                            f"v3/v4 block requires {name}")
                     commitments[name] = value
+                if version >= NATIVE_BLOCK_VERSION:
+                    commitments["reward_refs"] = tuple(reward_refs)
             block = cls(
                 height=height,
                 previous_hash=data["previous_hash"],
@@ -524,6 +565,8 @@ class NativeNode:
                 signature,
                 ctx=(DOMAIN_NATIVE_BLOCK_SIGN_V2
                      if block.version == NATIVE_BLOCK_VERSION_V2
+                     else DOMAIN_NATIVE_BLOCK_SIGN_V3
+                     if block.version == NATIVE_BLOCK_VERSION_V3
                      else DOMAIN_NATIVE_BLOCK_SIGN),
             )
         except (HybridCryptoError, ValueError) as exc:
@@ -573,12 +616,15 @@ class NativeNode:
                                  if "params_hash" in keys else ""),
                     app_hash=(str(row["app_hash"] or "")
                               if "app_hash" in keys else ""),
+                    reward_refs=(tuple(json.loads(row["reward_refs_json"]))
+                                 if "reward_refs_json" in keys
+                                 and row["reward_refs_json"] else ()),
                 )
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 raise BlockValidationError(f"block {expected} is malformed: {exc}") from exc
             if block.hash != str(row["hash"]):
                 raise BlockValidationError(f"block {expected} hash mismatch")
-            if block.version == NATIVE_BLOCK_VERSION:
+            if block.version >= NATIVE_BLOCK_VERSION_V3:
                 if block.app_hash != native_state.app_commitment(
                         block.ledger_root, block.model_root, block.params_hash):
                     raise BlockValidationError(
@@ -630,6 +676,7 @@ class NativeNode:
         previous_hash: str,
         txids: list[str],
         reward_ids: list[int],
+        reward_refs: list[str] | None = None,
     ) -> NativeBlock:
         registry_json = canonical.canonical_json(registry.export_state()).decode("utf-8")
         ledger_root = native_state.ledger_root_hex(conn)
@@ -649,6 +696,7 @@ class NativeNode:
             reward_ids=tuple(reward_ids),
             producer=self.producer_public,
             version=NATIVE_BLOCK_VERSION,
+            reward_refs=tuple(reward_refs or ()),
             ledger_root=ledger_root,
             model_root=model_root,
             params_hash=params_root,
@@ -661,8 +709,8 @@ class NativeNode:
         conn.execute(
             "INSERT INTO blocks(height, hash, previous_hash, state_root, tx_root, "
             "txids_json, reward_ids_json, producer, signature, state_json, canonical, "
-            "version, ledger_root, model_root, params_hash, app_hash) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+            "version, ledger_root, model_root, params_hash, app_hash, reward_refs_json) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
             (
                 block.height,
                 block.hash,
@@ -679,6 +727,7 @@ class NativeNode:
                 block.model_root,
                 block.params_hash,
                 block.app_hash,
+                canonical.canonical_json(list(block.reward_refs)).decode("utf-8"),
             ),
         )
         conn.execute(
@@ -736,6 +785,9 @@ class NativeNode:
             model_root=(str(row["model_root"] or "") if "model_root" in keys else ""),
             params_hash=(str(row["params_hash"] or "") if "params_hash" in keys else ""),
             app_hash=(str(row["app_hash"] or "") if "app_hash" in keys else ""),
+            reward_refs=(tuple(json.loads(row["reward_refs_json"]))
+                         if "reward_refs_json" in keys
+                         and row["reward_refs_json"] else ()),
         )
 
     # -- registration and testnet funding ---------------------------------
@@ -2468,7 +2520,7 @@ class NativeNode:
                 "SELECT account FROM bans WHERE until_height IS NULL OR until_height > ?",
                 (height,)).fetchall()}
             due = [row for row in conn.execute(
-                "SELECT id, account, amount FROM rewards WHERE status = 'frozen' "
+                "SELECT id, work_id, account, amount FROM rewards WHERE status = 'frozen' "
                 "AND frozen_height IS NOT NULL AND frozen_height <= ? ORDER BY id",
                 (height - CONFIRMATIONS,),
             ).fetchall() if bytes(row["account"]) not in banned]
@@ -2539,6 +2591,16 @@ class NativeNode:
                     "confirmed_height = ? WHERE id = ?",
                     (height, int(payout["id"])),
                 )
+            reward_refs = [
+                hashlib.sha256(canonical.tagged(
+                    DOMAIN_REWARD_REF,
+                    canonical.canonical_json({
+                        "work_id": str(row["work_id"]),
+                        "account": bytes(row["account"]).hex(),
+                        "amount": str(row["amount"]),
+                    }))).hexdigest()
+                for row in due
+            ]
             block = self._write_block(
                 conn,
                 registry,
@@ -2546,6 +2608,7 @@ class NativeNode:
                 previous_hash=prev_hash,
                 txids=txids,
                 reward_ids=[int(row["id"]) for row in due],
+                reward_refs=reward_refs,
             )
             return block.to_dict()
 

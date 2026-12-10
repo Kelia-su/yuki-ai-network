@@ -24,7 +24,7 @@ def test_genesis_and_blocks_carry_v3_commitments(tmp_path):
     try:
         genesis = node.blocks()[0]
         assert genesis is not None
-        assert genesis["version"] == 3
+        assert genesis["version"] == 4
         for name in ("ledger_root", "model_root", "params_hash", "app_hash"):
             assert len(genesis[name]) == 64
         assert genesis["model_root"] == EMPTY_MODEL_ROOT.hex()
@@ -36,13 +36,13 @@ def test_genesis_and_blocks_carry_v3_commitments(tmp_path):
             node.chain_id, node.network, node.producer_public)
 
         block = node.produce_block()
-        assert block["version"] == 3
+        assert block["version"] == 4
         assert block["ledger_root"] == node.state_commitment()
         assert block["app_hash"] == app_commitment(
             block["ledger_root"], block["model_root"], block["params_hash"])
         assert block["height"] == 1
         parsed = NativeBlock.from_dict(block)
-        assert parsed.version == 3
+        assert parsed.version == 4
         assert parsed.hash == block["hash"]
         assert node.blocks()[1] == block
     finally:

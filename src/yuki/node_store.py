@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -85,7 +85,8 @@ CREATE TABLE IF NOT EXISTS blocks (
     ledger_root TEXT,
     model_root TEXT,
     params_hash TEXT,
-    app_hash TEXT
+    app_hash TEXT,
+    reward_refs_json TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_block_canonical_height
@@ -694,6 +695,13 @@ class NodeStore:
             snapshot_json TEXT NOT NULL
         )""")
 
+    @staticmethod
+    def _migrate_to_14(conn: sqlite3.Connection) -> None:
+        """Version 14: content-addressed reward refs for native v4 blocks."""
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(blocks)")}
+        if "reward_refs_json" not in columns:
+            conn.execute("ALTER TABLE blocks ADD COLUMN reward_refs_json TEXT")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -701,7 +709,8 @@ class NodeStore:
                  5: cls._migrate_to_5, 6: cls._migrate_to_6, 7: cls._migrate_to_7,
                  8: cls._migrate_to_8, 9: cls._migrate_to_9,
                  10: cls._migrate_to_10, 11: cls._migrate_to_11,
-                 12: cls._migrate_to_12, 13: cls._migrate_to_13}
+                 12: cls._migrate_to_12, 13: cls._migrate_to_13,
+                 14: cls._migrate_to_14}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1

@@ -115,23 +115,24 @@ Consensus-root rules:
 - `audit_usage` is a node-local wall-clock DoS quota and is excluded;
 - a REAL value reaching a consensus table is rejected rather than decimalized.
 
-Native block **v3** now carries:
+Native block **v4** now carries:
 
 ```text
-version = 3
+version = 4
 state_root      (registry snapshot, retained)
 ledger_root     (native_state commitment after state updates)
 model_root      (empty model root until the model timeline is wired)
 params_hash     (network + chain id + producer)
 app_hash        (ledger_root + model_root + params_hash)
+reward_refs     (content-addressed reward references; reward_ids stay API-only)
 ```
 
-Schema version 12 adds the commitment columns; schema version 13 adds full app
-snapshots. `rollback_to()` restores the target snapshot, keeps transaction logs
+Schema versions 12-14 add commitment columns, full app snapshots, and v4
+content-addressed reward refs. `rollback_to()` restores the target snapshot, keeps transaction logs
 and marks post-target transactions reverted, then verifies the restored
-`ledger_root` against the target block. Existing v2 blocks remain
-parseable and verifiable through the v2 domain and signature context; new blocks
-are v3. Genesis is v3.
+`ledger_root` against the target block. Existing v2/v3 blocks remain
+parseable and verifiable through their versioned domains; new blocks are v4.
+Genesis is v4.
 
 ## Next integration steps
 
@@ -142,8 +143,8 @@ are v3. Genesis is v3.
 5. Move the real reward/audit execution path onto the four-validator engine.
 
 Do not call this a live decentralized network or production-ready consensus.
-The independent final review still blocks production on: content-addressing
-reward ids in the native block body and TLS/peer authentication. Proposal
+The independent final review still blocks production on TLS/peer authentication
+and the remaining prototype/native integration boundaries. Proposal
 round binding, locked-value reproposal, timestamp-step bounds, self-vote
 recovery filtering, mempool cleanup and f+1 round-change thresholds were fixed
 in the latest hardening pass. Signed
