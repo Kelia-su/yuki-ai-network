@@ -117,7 +117,7 @@ async def forged_commit_scenario() -> None:
     try:
         await target.start()
         block = target.chain.build_block((), timestamp=1, proposer=p.validators[1])
-        client = P2PClient("127.0.0.1", target.port, node_id=digest("attacker"))
+        client = P2PClient("127.0.0.1", target.port, node_id=p.validators[0])
         response = await client.request({
             "type": "COMMIT", "block": block.to_dict()})
         assert response["type"] == "ERROR"

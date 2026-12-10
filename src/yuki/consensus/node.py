@@ -191,7 +191,8 @@ class ConsensusNode:
                     elif prior["phase"] == "precommit":
                         self._precommit_sent.add(marker)
         self._server = P2PServer(
-            self.host, self.port, node_id=self.node_id, handler=self._handle)
+            self.host, self.port, node_id=self.node_id, handler=self._handle,
+            allowed_node_ids=set(self.chain.params.validators))
         await self._server.start()
         self.port = self._server.bound_port
         self._persist_state()

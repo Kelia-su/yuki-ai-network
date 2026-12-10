@@ -61,11 +61,18 @@ class P2PServer:
     """Request/response server with optional broadcast to connected peers."""
 
     def __init__(self, host: str, port: int, *, node_id: str,
-                 handler: Handler) -> None:
+                 handler: Handler, allowed_node_ids: set[str] | None = None,
+                 max_connections: int = 64,
+                 read_timeout: float = READ_TIMEOUT) -> None:
         self.host = host
         self.port = port
         self.node_id = node_id
         self.handler = handler
+        self.allowed_node_ids = (set(allowed_node_ids)
+                                 if allowed_node_ids is not None else None)
+        self.max_connections = max(1, int(max_connections))
+        self.read_timeout = float(read_timeout)
+        self._active = 0
         self._server: asyncio.AbstractServer | None = None
         self._writers: dict[str, asyncio.StreamWriter] = {}
         self._handlers: set[asyncio.Task] = set()
@@ -109,14 +116,22 @@ class P2PServer:
                       writer: asyncio.StreamWriter) -> None:
         peer_id = "unknown"
         registered_id = None
+        if self._active >= self.max_connections:
+            writer.close()
+            return
+        self._active += 1
         task = asyncio.current_task()
         if task is not None:
             self._handlers.add(task)
         try:
             while True:
-                message = await read_frame(reader)
+                message = await asyncio.wait_for(
+                    read_frame(reader), timeout=self.read_timeout)
                 peer = message.get("node_id")
                 if isinstance(peer, str) and peer:
+                    if (self.allowed_node_ids is not None
+                            and peer not in self.allowed_node_ids):
+                        return
                     peer_id = peer
                     async with self._lock:
                         if (registered_id is not None and registered_id != peer_id
@@ -142,6 +157,7 @@ class P2PServer:
         finally:
             if task is not None:
                 self._handlers.discard(task)
+            self._active = max(0, self._active - 1)
             async with self._lock:
                 if self._writers.get(peer_id) is writer:
                     self._writers.pop(peer_id, None)
