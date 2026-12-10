@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -204,6 +204,12 @@ CREATE TABLE IF NOT EXISTS replica_assignment_envelopes (
         CHECK (status IN ('issued', 'active', 'settled', 'expired')),
     created_height INTEGER NOT NULL,
     settled_height INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS replica_evidence (
+    evidence_digest TEXT PRIMARY KEY,
+    body BLOB NOT NULL,
+    stored_height INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS replica_challenges (
@@ -1027,6 +1033,17 @@ class NodeStore:
                 "CREATE UNIQUE INDEX IF NOT EXISTS replica_groups_assignment_id "
                 "ON replica_groups(assignment_id) WHERE assignment_id IS NOT NULL")
 
+    @staticmethod
+    def _migrate_to_29(conn: sqlite3.Connection) -> None:
+        """Version 29: content-addressed replica evidence blobs."""
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS replica_evidence (
+                evidence_digest TEXT PRIMARY KEY,
+                body BLOB NOT NULL,
+                stored_height INTEGER NOT NULL
+            );
+        """)
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -1041,7 +1058,8 @@ class NodeStore:
                  20: cls._migrate_to_20, 21: cls._migrate_to_21,
                  22: cls._migrate_to_22, 23: cls._migrate_to_23,
                  24: cls._migrate_to_24, 25: cls._migrate_to_25, 26: cls._migrate_to_26,
-                 27: cls._migrate_to_27, 28: cls._migrate_to_28}
+                 27: cls._migrate_to_27, 28: cls._migrate_to_28,
+                 29: cls._migrate_to_29}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -1110,6 +1128,7 @@ class NodeStore:
             self._migrate_to_26(conn)
             self._migrate_to_27(conn)
             self._migrate_to_28(conn)
+            self._migrate_to_29(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),

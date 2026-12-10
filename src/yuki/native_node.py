@@ -1893,6 +1893,18 @@ class NativeNode:
             _assignment_id=assignment_id,
         )
 
+    def replica_evidence(self, evidence_digest: str) -> bytes:
+        """Return a persisted replica evidence blob."""
+        if not isinstance(evidence_digest, str) or not _HEX64.fullmatch(evidence_digest):
+            raise NativeNodeError("evidence_digest must be 64 lowercase hex")
+        with self.store.read() as conn:
+            row = conn.execute(
+                "SELECT body FROM replica_evidence WHERE evidence_digest=?",
+                (evidence_digest,)).fetchone()
+        if row is None:
+            raise NativeNodeError("unknown replica evidence")
+        return bytes(row["body"])
+
     def replica_share_plan(self, coordinate_digest: str) -> dict:
         """Return persisted decimal weights and current slot statuses in slot order."""
         with self.store.read() as conn:
@@ -1981,6 +1993,7 @@ class NativeNode:
                     raise NativeNodeError("evidence bytes do not match the signed digest")
                 if header.get("account") != bytes(group["assignment_account"]).hex():
                     raise NativeNodeError("replica evidence belongs to another assignment account")
+                self._verify_assignment_evidence(conn, group, header)
                 if header.get("coordinate_digest") != coordinate_digest:
                     raise NativeNodeError("replica evidence belongs to another coordinate")
                 if bool(group["require_commitment"]):
@@ -2026,6 +2039,17 @@ class NativeNode:
                                            coordinate_digest, values, bytes.fromhex(reveal_nonce))
                 if expected != str(slot_row["commitment"]):
                     raise NativeNodeError("replica reveal does not match its commitment")
+                stored = conn.execute(
+                    "SELECT body FROM replica_evidence WHERE evidence_digest=?",
+                    (evidence_digest,)).fetchone()
+                if stored is not None:
+                    if bytes(stored["body"]) != evidence:
+                        raise NativeNodeError("stored evidence digest collision")
+                else:
+                    conn.execute(
+                        "INSERT INTO replica_evidence(evidence_digest, body, stored_height) "
+                        "VALUES(?, ?, ?)",
+                        (evidence_digest, evidence, int(group["created_height"])))
             message = canonical.canonical_json({
                 "domain": "yuki-replica-reveal/v1",
                 "chain_id": self.chain_id,
@@ -2104,6 +2128,7 @@ class NativeNode:
                     raise NativeNodeError(f"replica evidence is malformed: {exc}") from exc
                 if header.get("account") != bytes(group["assignment_account"]).hex():
                     raise NativeNodeError("replica evidence belongs to another assignment account")
+                self._verify_assignment_evidence(conn, group, header)
                 if str(header.get("coordinate_digest")) != coordinate_digest:
                     raise NativeNodeError("replica evidence belongs to another coordinate")
                 if bool(group["require_commitment"]):
@@ -2352,6 +2377,28 @@ class NativeNode:
             return {"coordinate_digest": coordinate_digest,
                     "challenger": challenger.hex(), "status": status,
                     "bond_id": bond_id}
+
+    def _verify_assignment_evidence(self, conn, group, header) -> None:
+        assignment_id = group["assignment_id"]
+        if not assignment_id:
+            return
+        row = conn.execute(
+            "SELECT * FROM replica_assignment_envelopes WHERE assignment_id=?",
+            (str(assignment_id),)).fetchone()
+        if row is None:
+            raise NativeNodeError("replica group has no assignment envelope")
+        if str(header.get("config_digest")) != str(row["config_digest"]):
+            raise NativeNodeError("evidence config_digest does not match assignment")
+        if str(header.get("corpus_sha256")) != str(row["corpus_sha256"]):
+            raise NativeNodeError("evidence corpus_sha256 does not match assignment")
+        if str(header.get("baseline_file_sha256")) != str(row["baseline_digest"]):
+            raise NativeNodeError("evidence baseline does not match assignment")
+        tensors = header.get("tensors")
+        if not isinstance(tensors, dict):
+            raise NativeNodeError("evidence has no tensor layout")
+        layout = hashlib.sha256(canonical.canonical_json(tensors)).hexdigest()
+        if layout != str(row["layout_digest"]):
+            raise NativeNodeError("evidence tensor layout does not match assignment")
 
     def _verify_replica_workers(
         self,
