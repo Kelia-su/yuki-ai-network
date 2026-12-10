@@ -124,7 +124,8 @@ ledger_root     (native_state commitment after state updates)
 model_root      (empty model root until the model timeline is wired)
 params_hash     (network + chain id + producer)
 app_hash        (ledger_root + model_root + params_hash)
-reward_refs     (content-addressed reward references; reward_ids stay API-only)
+reward_refs     (content-addressed reward references; recomputed from reward_ids
+                 and checked against the rewards table on validation)
 ```
 
 Schema versions 12-14 add commitment columns, full app snapshots, and v4

@@ -170,6 +170,96 @@ def _tx_root(txids: Iterable[str]) -> str:
     return _sha256(DOMAIN_NATIVE_TXSET, canonical.canonical_json(list(txids)))
 
 
+def _reward_ref(work_id: str, account: bytes, amount: str) -> str:
+    if not isinstance(work_id, str) or not work_id or work_id != work_id.strip():
+        raise BlockValidationError("reward row has malformed work_id")
+    if not isinstance(account, (bytes, bytearray, memoryview)):
+        raise BlockValidationError(f"reward row for {work_id} has malformed account")
+    account_bytes = bytes(account)
+    if len(account_bytes) != 32:
+        raise BlockValidationError(
+            f"reward row for {work_id} has invalid account length"
+        )
+    if not isinstance(amount, str) or not amount or amount != amount.strip():
+        raise BlockValidationError(f"reward row for {work_id} has malformed amount")
+    try:
+        amount_value = units.parse(amount, field="reward amount")
+    except Exception as exc:  # noqa: BLE001 - normalise malformed DB row
+        raise BlockValidationError(
+            f"reward row for {work_id} has malformed amount: {exc}"
+        ) from exc
+    if amount_value <= units.ZERO:
+        raise BlockValidationError(f"reward row for {work_id} has non-positive amount")
+    return _sha256(
+        DOMAIN_REWARD_REF,
+        canonical.canonical_json({
+            "work_id": work_id,
+            "account": account_bytes.hex(),
+            "amount": amount,
+        }),
+    )
+
+
+def compute_reward_refs(
+    conn: sqlite3.Connection, reward_ids: Iterable[int]
+) -> list[str]:
+    """Compute canonical v4 reward_refs for ``reward_ids`` sorted by ``work_id``.
+
+    Validates that every id is a unique integer matching an existing, well-formed
+    row in ``rewards``.  Raises :class:`BlockValidationError` on duplicate ids,
+    non-integer ids, missing rows, or malformed reward rows.
+    """
+    ids = list(reward_ids)
+    for rid in ids:
+        if isinstance(rid, bool) or not isinstance(rid, int) or rid < 0:
+            raise BlockValidationError(f"invalid reward id: {rid!r}")
+    if len(set(ids)) != len(ids):
+        raise BlockValidationError("duplicate reward ids")
+    if not ids:
+        return []
+
+    rows = []
+    chunk_size = 500
+    for start in range(0, len(ids), chunk_size):
+        chunk = ids[start:start + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        rows.extend(
+            conn.execute(
+                f"SELECT id, work_id, account, amount FROM rewards "
+                f"WHERE id IN ({placeholders})",
+                chunk,
+            ).fetchall()
+        )
+
+    found_ids: set[int] = set()
+    entries: list[tuple[str, str]] = []
+    for row in rows:
+        rid, work_id, raw_account, raw_amount = row[0], row[1], row[2], row[3]
+        if isinstance(rid, bool) or not isinstance(rid, int):
+            raise BlockValidationError("reward row has malformed id")
+        if rid in found_ids:
+            raise BlockValidationError(f"duplicate reward row for id {rid}")
+        found_ids.add(rid)
+        entries.append((work_id, _reward_ref(work_id, raw_account, raw_amount)))
+
+    expected_ids = set(ids)
+    if found_ids != expected_ids:
+        missing = sorted(expected_ids - found_ids)
+        extra = sorted(found_ids - expected_ids)
+        raise BlockValidationError(
+            f"reward rows mismatch for block reward_ids (missing={missing}, extra={extra})"
+        )
+
+    entries.sort(key=lambda item: item[0])
+    work_ids = [work_id for work_id, _ in entries]
+    if len(set(work_ids)) != len(work_ids):
+        raise BlockValidationError("reward rows contain duplicate work_id")
+    refs = [ref for _, ref in entries]
+    if len(set(refs)) != len(refs):
+        raise BlockValidationError("computed reward_refs contain duplicates")
+    return refs
+
+
 @dataclass(frozen=True)
 class NativeBlock:
     height: int
@@ -221,6 +311,9 @@ class NativeBlock:
             raise BlockValidationError("v2 block must not carry v3 commitments")
         if len(set(self.txids)) != len(self.txids):
             raise BlockValidationError("block contains duplicate transaction ids")
+        if any(isinstance(item, bool) or not isinstance(item, int)
+               for item in self.reward_ids):
+            raise BlockValidationError("block reward_ids must be integers")
         if len(set(self.reward_ids)) != len(self.reward_ids):
             raise BlockValidationError("block contains duplicate reward ids")
 
@@ -607,17 +700,42 @@ class NativeNode:
                 raise BlockValidationError("canonical block heights are not contiguous")
             try:
                 keys = set(row.keys())
+                version = (int(row["version"]) if "version" in keys
+                           else NATIVE_BLOCK_VERSION_V2)
+                txids_raw = json.loads(row["txids_json"])
+                reward_ids_raw = json.loads(row["reward_ids_json"])
+                if not isinstance(txids_raw, list) or not isinstance(reward_ids_raw, list):
+                    raise BlockValidationError(
+                        "txids_json and reward_ids_json must be JSON lists")
+                if any(isinstance(item, bool) or not isinstance(item, int)
+                       for item in reward_ids_raw):
+                    raise BlockValidationError("reward_ids_json must contain integers")
+                if "reward_refs_json" in keys and row["reward_refs_json"] is not None:
+                    if row["reward_refs_json"] == "":
+                        if version >= NATIVE_BLOCK_VERSION:
+                            raise BlockValidationError(
+                                "v4 block is missing reward_refs_json")
+                        reward_refs_raw = []
+                    else:
+                        reward_refs_raw = json.loads(row["reward_refs_json"])
+                        if not isinstance(reward_refs_raw, list):
+                            raise BlockValidationError(
+                                "reward_refs_json must be a JSON list")
+                else:
+                    if version >= NATIVE_BLOCK_VERSION:
+                        raise BlockValidationError(
+                            "v4 block is missing reward_refs_json")
+                    reward_refs_raw = []
                 block = NativeBlock(
                     height=int(row["height"]),
                     previous_hash=str(row["previous_hash"]),
                     state_root=str(row["state_root"]),
                     tx_root=str(row["tx_root"]),
-                    txids=tuple(json.loads(row["txids_json"])),
-                    reward_ids=tuple(json.loads(row["reward_ids_json"])),
+                    txids=tuple(txids_raw),
+                    reward_ids=tuple(reward_ids_raw),
                     producer=str(row["producer"]),
                     signature=str(row["signature"]),
-                    version=(int(row["version"]) if "version" in keys
-                             else NATIVE_BLOCK_VERSION_V2),
+                    version=version,
                     ledger_root=(str(row["ledger_root"] or "")
                                  if "ledger_root" in keys else ""),
                     model_root=(str(row["model_root"] or "")
@@ -626,9 +744,7 @@ class NativeNode:
                                  if "params_hash" in keys else ""),
                     app_hash=(str(row["app_hash"] or "")
                               if "app_hash" in keys else ""),
-                    reward_refs=(tuple(json.loads(row["reward_refs_json"]))
-                                 if "reward_refs_json" in keys
-                                 and row["reward_refs_json"] else ()),
+                    reward_refs=tuple(reward_refs_raw),
                 )
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 raise BlockValidationError(f"block {expected} is malformed: {exc}") from exc
@@ -648,6 +764,17 @@ class NativeNode:
                         f"block {expected} v3 params_hash mismatch")
                 seen_v3 = True
                 if block.version >= NATIVE_BLOCK_VERSION:
+                    if len(block.reward_refs) != len(block.reward_ids):
+                        raise BlockValidationError(
+                            f"block {expected} v4 reward_refs count "
+                            f"({len(block.reward_refs)}) does not match "
+                            f"reward_ids count ({len(block.reward_ids)})"
+                        )
+                    expected_refs = tuple(compute_reward_refs(conn, block.reward_ids))
+                    if block.reward_refs != expected_refs:
+                        raise BlockValidationError(
+                            f"block {expected} v4 reward_refs do not match rewards table"
+                        )
                     seen_v4 = True
             elif seen_v4 or seen_v3:
                 raise BlockValidationError(
@@ -702,6 +829,11 @@ class NativeNode:
             ledger_root, model_root, params_root)
         snapshot_json = canonical.canonical_json(
             native_state.export_snapshot(conn)).decode("utf-8")
+        reward_refs_tuple = tuple(reward_refs or ())
+        if len(reward_refs_tuple) != len(reward_ids):
+            raise BlockValidationError(
+                "v4 block reward_refs count must match reward_ids count"
+            )
         unsigned = NativeBlock(
             height=height,
             previous_hash=previous_hash,
@@ -711,7 +843,7 @@ class NativeNode:
             reward_ids=tuple(reward_ids),
             producer=self.producer_public,
             version=NATIVE_BLOCK_VERSION,
-            reward_refs=tuple(reward_refs or ()),
+            reward_refs=reward_refs_tuple,
             ledger_root=ledger_root,
             model_root=model_root,
             params_hash=params_root,
@@ -2607,23 +2739,15 @@ class NativeNode:
                     "confirmed_height = ? WHERE id = ?",
                     (height, int(payout["id"])),
                 )
-            reward_refs = [
-                hashlib.sha256(canonical.tagged(
-                    DOMAIN_REWARD_REF,
-                    canonical.canonical_json({
-                        "work_id": str(row["work_id"]),
-                        "account": bytes(row["account"]).hex(),
-                        "amount": str(row["amount"]),
-                    }))).hexdigest()
-                for row in due
-            ]
+            reward_ids = [int(row["id"]) for row in due]
+            reward_refs = compute_reward_refs(conn, reward_ids)
             block = self._write_block(
                 conn,
                 registry,
                 height=height,
                 previous_hash=prev_hash,
                 txids=txids,
-                reward_ids=[int(row["id"]) for row in due],
+                reward_ids=reward_ids,
                 reward_refs=reward_refs,
             )
             return block.to_dict()
