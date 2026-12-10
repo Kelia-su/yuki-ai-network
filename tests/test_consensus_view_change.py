@@ -64,13 +64,13 @@ def test_changing_locked_value_requires_valid_round_polka():
     engine.start_round(height=1, round=2)
     with pytest.raises(BFTError):
         engine.propose(block_b)
-    # An explicit polka for block B in round 0 allows the value change in this
-    # simplified state-machine test; real nodes must verify the vote signatures.
-    votes = tuple(vote(engine, i, block_b.header.hash_hex(), "prevote", round_no=0)
+    # A higher-round polka for block B allows the value change; equal or lower
+    # rounds cannot replace a locked value.
+    votes = tuple(vote(engine, i, block_b.header.hash_hex(), "prevote", round_no=1)
                   for i in range(3))
-    proof = PolkaCertificate(chain_id=7, height=1, round=0,
+    proof = PolkaCertificate(chain_id=7, height=1, round=1,
                              block_hash=block_b.header.hash_hex(), votes=votes)
-    engine.propose(block_b, valid_round=0, polka=proof)
+    engine.propose(block_b, valid_round=1, polka=proof)
     assert engine.proposal_hash == block_b.header.hash_hex()
 
 

@@ -517,11 +517,14 @@ class ConsensusNode:
                         proposer=self.node_id)
                 except ChainError:
                     valid = []
+                    trial = self.chain.ledger.clone()
                     for candidate in self.mempool:
+                        step = trial.clone()
                         try:
-                            self.chain.ledger.clone().apply(candidate)
+                            step.apply(candidate)
                         except LedgerError:
                             continue
+                        trial = step
                         valid.append(candidate)
                     self.mempool = valid
                     if not valid:

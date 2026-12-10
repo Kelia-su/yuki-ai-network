@@ -67,6 +67,12 @@ class BFTEngine:
             raise BFTError("height/round must be non-negative integers")
         if height < self.height or (height == self.height and round <= self.round):
             raise BFTError("height/round must advance")
+        if height > self.height:
+            self.locked_block = None
+            self.locked_round = -1
+            self.valid_block = None
+            self.valid_round = -1
+            self.polka = None
         self.height = height
         self.round = round
         self.proposal = None
@@ -115,7 +121,7 @@ class BFTEngine:
             if not polka.has_threshold(len(self.validators), self.validators):
                 raise BFTError("proposal polka lacks a 2/3 prevote quorum")
         if self.locked_block is not None and block_hash != self.locked_block.header.hash_hex():
-            if valid_round < self.locked_round:
+            if valid_round <= self.locked_round:
                 raise BFTError("proposal does not carry the locked value")
             if polka is None:
                 raise BFTError("proposal changes the locked value without a polka")
