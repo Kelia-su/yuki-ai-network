@@ -1092,3 +1092,21 @@ def test_registry_selection_ignores_caller_roster(share_node):
         }
     assert selected.issubset(set(payouts))
     assert len(selected) == 2
+
+
+def test_arbitration_without_reveals_cannot_materialize(share_node):
+    slots = _share_slots(2)
+    share_node.create_replica_group("a" * 64, assignment_account=b"\x11" * 32,
+                                    steps=1, settlement_day=0, window_id="no-reveal-arb",
+                                    slots=slots, total_weight=10,
+                                    allow_unregistered_workers=True,
+                                    require_commitment=False)
+    share_node.record_replica_arbitration("a" * 64, {0: True, 1: True})
+    with share_node.store.read() as conn:
+        group = conn.execute("SELECT * FROM replica_groups").fetchone()
+        assert group["status"] == "arbitrated"
+        assert group["referee_verified"] == 0
+    share_node.produce_block(); share_node.produce_block()
+    share_node.finalize_replica_group("a" * 64)
+    with pytest.raises(NativeNodeError, match="referee verification or spot-check"):
+        share_node.materialize_replica_works("a" * 64)

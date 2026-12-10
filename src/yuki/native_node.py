@@ -1902,9 +1902,17 @@ class NativeNode:
             height = 0 if state is None else int(state["height"])
             accepted = bool(verdict.agree)
             spot_checked = 0
+            # The sampling seed is bound to immutable group data, not to the
+            # caller's evaluate() argument. A caller cannot try seeds until one
+            # avoids the spot-check.
+            protocol_seed = hashlib.sha256(
+                b"YUKI/spot-check-seed/v1" + coordinate_digest.encode()
+                + str(int(group["created_height"])).encode()
+                + b"".join(sorted(str(slot["commitment"]).encode() for slot in slots))
+            ).digest()
             if accepted and spot_check_rate > 0:
                 from .replica_protocol import spot_check_selected
-                if spot_check_selected(coordinate_digest, spot_check_rate, seed):
+                if spot_check_selected(coordinate_digest, spot_check_rate, protocol_seed):
                     accepted = False
                     verdict_dict = verdict.to_dict()
                     verdict_dict["spot_check"] = True
@@ -1963,13 +1971,19 @@ class NativeNode:
                     "UPDATE replica_slots SET status=? WHERE coordinate_digest=? AND slot=?",
                     (status, coordinate_digest, index))
             accepted = all(verdicts.values())
+            all_revealed = all(
+                bool(str(slot["evidence_digest"])) and str(slot["status"]) in
+                ("revealed", "accepted", "outlier")
+                for slot in slots
+            )
             status = "arbitrated" if accepted else "disputed"
             verdict = {"arbitration": True, "accepted": accepted,
                        "slots": {str(k): v for k, v in sorted(verdicts.items())}}
             conn.execute(
                 "UPDATE replica_groups SET status=?, verdict_json=?, referee_verified=? "
                 "WHERE coordinate_digest=?",
-                (status, json.dumps(verdict, sort_keys=True), int(accepted), coordinate_digest))
+                (status, json.dumps(verdict, sort_keys=True),
+                 int(accepted and all_revealed), coordinate_digest))
             if accepted:
                 state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
                 height = 0 if state is None else int(state["height"])
