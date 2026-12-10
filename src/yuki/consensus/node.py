@@ -17,7 +17,7 @@ from .chain import Chain, ChainError
 from .p2p import P2PClient, P2PError, P2PServer
 from .store import ConsensusStore
 from .signing import (
-    PROPOSAL_CTX, VOTE_CTX, Validator, sign, validator_id,
+    PROPOSAL_CTX, ROUND_CTX, VOTE_CTX, Validator, sign, validator_id,
 )
 from .types import (
     Block, CommitCertificate, ConsensusError, PolkaCertificate, Transaction, Vote,
@@ -78,6 +78,8 @@ class ConsensusNode:
     _store: ConsensusStore | None = field(default=None, init=False, repr=False)
     _timeout_task: asyncio.Task | None = field(default=None, init=False, repr=False)
     _stopping: bool = field(default=False, init=False, repr=False)
+    _round_change_votes: dict[tuple[int, int], set[str]] = field(
+        default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not 0 <= self.validator_index < len(self.chain.params.validators):
@@ -297,6 +299,43 @@ class ConsensusNode:
             self._store.close()
             self._store = None
 
+    def _round_change_message(self, height: int, round_no: int) -> bytes:
+        from .. import canonical
+        return canonical.tagged(ROUND_CTX, canonical.canonical_json({
+            "chain_id": self.chain.params.chain_id,
+            "height": height,
+            "round": round_no,
+            "sender": self.node_id,
+        }))
+
+    def _round_change_signature(self, height: int, round_no: int) -> str:
+        if self._hybrid:
+            return sign(self.key_pair, self._round_change_message(height, round_no),
+                        ctx=ROUND_CTX)
+        return test_signature(
+            self.chain.params.chain_id, height, round_no, "round-change",
+            self.node_id, "0" * 64)
+
+    def _verify_round_change(self, sender: str, height: int, round_no: int,
+                             signature: str) -> bool:
+        if sender not in self.chain.params.validators:
+            return False
+        if self._hybrid:
+            validator = self.validator_public_keys.get(sender)
+            if validator is None:
+                return False
+            from .. import canonical
+            message = canonical.tagged(ROUND_CTX, canonical.canonical_json({
+                "chain_id": self.chain.params.chain_id,
+                "height": height,
+                "round": round_no,
+                "sender": sender,
+            }))
+            return validator.verify(message, signature, ctx=ROUND_CTX)
+        return signature == test_signature(
+            self.chain.params.chain_id, height, round_no, "round-change",
+            sender, "0" * 64)
+
     async def _timeout_loop(self) -> None:
         while not self._stopping:
             await asyncio.sleep(float(self.round_timeout))
@@ -317,19 +356,29 @@ class ConsensusNode:
                 height = self._engine.height
                 round_no = self._engine.round
             await self._broadcast({
-                "type": "ROUND_CHANGE", "height": height, "round": round_no})
+                "type": "ROUND_CHANGE", "height": height, "round": round_no,
+                "sender": self.node_id,
+                "signature": self._round_change_signature(height, round_no)})
             if self._engine.proposer() == self.node_id:
                 await self._propose_current()
 
-    async def _on_round_change(self, height: int, round_no: int) -> None:
+    async def _on_round_change(self, height: int, round_no: int,
+                               sender: str) -> None:
+        threshold = len(self.chain.params.validators) // 3 + 1
         async with self._lock:
             if height != self._engine.height or round_no <= self._engine.round:
+                return
+            voters = self._round_change_votes.setdefault(
+                (height, round_no), set())
+            voters.add(sender)
+            if len(voters) < threshold:
                 return
             try:
                 self._engine.start_round(height=height, round=round_no)
             except BFTError:
                 return
             self._persist_state()
+        self._round_change_votes.pop((height, round_no), None)
         if self._engine.proposer() == self.node_id:
             await self._propose_current()
 
@@ -395,11 +444,19 @@ class ConsensusNode:
             if kind == "ROUND_CHANGE":
                 height = message.get("height")
                 round_no = message.get("round")
+                sender = message.get("sender")
+                signature = message.get("signature")
                 if (isinstance(height, bool) or not isinstance(height, int)
                         or isinstance(round_no, bool)
-                        or not isinstance(round_no, int)):
+                        or not isinstance(round_no, int)
+                        or not 0 <= height <= 2**63 - 1
+                        or not 0 <= round_no <= 2**63 - 1
+                        or not isinstance(sender, str)
+                        or not isinstance(signature, str)
+                        or not self._verify_round_change(
+                            sender, height, round_no, signature)):
                     return {"type": "ERROR", "error": "invalid round change"}
-                self._spawn(self._on_round_change(height, round_no))
+                self._spawn(self._on_round_change(height, round_no, sender))
                 return {"type": "ACK"}
             if kind == "VOTE":
                 vote = Vote.from_dict(message.get("vote", {}))
