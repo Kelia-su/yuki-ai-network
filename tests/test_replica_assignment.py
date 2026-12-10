@@ -137,6 +137,7 @@ def test_group_is_created_from_signed_assignment(assignment_setup):
         assert int(group["steps"]) == assignment.steps
         assert int(group["total_weight"]) == assignment.work_units
         assert bytes(group["assignment_account"]) == assignment.account
+        assert group["assignment_id"] == assignment.assignment_id
         assert conn.execute("SELECT status FROM replica_assignment_envelopes").fetchone()[0] == "active"
     with pytest.raises(NativeNodeError, match="already exists"):
         node.create_replica_group_from_assignment(

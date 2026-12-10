@@ -58,7 +58,7 @@ calibration, OCSP, automated PKI, and multi-region orchestration.
 - Sybil resistance is policy + enrollment + minimum sampling, not a
   cryptographic guarantee.
 - Internal audit found five P1s; P1-2 (caller seed) is fixed, P1-3 is partial,
-  P1-4/P1-5 are partially bound; an assignment digest is now unique to one coordinate. Groups can now be created from a signed assignment envelope via create_replica_group_from_assignment; the legacy group path still exists and must be disabled in production, P1-1 enrollment still lacks Sybil resistance.
+  P1-4/P1-5 are partially bound; an assignment digest is now unique to one coordinate. Groups can now be created from a signed assignment envelope via create_replica_group_from_assignment. In production (no insecure test mode), legacy group creation without an assignment_id is rejected, P1-1 enrollment still lacks Sybil resistance.
   These are not external-audit replacements.
 - Manual rosters require the insecure test-mode gate; production should use
   `create_replica_group_from_registry` over persistent worker enrollment.

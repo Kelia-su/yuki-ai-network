@@ -1536,6 +1536,7 @@ class NativeNode:
         allow_unregistered_workers: bool = False,
         require_commitment: bool = True,
         _pool_selected: bool = False,
+        _assignment_id: str | None = None,
     ) -> dict:
         """Create a replica group without creating work or rewards.
 
@@ -1559,7 +1560,13 @@ class NativeNode:
         if not _pool_selected and os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1":
             raise NativeNodeError(
                 "manual replica roster requires YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE=1; "
-                "use create_replica_group_from_pool in production")
+                "use create_replica_group_from_assignment in production")
+        if _assignment_id is None and os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1":
+            raise NativeNodeError(
+                "legacy replica group creation is disabled in production; "
+                "use create_replica_group_from_assignment")
+        if _assignment_id is not None and not _HEX64.fullmatch(str(_assignment_id)):
+            raise NativeNodeError("assignment_id must be 64 lowercase hex")
         if isinstance(total_weight, str):
             if not re.fullmatch(r"[0-9]{1,19}", total_weight):
                 raise NativeNodeError("total_weight must be a positive integer <= 2**63 - 1")
@@ -1652,11 +1659,11 @@ class NativeNode:
             conn.execute(
                 "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, "
                 "status, verdict_json, created_height, settlement_day, window_id, total_weight, "
-                "require_commitment, assignment_account, allow_unregistered_workers) "
-                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?, ?, ?, ?)",
+                "require_commitment, assignment_id, assignment_account, allow_unregistered_workers) "
+                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (coordinate_digest, steps, len(normalized), int(state["height"]),
                  settlement_day, window_id, str(weight), 1 if require_commitment else 0,
-                 assignment_account, int(allow_unregistered_workers)))
+                 _assignment_id, assignment_account, int(allow_unregistered_workers)))
             for index, account, backend, commitment, worker_key, worker_account in normalized:
                 conn.execute(
                     "INSERT INTO replica_slots(coordinate_digest, slot, account, "
@@ -1764,6 +1771,7 @@ class NativeNode:
                 assignment_work_units=assignment.work_units,
                 allow_unregistered_workers=allow_unregistered_workers,
                 require_commitment=require_commitment,
+                assignment_id=assignment_id,
             )
             with self.store.transaction() as write_conn:
                 write_conn.execute(
@@ -1828,6 +1836,7 @@ class NativeNode:
         assignment_work_units: int | None = None,
         allow_unregistered_workers: bool = False,
         require_commitment: bool = True,
+        assignment_id: str | None = None,
     ) -> dict:
         """Select replicas from the active account registry.
 
@@ -1881,6 +1890,7 @@ class NativeNode:
             assignment_work_units=assignment_work_units,
             allow_unregistered_workers=allow_unregistered_workers,
             require_commitment=require_commitment, _pool_selected=True,
+            _assignment_id=assignment_id,
         )
 
     def replica_share_plan(self, coordinate_digest: str) -> dict:
