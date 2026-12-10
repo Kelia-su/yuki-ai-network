@@ -248,6 +248,13 @@ class ConsensusNode:
                 # Peers may start at different times; requests retry lazily.
                 pass
 
+    async def update_cert_fingerprints(
+            self, fingerprints: dict[str, str] | None) -> int:
+        self.p2p_cert_fingerprints = fingerprints
+        if self._server is None:
+            return 0
+        return await self._server.update_cert_fingerprints(fingerprints)
+
     async def sync_from(self, peer: str) -> int:
         """Fetch and apply certified blocks from one connected peer."""
         client = self._clients.get(peer)

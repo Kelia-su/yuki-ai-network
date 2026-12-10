@@ -105,8 +105,9 @@ class P2PServer:
         self.require_tls_identity = bool(require_tls_identity)
         self.identity_extractor = identity_extractor
         self.allowed_cert_fingerprints = (
-            {str(k): str(v) for k, v in allowed_cert_fingerprints.items()}
+            {str(k): str(v).lower() for k, v in allowed_cert_fingerprints.items()}
             if allowed_cert_fingerprints is not None else None)
+        self._writer_fingerprints: dict[str, str] = {}
         self._active = 0
         self._server: asyncio.AbstractServer | None = None
         self._writers: dict[str, asyncio.StreamWriter] = {}
@@ -198,6 +199,8 @@ class P2PServer:
                                 and self._writers.get(registered_id) is writer):
                             self._writers.pop(registered_id, None)
                         self._writers[peer_id] = writer
+                        if cert_fingerprint is not None:
+                            self._writer_fingerprints[peer_id] = cert_fingerprint
                     registered_id = peer_id
                 response = await asyncio.wait_for(
                     self.handler(peer_id, message), timeout=READ_TIMEOUT)
@@ -221,14 +224,36 @@ class P2PServer:
             async with self._lock:
                 if self._writers.get(peer_id) is writer:
                     self._writers.pop(peer_id, None)
+                    self._writer_fingerprints.pop(peer_id, None)
                 if registered_id is not None and registered_id != peer_id:
                     if self._writers.get(registered_id) is writer:
                         self._writers.pop(registered_id, None)
+                        self._writer_fingerprints.pop(registered_id, None)
             writer.close()
             try:
                 await writer.wait_closed()
             except (ConnectionError, OSError):
                 pass
+
+    async def update_cert_fingerprints(
+            self, fingerprints: dict[str, str] | None) -> int:
+        """Hot-update pins and close connections that are no longer trusted."""
+        normalized = ({str(k): str(v).lower() for k, v in fingerprints.items()}
+                      if fingerprints is not None else None)
+        closed = 0
+        async with self._lock:
+            self.allowed_cert_fingerprints = normalized
+            if normalized is None:
+                return 0
+            for peer_id, writer in list(self._writers.items()):
+                expected = normalized.get(peer_id)
+                actual = self._writer_fingerprints.get(peer_id)
+                if expected is None or actual is None or expected != actual:
+                    self._writers.pop(peer_id, None)
+                    self._writer_fingerprints.pop(peer_id, None)
+                    writer.close()
+                    closed += 1
+        return closed
 
     async def broadcast(self, message: Message) -> int:
         data = encode_frame(message)
