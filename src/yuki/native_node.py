@@ -1473,6 +1473,7 @@ class NativeNode:
         window_id: str,
         slots: list[dict],
         total_weight: str | int,
+        assignment_account: bytes,
         allow_unregistered_workers: bool = False,
         require_commitment: bool = True,
     ) -> dict:
@@ -1483,7 +1484,10 @@ class NativeNode:
         when total_weight is smaller than the slot count.
         Workers must match active registry keys unless explicitly allowed to be
         unregistered. An optional worker_account must match the key-derived address.
+        assignment_account binds evidence headers independently of payout accounts.
         """
+        if not isinstance(assignment_account, bytes) or len(assignment_account) != 32:
+            raise NativeNodeError("assignment_account must be 32 bytes")
         if type(allow_unregistered_workers) is not bool:
             raise NativeNodeError("allow_unregistered_workers must be a boolean")
         if type(require_commitment) is not bool:
@@ -1572,10 +1576,11 @@ class NativeNode:
             conn.execute(
                 "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, "
                 "status, verdict_json, created_height, settlement_day, window_id, total_weight, "
-                "require_commitment) "
-                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?, ?)",
+                "require_commitment, assignment_account, allow_unregistered_workers) "
+                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?, ?, ?, ?)",
                 (coordinate_digest, steps, len(normalized), int(state["height"]),
-                 settlement_day, window_id, str(weight), 1 if require_commitment else 0))
+                 settlement_day, window_id, str(weight), 1 if require_commitment else 0,
+                 assignment_account, int(allow_unregistered_workers)))
             for index, account, backend, commitment, worker_key, worker_account in normalized:
                 conn.execute(
                     "INSERT INTO replica_slots(coordinate_digest, slot, account, "
@@ -1616,7 +1621,7 @@ class NativeNode:
         evidence: bytes | None = None,
         reveal_nonce: str | None = None,
     ) -> dict:
-        """Authenticate and record digests for a committed replica result."""
+        """Recheck worker authority and authenticate a committed replica result."""
         if not isinstance(coordinate_digest, str) or not _HEX64.fullmatch(coordinate_digest):
             raise NativeNodeError("coordinate_digest must be 64 lowercase hex")
         if type(slot) is not int or not 0 <= slot < 8:
@@ -1636,22 +1641,11 @@ class NativeNode:
                 raise NativeNodeError("reveal_nonce must be lowercase hex")
             from .text_work import parse_evidence
             try:
-                _header, delta = parse_evidence(evidence)
+                header, delta = parse_evidence(evidence)
                 values = [float(value) for name in sorted(delta)
                           for value in delta[name].reshape(-1)]
             except Exception as exc:  # noqa: BLE001
                 raise NativeNodeError(f"cannot verify replica commitment: {exc}") from exc
-            with self.store.read() as conn:
-                slot_row = conn.execute(
-                    "SELECT * FROM replica_slots WHERE coordinate_digest=? AND slot=?",
-                    (coordinate_digest, slot)).fetchone()
-            if slot_row is None:
-                raise NativeNodeError("unknown replica slot")
-            account_hex = bytes(slot_row["account"]).hex()
-            expected = make_commitment(account_hex, coordinate_digest, values,
-                                       bytes.fromhex(reveal_nonce))
-            if expected != str(slot_row["commitment"]):
-                raise NativeNodeError("replica reveal does not match its commitment")
         with self.store.transaction() as conn:
             group = conn.execute(
                 "SELECT * FROM replica_groups WHERE coordinate_digest=?",
@@ -1667,14 +1661,33 @@ class NativeNode:
                 raise NativeNodeError("unknown replica slot")
             if not slot_row["worker_public_key"] or not slot_row["worker_account"]:
                 raise NativeNodeError("replica slot has no bound worker key (legacy slot)")
-            group_row = conn.execute(
-                "SELECT require_commitment FROM replica_groups WHERE coordinate_digest=?",
-                (coordinate_digest,)).fetchone()
-            if group_row is None:
-                raise NativeNodeError("unknown replica group")
-            if bool(group_row["require_commitment"]) and (
+            if not group["assignment_account"]:
+                raise NativeNodeError("replica group has no assignment account (legacy group)")
+            if not bool(group["allow_unregistered_workers"]):
+                _, registry = self._load(conn)
+                worker_account = bytes(slot_row["worker_account"])
+                if not registry.exists(worker_account):
+                    raise NativeNodeError("worker account is not registered")
+                if registry.is_revoked(worker_account):
+                    raise NativeNodeError("worker account is revoked")
+                if registry.account(worker_account).public_key.to_bytes() != bytes(slot_row["worker_public_key"]):
+                    raise NativeNodeError("worker key does not match active registry key")
+            if bool(group["require_commitment"]) and (
                     evidence is None or reveal_nonce is None):
                 raise NativeNodeError("evidence and reveal_nonce are required for this replica group")
+            if evidence is not None:
+                if hashlib.sha256(evidence).hexdigest() != evidence_digest:
+                    raise NativeNodeError("evidence bytes do not match the signed digest")
+                if header.get("account") != bytes(group["assignment_account"]).hex():
+                    raise NativeNodeError("replica evidence belongs to another assignment account")
+                if header.get("coordinate_digest") != coordinate_digest:
+                    raise NativeNodeError("replica evidence belongs to another coordinate")
+                if header.get("result_checkpoint_sha256") != checkpoint_sha256:
+                    raise NativeNodeError("replica evidence checkpoint does not match the signed checkpoint")
+                expected = make_commitment(bytes(slot_row["account"]).hex(),
+                                           coordinate_digest, values, bytes.fromhex(reveal_nonce))
+                if expected != str(slot_row["commitment"]):
+                    raise NativeNodeError("replica reveal does not match its commitment")
             message = canonical.canonical_json({
                 "domain": "yuki-replica-reveal/v1",
                 "chain_id": self.chain_id,
@@ -1726,6 +1739,8 @@ class NativeNode:
                 (coordinate_digest,)).fetchone()
             if group is None:
                 raise NativeNodeError("unknown replica group")
+            if not group["assignment_account"]:
+                raise NativeNodeError("replica group has no assignment account (legacy group)")
             if group["finalized_height"] is not None:
                 raise NativeNodeError("replica group is already finalized")
             if str(group["status"]) not in ("revealing", "accepted", "disputed"):
@@ -1745,6 +1760,8 @@ class NativeNode:
                     header, _ = text_work.parse_evidence(evidence)
                 except Exception as exc:
                     raise NativeNodeError(f"replica evidence is malformed: {exc}") from exc
+                if header.get("account") != bytes(group["assignment_account"]).hex():
+                    raise NativeNodeError("replica evidence belongs to another assignment account")
                 if str(header.get("coordinate_digest")) != coordinate_digest:
                     raise NativeNodeError("replica evidence belongs to another coordinate")
             try:

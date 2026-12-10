@@ -308,3 +308,58 @@ def test_v20_worker_binding_migration_preserves_and_rejects_legacy(tmp_path, ver
                     checkpoint_sha256="e" * 64, result_digest="f" * 64, worker_signature=b"")
         finally:
             node.store.close()
+
+
+@pytest.mark.parametrize("version", [22, None])
+def test_v23_assignment_binding_preserves_and_rejects_legacy(tmp_path, version):
+    from yuki.crypto.hybrid import HybridKeyPair
+    from yuki.native_node import NativeNode, NativeNodeError
+
+    path = tmp_path / "v22-assignment.db"
+    producer = HybridKeyPair.generate()
+    node = NativeNode(path, network="yuki-testnet", producer_key=producer)
+    coordinate = "a" * 64
+    with node.store.transaction() as conn:
+        conn.execute("ALTER TABLE replica_groups DROP COLUMN assignment_account")
+        conn.execute("ALTER TABLE replica_groups DROP COLUMN allow_unregistered_workers")
+        conn.execute(
+            "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, status, "
+            "created_height, settlement_day, window_id, total_weight, require_commitment) "
+            "VALUES(?, 1, 2, 'collecting', 0, 0, 'legacy', '10', 0)", (coordinate,))
+        for slot in range(2):
+            conn.execute(
+                "INSERT INTO replica_slots(coordinate_digest, slot, account, backend_hash, "
+                "commitment, evidence_digest, checkpoint_sha256, result_digest, status, "
+                "share_weight, worker_public_key, worker_account) "
+                "VALUES(?, ?, ?, ?, ?, '', '', '', 'committed', '5', ?, ?)",
+                (coordinate, slot, bytes([slot + 1]) * 32, "b" * 64, "c" * 64,
+                 producer.public_key.to_bytes(), bytes([slot + 3]) * 32))
+        before_group = dict(conn.execute("SELECT * FROM replica_groups").fetchone())
+        before_slots = [dict(row) for row in conn.execute("SELECT * FROM replica_slots ORDER BY slot")]
+        if version is None:
+            conn.execute("DELETE FROM meta WHERE key='schema_version'")
+        else:
+            conn.execute("UPDATE meta SET value='22' WHERE key='schema_version'")
+    node.store.close()
+    for _ in range(2):
+        node = NativeNode(path, network="yuki-testnet", producer_key=producer)
+        try:
+            with node.store.read() as conn:
+                assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "23"
+                row = conn.execute("SELECT * FROM replica_groups").fetchone()
+                assert {name: row[name] for name in before_group} == before_group
+                assert row["assignment_account"] == b""
+                assert row["allow_unregistered_workers"] == 0
+                columns = {r["name"]: r for r in conn.execute("PRAGMA table_info(replica_groups)")}
+                assert columns["assignment_account"]["notnull"] == 1
+                assert columns["assignment_account"]["dflt_value"] == "X''"
+                assert columns["allow_unregistered_workers"]["notnull"] == 1
+                assert columns["allow_unregistered_workers"]["dflt_value"] == "0"
+                assert [dict(r) for r in conn.execute("SELECT * FROM replica_slots ORDER BY slot")] == before_slots
+            with pytest.raises(NativeNodeError, match="legacy group"):
+                node.record_replica_reveal(coordinate, 0, evidence_digest="d" * 64,
+                    checkpoint_sha256="e" * 64, result_digest="f" * 64, worker_signature=b"")
+            with pytest.raises(NativeNodeError, match="legacy group"):
+                node.evaluate_replica_group(coordinate, [])
+        finally:
+            node.store.close()

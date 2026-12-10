@@ -36,7 +36,7 @@ def _slots():
 
 def _create(api, coordinate="a" * 64):
     return api.dispatch("POST", "/replica/group", {
-        "coordinate_digest": coordinate, "steps": 32, "settlement_day": 0,
+        "coordinate_digest": coordinate, "steps": 32, "settlement_day": 0, "assignment_account_hex": "11" * 32,
         "allow_unregistered_workers": True, "window_id": "http-window", "total_weight": 10, "slots": _slots(),
         "require_commitment": False})
 
@@ -73,7 +73,7 @@ def test_bad_request_and_unknown_route(tmp_path):
         assert api.dispatch("GET", "/nope", None)[0] == 404
         assert api.dispatch("POST", "/replica/group", {})[0] == 400
         assert api.dispatch("POST", "/replica/group", {
-            "coordinate_digest": "a" * 64, "steps": 32, "settlement_day": 0,
+            "coordinate_digest": "a" * 64, "steps": 32, "settlement_day": 0, "assignment_account_hex": "11" * 32,
             "window_id": "w", "total_weight": 10, "slots": []})[0] == 400
         assert api.dispatch("GET", "/replica/group/" + "a" * 64, None)[0] == 404
     finally:
@@ -91,11 +91,33 @@ def test_duplicate_group_is_conflict(tmp_path):
         node.store.close()
 
 
+def test_http_assignment_account_is_required_and_validated(tmp_path):
+    node = _node(tmp_path)
+    api = ReplicaOperatorAPI(node)
+    group = {"coordinate_digest": "a" * 64, "steps": 1, "settlement_day": 0,
+             "window_id": "assignment", "total_weight": 10, "slots": _slots(),
+             "allow_unregistered_workers": True}
+    try:
+        assert api.dispatch("POST", "/replica/group", group)[0] == 400
+        for invalid in (None, 1, "", "gg" * 32, "ab" * 31, "ab" * 33):
+            group["assignment_account_hex"] = invalid
+            status, body = api.dispatch("POST", "/replica/group", group)
+            assert status == 400 and "assignment_account_hex" in body["error"]
+        group["assignment_account_hex"] = "77" * 32
+        assert api.dispatch("POST", "/replica/group", group)[0] == 200
+        with node.store.read() as conn:
+            row = conn.execute("SELECT * FROM replica_groups").fetchone()
+            assert row["assignment_account"] == bytes.fromhex("77" * 32)
+            assert row["allow_unregistered_workers"] == 1
+    finally:
+        node.store.close()
+
+
 def test_http_worker_hex_validation(tmp_path):
     node = _node(tmp_path)
     api = ReplicaOperatorAPI(node)
     try:
-        group = {"coordinate_digest": "a" * 64, "steps": 1, "settlement_day": 0,
+        group = {"coordinate_digest": "a" * 64, "steps": 1, "settlement_day": 0, "assignment_account_hex": "11" * 32,
                  "window_id": "hex", "total_weight": 10, "slots": _slots()}
         for invalid in (None, "", "gg" * 1344, "ab" * 1343, "ab " * 1344):
             group["slots"][0]["worker_public_key_hex"] = invalid
@@ -118,7 +140,7 @@ def test_http_registry_default_override_and_account_fields(tmp_path):
     node = _node(tmp_path)
     api = ReplicaOperatorAPI(node)
     try:
-        group = {"coordinate_digest": "a" * 64, "steps": 1, "settlement_day": 0,
+        group = {"coordinate_digest": "a" * 64, "steps": 1, "settlement_day": 0, "assignment_account_hex": "11" * 32,
                  "window_id": "registry", "total_weight": 10, "slots": _slots()}
         status, body = api.dispatch("POST", "/replica/group", group)
         assert status == 400 and "not registered" in body["error"]
