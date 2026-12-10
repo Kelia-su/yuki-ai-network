@@ -272,7 +272,46 @@ def _make_pki(tmp_path: Path) -> dict[str, Path]:
         common_name="operator-wrong-ca",
         ous=(DEFAULT_OPERATOR_OU,),
     )
+    now = datetime.datetime.now(datetime.timezone.utc)
+    operator_serial = x509.load_pem_x509_certificate(operator_cert.read_bytes()).serial_number
+
+    def write_crl(name, *, issuer=ca_cert.subject, signer=ca_key,
+                  last_update=None, next_update=None, revoked=()):
+        builder = (
+            x509.CertificateRevocationListBuilder()
+            .issuer_name(issuer)
+            .last_update(last_update or now - datetime.timedelta(minutes=5))
+            .next_update(next_update or now + datetime.timedelta(hours=1))
+        )
+        for serial in revoked:
+            builder = builder.add_revoked_certificate(
+                x509.RevokedCertificateBuilder()
+                .serial_number(serial)
+                .revocation_date(now - datetime.timedelta(minutes=10))
+                .build()
+            )
+        path = pki_dir / f"{name}.pem"
+        path.write_bytes(builder.sign(signer, hashes.SHA256()).public_bytes(serialization.Encoding.PEM))
+        return path
+
+    crls = {
+        "crl": write_crl("crl"),
+        "revoked_crl": write_crl("revoked-crl", revoked=(operator_serial,)),
+        "wrong_issuer_crl": write_crl(
+            "wrong-issuer-crl", issuer=wrong_ca_cert.subject, signer=wrong_ca_key
+        ),
+        # Matching issuer names alone must not authenticate a CRL.
+        "wrong_signature_crl": write_crl("wrong-signature-crl", signer=wrong_ca_key),
+        "expired_crl": write_crl(
+            "expired-crl", last_update=now - datetime.timedelta(hours=2),
+            next_update=now - datetime.timedelta(hours=1),
+        ),
+        "future_crl": write_crl(
+            "future-crl", last_update=now + datetime.timedelta(minutes=10)
+        ),
+    }
     return {
+        **crls,
         "ca": ca_path,
         "wrong_ca": wrong_ca_path,
         "server_cert": server_cert,
@@ -329,7 +368,7 @@ def _request(
         conn.close()
 
 
-def _start_server(tmp_path: Path):
+def _start_server(tmp_path: Path, *, crl_name: str = "crl"):
     pki = _make_pki(tmp_path)
     node = NativeNode(
         tmp_path / "node.db",
@@ -343,6 +382,8 @@ def _start_server(tmp_path: Path):
         server_cert=pki["server_cert"],
         server_key=pki["server_key"],
         client_ca=pki["ca"],
+        crl_path=pki[crl_name],
+        require_crl=True,
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -604,5 +645,54 @@ def test_make_replica_server_validates_tls_and_ou_config(tmp_path: Path):
                 server_key=pki["server_key"],
                 client_ca="",
             )
+    finally:
+        node.store.close()
+
+
+def test_revoked_client_is_closed_without_serving_request(tmp_path: Path):
+    node, server, thread, pki = _start_server(tmp_path, crl_name="revoked_crl")
+    try:
+        operator = x509.load_pem_x509_certificate(pki["operator_cert"].read_bytes())
+        assert server.revoked_serials == {operator.serial_number}
+        op_ctx = _client_context(pki["ca"], pki["operator_cert"], pki["operator_key"])
+        coord = "e" * 64
+        with pytest.raises((OSError, http.client.HTTPException)):
+            _request(
+                server.server_port, "POST", "/replica/group",
+                context=op_ctx, payload=_group_payload(coord),
+            )
+        # A non-revoked peer can still query the API and confirm no group exists.
+        wk_ctx = _client_context(pki["ca"], pki["worker_cert"], pki["worker_key"])
+        status, body = _request(
+            server.server_port, "GET", f"/replica/group/{coord}", context=wk_ctx
+        )
+        assert status == 404
+        assert "unknown replica group" in body["error"]
+    finally:
+        _stop_server(node, server, thread)
+
+
+@pytest.mark.parametrize(("crl_name", "message"), [
+    ("wrong_issuer_crl", "issuer"),
+    ("wrong_signature_crl", "signature"),
+    ("expired_crl", "expired"),
+    ("future_crl", "not yet valid"),
+    (None, "crl_path is required"),
+])
+def test_invalid_crl_rejected_at_construction(tmp_path: Path, crl_name, message):
+    pki = _make_pki(tmp_path)
+    node = NativeNode(
+        tmp_path / "node.db", network="yuki-testnet",
+        producer_key=HybridKeyPair.generate(),
+    )
+    try:
+        with pytest.raises(ValueError, match=message):
+            server = make_replica_server(
+                node, server_cert=pki["server_cert"], server_key=pki["server_key"],
+                client_ca=pki["ca"],
+                crl_path=pki[crl_name] if crl_name is not None else None,
+                require_crl=True,
+            )
+            server.server_close()
     finally:
         node.store.close()

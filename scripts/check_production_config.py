@@ -27,7 +27,7 @@ def check_production_config(environ: Mapping[str, str]) -> list[str]:
             "YUKI_REPLICA_SPOT_CHECK_RATE must be a finite number in "
             f"[{MIN_REPLICA_SPOT_CHECK_RATE}, 1]")
     for name in ("YUKI_REPLICA_TLS_CERT", "YUKI_REPLICA_TLS_KEY",
-                 "YUKI_REPLICA_TLS_CLIENT_CA"):
+                 "YUKI_REPLICA_TLS_CLIENT_CA", "YUKI_REPLICA_TLS_CRL"):
         value = environ.get(name)
         try:
             exists = bool(value) and Path(value).is_file()

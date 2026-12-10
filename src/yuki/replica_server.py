@@ -13,8 +13,14 @@ import json
 import os
 import ssl
 import sys
+import threading
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
+
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 
 from .native_node import NativeNode
 from .replica_http import MAX_BODY, ReplicaOperatorAPI
@@ -76,6 +82,45 @@ def _build_ssl_context(
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_verify_locations(cafile=ca_path)
     return context
+
+
+def _load_revoked_serials(
+    crl_path: str | os.PathLike[str],
+    client_ca: str | os.PathLike[str],
+) -> tuple[set[int], datetime]:
+    try:
+        crl = x509.load_pem_x509_crl(Path(_require_path(crl_path, "crl_path")).read_bytes())
+        ca = x509.load_pem_x509_certificate(
+            Path(_require_path(client_ca, "client_ca")).read_bytes()
+        )
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot load CRL or client CA: {exc}") from exc
+    if crl.issuer != ca.subject:
+        raise ValueError("CRL issuer does not match client CA subject")
+    try:
+        valid_signature = crl.is_signature_valid(ca.public_key())
+    except (TypeError, ValueError, UnsupportedAlgorithm) as exc:
+        raise ValueError(f"cannot verify CRL signature with client CA: {exc}") from exc
+    if not valid_signature:
+        raise ValueError("CRL signature is invalid for client CA")
+
+    # Older cryptography releases expose naive UTC timestamps only.
+    if hasattr(crl, "last_update_utc"):
+        last_update = crl.last_update_utc
+        next_update = crl.next_update_utc
+    else:
+        last_update = crl.last_update.replace(tzinfo=timezone.utc)
+        next_update = crl.next_update
+        if next_update is not None:
+            next_update = next_update.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    if now < last_update:
+        raise ValueError("CRL is not yet valid")
+    if next_update is None:
+        raise ValueError("CRL next_update is required")
+    if now > next_update:
+        raise ValueError("CRL has expired")
+    return {entry.serial_number for entry in crl}, next_update
 
 
 class ReplicaRequestHandler(BaseHTTPRequestHandler):
@@ -266,6 +311,10 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
         ssl_context: ssl.SSLContext,
         operator_ou: str,
         worker_ou: str,
+        revoked_serials: set[int] | None = None,
+        crl_path: str | os.PathLike[str] | None = None,
+        client_ca: str | os.PathLike[str] | None = None,
+        crl_next_update: datetime | None = None,
     ) -> None:
         if not isinstance(ssl_context, ssl.SSLContext):
             raise ValueError("ssl_context must be an ssl.SSLContext")
@@ -279,6 +328,12 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
         self.ssl_context = ssl_context
         self.operator_ou = operator_ou
         self.worker_ou = worker_ou
+        self.revoked_serials = set(revoked_serials or ())
+        self.crl_path = str(crl_path) if crl_path is not None else None
+        self.client_ca = str(client_ca) if client_ca is not None else None
+        self.crl_next_update = crl_next_update
+        self._crl_mtime = None
+        self._crl_lock = threading.Lock()
 
         super().__init__(server_address, ReplicaRequestHandler)
         try:
@@ -291,6 +346,37 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
             self.server_close()
             raise
 
+    def _refresh_crl(self) -> bool:
+        """Reload on mtime change; fail closed on errors/expiry."""
+        if self.crl_path is None or self.client_ca is None:
+            return True
+        try:
+            mtime = os.stat(self.crl_path).st_mtime_ns
+            with self._crl_lock:
+                if mtime != self._crl_mtime:
+                    serials, next_update = _load_revoked_serials(
+                        self.crl_path, self.client_ca)
+                    self.revoked_serials = serials
+                    self.crl_next_update = next_update
+                    self._crl_mtime = mtime
+                if self.crl_next_update is None or datetime.now(timezone.utc) > self.crl_next_update:
+                    return False
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def peer_allowed(self, request) -> bool:
+        if not self._refresh_crl():
+            return False
+        der = request.getpeercert(binary_form=True) if isinstance(request, ssl.SSLSocket) else None
+        if not der:
+            return False
+        try:
+            cert = x509.load_der_x509_certificate(der)
+        except ValueError:
+            return False
+        return cert.serial_number not in self.revoked_serials
+
     def finish_request(self, request, client_address) -> None:
         if not isinstance(request, ssl.SSLSocket):
             return
@@ -300,6 +386,8 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
         except (ssl.SSLError, OSError):
             return
         if not request.getpeercert():
+            return
+        if not self.peer_allowed(request):
             return
         super().finish_request(request, client_address)
 
@@ -327,10 +415,17 @@ def make_replica_server(
     server_cert: str | os.PathLike[str],
     server_key: str | os.PathLike[str],
     client_ca: str | os.PathLike[str],
+    crl_path: str | os.PathLike[str] | None = None,
+    require_crl: bool = False,
     operator_ou: str = DEFAULT_OPERATOR_OU,
     worker_ou: str = DEFAULT_WORKER_OU,
 ) -> ReplicaMTLSServer:
     """Create (but do not start) an mTLS-only HTTP server for ReplicaOperatorAPI."""
+    if require_crl and crl_path is None:
+        raise ValueError("crl_path is required when require_crl is True")
+    revoked_serials, crl_next_update = (
+        _load_revoked_serials(crl_path, client_ca) if crl_path is not None else (set(), None)
+    )
     checked_operator_ou = _require_ou(operator_ou, "operator_ou")
     checked_worker_ou = _require_ou(worker_ou, "worker_ou")
     if checked_operator_ou == checked_worker_ou:
@@ -347,4 +442,8 @@ def make_replica_server(
         ssl_context=ssl_context,
         operator_ou=checked_operator_ou,
         worker_ou=checked_worker_ou,
+        revoked_serials=revoked_serials,
+        crl_path=crl_path,
+        client_ca=client_ca,
+        crl_next_update=crl_next_update,
     )

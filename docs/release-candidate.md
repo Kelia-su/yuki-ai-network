@@ -7,7 +7,8 @@ Status: **release candidate, not a production mainnet**.
 - 798-test full suite.
 - Real RTX 3070 + RTX 5060 evidence: replicated compare, worker signature,
   assignment-account/backend binding, finality, replicated works, seal.
-- mTLS replica transport with client certificate OU authorization.
+- mTLS replica transport with client certificate OU authorization and CRL
+  revocation (runtime expiry fail-closed, changed-CRL reload).
 - Real dual-host mTLS test: 3070 server + 5060 worker, real 3070/5060 evidence,
   accepted/finalized/sealed. See `dual-host-mtls-20261210.md`.
 - Minimum replica spot-check rate 1e-3 enforced.

@@ -16,7 +16,7 @@ spec.loader.exec_module(checker)
 @pytest.fixture
 def config(tmp_path):
     environ = {"YUKI_REPLICA_MTLS": "1", "YUKI_REPLICA_SPOT_CHECK_RATE": "0.001"}
-    for suffix in ("CERT", "KEY", "CLIENT_CA"):
+    for suffix in ("CERT", "KEY", "CLIENT_CA", "CRL"):
         path = tmp_path / suffix
         path.write_text("test TLS fixture", encoding="utf-8")
         environ[f"YUKI_REPLICA_TLS_{suffix}"] = str(path)
@@ -54,7 +54,7 @@ def test_spot_check_rate_is_required_and_validated(config, value):
                for error in checker.check_production_config(config))
 
 
-@pytest.mark.parametrize("suffix", ["CERT", "KEY", "CLIENT_CA"])
+@pytest.mark.parametrize("suffix", ["CERT", "KEY", "CLIENT_CA", "CRL"])
 @pytest.mark.parametrize("value", [None, "", "missing-file", "directory"])
 def test_tls_files_are_required(config, tmp_path, suffix, value):
     name = f"YUKI_REPLICA_TLS_{suffix}"
