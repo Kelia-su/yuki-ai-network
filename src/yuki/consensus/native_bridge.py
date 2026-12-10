@@ -1,17 +1,32 @@
-"""Minimal bridge from a NativeNode settlement manifest to a SETTLE payload.
+"""Bridge from a NativeNode settlement manifest to SETTLE transaction payloads.
 
-Only single-worker windows are supported. Multi-worker allocation and the live
-NativeNode database write path are intentionally not claimed here.
+Supports single- and multi-worker settlement windows while conserving work and
+pool totals (charging treasury/audit/surcharge/founder pools exactly once). The
+live NativeNode database write path is intentionally not claimed here.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from decimal import Decimal, ROUND_FLOOR
+import hashlib
+
+from .. import canonical
 
 UNIT = 10 ** 12
+DOMAIN_SETTLE_WORK_ID = b"YUKI/consensus/settle-work-id/v1"
+_HEX_LOWER = frozenset("0123456789abcdef")
 
 
 class BridgeError(ValueError):
     pass
+
+
+def _hex64(value, field: str) -> str:
+    if not isinstance(value, str) or len(value) != 64:
+        raise BridgeError(f"{field} must be 64 lowercase hex characters")
+    if any(ch not in _HEX_LOWER for ch in value):
+        raise BridgeError(f"{field} must be 64 lowercase hex characters")
+    return value
 
 
 def _units(value, field: str, *, allow_zero: bool = False) -> int:
@@ -37,6 +52,139 @@ def _amount(value, field: str, *, allow_zero: bool = False) -> int:
     return _units(value, field, allow_zero=allow_zero)
 
 
+def _entry_allocation(entry: dict) -> int:
+    has_allocation = "allocation" in entry and entry["allocation"] is not None
+    has_amount = "amount" in entry and entry["amount"] is not None
+    if not has_allocation and not has_amount:
+        raise BridgeError("manifest entry has no allocation/amount")
+    if has_allocation and has_amount:
+        alloc_units = _units(entry["allocation"], "allocation")
+        amount_units = _units(entry["amount"], "amount")
+        if alloc_units != amount_units:
+            raise BridgeError("manifest entry allocation and amount do not match")
+        return alloc_units
+    if has_allocation:
+        return _units(entry["allocation"], "allocation")
+    return _units(entry["amount"], "amount")
+
+
+def derive_work_id(manifest_digest: str, work_unit_id: str, account: str) -> str:
+    """Derive a deterministic 64-lowercase-hex SETTLE work_id."""
+    digest = _hex64(manifest_digest, "manifest digest")
+    if not isinstance(work_unit_id, str) or not work_unit_id.strip():
+        raise BridgeError("work_unit_id must be a non-empty string")
+    worker = _hex64(account, "account")
+    payload = canonical.canonical_json({
+        "manifest_digest": digest,
+        "work_unit_id": work_unit_id,
+        "account": worker,
+    })
+    return hashlib.sha256(
+        canonical.tagged(DOMAIN_SETTLE_WORK_ID, payload)
+    ).hexdigest()
+
+
+def settlement_payloads_from_manifest(
+    manifest: dict,
+    *,
+    worker_accounts: Mapping[str, str] | None = None,
+    treasury_account: str,
+    audit_account: str,
+    founder_account: str,
+) -> list[dict]:
+    """Build one SETTLE payload per positive worker allocation in a manifest."""
+    if not isinstance(manifest, dict):
+        raise BridgeError("manifest must be an object")
+    if worker_accounts is not None and not isinstance(worker_accounts, Mapping):
+        raise BridgeError("worker_accounts must be a mapping")
+
+    treasury_addr = _hex64(treasury_account, "treasury_account")
+    audit_addr = _hex64(audit_account, "audit_account")
+    founder_addr = _hex64(founder_account, "founder_account")
+    pool_accounts = {treasury_addr, audit_addr, founder_addr}
+    if len(pool_accounts) != 3:
+        raise BridgeError("pool accounts must be distinct")
+
+    raw_digest = manifest.get("digest")
+    raw_manifest_digest = manifest.get("manifest_digest")
+    if (raw_digest is not None and raw_manifest_digest is not None
+            and raw_digest != raw_manifest_digest):
+        raise BridgeError("manifest digest and manifest_digest do not match")
+    manifest_digest = _hex64(
+        raw_digest if raw_digest is not None else raw_manifest_digest,
+        "manifest digest",
+    )
+
+    entries = manifest.get("entries")
+    if not isinstance(entries, (list, tuple)) or not entries:
+        raise BridgeError("manifest must contain at least one positive worker entry")
+
+    treasury_units = _amount(manifest.get("treasury"), "treasury", allow_zero=True)
+    audit_units = (
+        _amount(manifest.get("audit"), "audit", allow_zero=True)
+        + _amount(manifest.get("surcharge"), "surcharge", allow_zero=True)
+    )
+    founder_units = _amount(manifest.get("founder"), "founder", allow_zero=True)
+
+    payloads: list[dict] = []
+    seen_work_unit_ids: set[str] = set()
+    seen_work_ids: set[str] = set()
+
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise BridgeError("manifest entry is malformed")
+
+        work_unit_id = entry.get("work_unit_id")
+        if not isinstance(work_unit_id, str) or not work_unit_id.strip():
+            raise BridgeError("manifest entry work_unit_id must be a non-empty string")
+        if work_unit_id in seen_work_unit_ids:
+            raise BridgeError(f"duplicate work_unit_id: {work_unit_id!r}")
+
+        work_units = _entry_allocation(entry)
+
+        entry_account = entry.get("account")
+        if worker_accounts is not None:
+            if work_unit_id not in worker_accounts:
+                raise BridgeError(f"missing worker account for work_unit_id {work_unit_id!r}")
+            mapped_account = _hex64(worker_accounts[work_unit_id], "worker account")
+            if entry_account is not None:
+                entry_addr = _hex64(entry_account, "entry account")
+                if entry_addr != mapped_account:
+                    raise BridgeError("worker account does not match manifest entry account")
+                worker_addr = entry_addr
+            else:
+                worker_addr = mapped_account
+        else:
+            worker_addr = _hex64(entry_account, "entry account")
+
+        if worker_addr in pool_accounts:
+            raise BridgeError("worker account must be distinct from pool accounts")
+
+        work_id = derive_work_id(manifest_digest, work_unit_id, worker_addr)
+        if work_id in seen_work_ids:
+            raise BridgeError(f"duplicate work_id: {work_id}")
+
+        seen_work_unit_ids.add(work_unit_id)
+        seen_work_ids.add(work_id)
+
+        payloads.append({
+            "work_id": work_id,
+            "manifest_digest": manifest_digest,
+            "worker": worker_addr,
+            "work": work_units,
+            "treasury_account": treasury_addr,
+            "treasury": treasury_units if index == 0 else 0,
+            "audit_account": audit_addr,
+            "audit": audit_units if index == 0 else 0,
+            "founder_account": founder_addr,
+            "founder": founder_units if index == 0 else 0,
+        })
+
+    if not payloads:
+        raise BridgeError("manifest must contain at least one positive worker entry")
+    return payloads
+
+
 def settlement_payload_from_manifest(
     manifest: dict, *, worker: str, treasury_account: str,
     audit_account: str, founder_account: str,
@@ -45,34 +193,27 @@ def settlement_payload_from_manifest(
     if not isinstance(manifest, dict):
         raise BridgeError("manifest must be an object")
     entries = manifest.get("entries")
-    if not isinstance(entries, list) or len(entries) != 1:
+    if not isinstance(entries, (list, tuple)) or len(entries) != 1:
         raise BridgeError("only single-worker manifests are supported")
     entry = entries[0]
     if not isinstance(entry, dict):
         raise BridgeError("manifest entry is malformed")
-    allocation = entry.get("allocation", entry.get("amount"))
-    if allocation is None:
-        raise BridgeError("manifest entry has no allocation/amount")
-    if entry.get("account") is not None and str(entry["account"]).lower() != worker.lower():
-        raise BridgeError("worker does not match manifest entry account")
-    work_id = manifest.get("digest") or manifest.get("manifest_digest")
-    if not isinstance(work_id, str) or len(work_id) != 64 or work_id != work_id.lower():
-        raise BridgeError("manifest digest must be 64 lowercase hex characters")
-    try:
-        bytes.fromhex(work_id)
-    except ValueError as exc:
-        raise BridgeError("manifest digest must be valid hex") from exc
-    audit_units = (_amount(manifest.get("audit"), "audit", allow_zero=True)
-                   + _amount(manifest.get("surcharge"), "surcharge", allow_zero=True))
-    return {
-        "work_id": work_id,
-        "manifest_digest": work_id,
-        "worker": worker,
-        "work": _units(allocation, "allocation"),
-        "treasury_account": treasury_account,
-        "treasury": _amount(manifest.get("treasury"), "treasury", allow_zero=True),
-        "audit_account": audit_account,
-        "audit": audit_units,
-        "founder_account": founder_account,
-        "founder": _amount(manifest.get("founder"), "founder", allow_zero=True),
-    }
+    worker_addr = _hex64(worker, "worker")
+    work_unit_id = entry.get("work_unit_id")
+    normalized_manifest = manifest
+    if work_unit_id is None:
+        work_unit_id = "single-worker"
+        normalized_entry = dict(entry)
+        normalized_entry["work_unit_id"] = work_unit_id
+        normalized_manifest = dict(manifest)
+        normalized_manifest["entries"] = [normalized_entry]
+    elif not isinstance(work_unit_id, str) or not work_unit_id.strip():
+        raise BridgeError("manifest entry work_unit_id must be a non-empty string")
+    payloads = settlement_payloads_from_manifest(
+        normalized_manifest,
+        worker_accounts={work_unit_id: worker_addr},
+        treasury_account=treasury_account,
+        audit_account=audit_account,
+        founder_account=founder_account,
+    )
+    return payloads[0]

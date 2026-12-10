@@ -6,7 +6,12 @@ import hashlib
 import pytest
 
 from yuki.consensus.chain import Chain, ChainError, ChainParams, params_hash
-from yuki.consensus.native_bridge import settlement_payload_from_manifest
+from yuki.consensus.native_bridge import (
+    BridgeError,
+    derive_work_id,
+    settlement_payload_from_manifest,
+    settlement_payloads_from_manifest,
+)
 from yuki.consensus.ledger import Ledger, LedgerError
 from yuki.consensus.types import Block, Transaction
 from yuki.consensus.signing import TX_CTX
@@ -251,3 +256,262 @@ def test_chain_params_include_model_root_and_validators():
     assert other.params_hash != p.params_hash
     with pytest.raises(ChainError):
         ChainParams(chain_id=7, validators=(p.validators[0], p.validators[0]))
+
+
+def test_multiworker_manifest_bridges_and_executes_conserving_pools():
+    authority = HybridKeyPair.generate()
+    sender = digest("mw-authority")
+    workers = [digest(f"mw-worker-{i}") for i in range(3)]
+    treasury, audit, founder = (digest("mw-treasury"),
+                                digest("mw-audit"),
+                                digest("mw-founder"))
+    manifest_digest = digest("mw-manifest-window-1")
+    manifest = {
+        "digest": manifest_digest,
+        "entries": [
+            {"work_unit_id": "wu-0", "account": workers[0], "amount": "5.25"},
+            {"work_unit_id": "wu-1", "account": workers[1], "allocation": "3.5"},
+            {"work_unit_id": "wu-2", "account": workers[2], "amount": "1.25"},
+        ],
+        "treasury": {"amount": "0.2"},
+        "audit": "0.1",
+        "surcharge": "0.05",
+        "founder": {"amount": "0.01"},
+    }
+    payloads = settlement_payloads_from_manifest(
+        manifest,
+        treasury_account=treasury,
+        audit_account=audit,
+        founder_account=founder,
+    )
+    assert len(payloads) == 3
+    # Same output when explicit worker_accounts mapping matches manifest entries.
+    mapped = settlement_payloads_from_manifest(
+        manifest,
+        worker_accounts={f"wu-{i}": workers[i] for i in range(3)},
+        treasury_account=treasury,
+        audit_account=audit,
+        founder_account=founder,
+    )
+    assert mapped == payloads
+
+    work_ids = [pl["work_id"] for pl in payloads]
+    assert len(set(work_ids)) == 3
+    for i, pl in enumerate(payloads):
+        assert pl["manifest_digest"] == manifest_digest
+        assert pl["worker"] == workers[i]
+        assert pl["work_id"] == derive_work_id(manifest_digest, f"wu-{i}", workers[i])
+        assert len(pl["work_id"]) == 64 and pl["work_id"] == pl["work_id"].lower()
+
+    assert [pl["work"] for pl in payloads] == [
+        5_250_000_000_000,
+        3_500_000_000_000,
+        1_250_000_000_000,
+    ]
+    # Pool totals charged exactly once, in the first payload only.
+    assert payloads[0]["treasury"] == 200_000_000_000
+    assert payloads[0]["audit"] == 150_000_000_000
+    assert payloads[0]["founder"] == 10_000_000_000
+    for pl in payloads[1:]:
+        assert pl["treasury"] == 0
+        assert pl["audit"] == 0
+        assert pl["founder"] == 0
+
+    total = sum(
+        pl[key]
+        for pl in payloads
+        for key in ("work", "treasury", "audit", "founder")
+    )
+    assert total == 10_360_000_000_000
+
+    p = ChainParams(
+        chain_id=7,
+        validators=params().validators,
+        settlement_authority=sender,
+        treasury_account=treasury,
+        audit_account=audit,
+        founder_account=founder,
+        settlement_cap=total,
+    )
+    chain = Chain.genesis(
+        p, {sender: total}, account_keys={sender: authority.public_key},
+        require_signatures=True,
+    )
+    signed_txs = []
+    for nonce, pl in enumerate(payloads):
+        unsigned = Transaction(
+            tx_type="SETTLE", chain_id=7, nonce=nonce, sender=sender, payload=pl)
+        signed_txs.append(Transaction(
+            tx_type="SETTLE", chain_id=7, nonce=nonce, sender=sender, payload=pl,
+            signature=authority.sign(
+                unsigned.signing_digest(), ctx=TX_CTX).to_bytes().hex()))
+
+    block = chain.build_block(tuple(signed_txs), timestamp=1,
+                              proposer=p.validators[1])
+    chain.apply_block(block)
+
+    assert chain.ledger.balance(workers[0]) == 5_250_000_000_000
+    assert chain.ledger.balance(workers[1]) == 3_500_000_000_000
+    assert chain.ledger.balance(workers[2]) == 1_250_000_000_000
+    assert chain.ledger.balance(treasury) == 200_000_000_000
+    assert chain.ledger.balance(audit) == 150_000_000_000
+    assert chain.ledger.balance(founder) == 10_000_000_000
+    assert chain.ledger.balance(sender) == 0
+    assert chain.ledger.settled_total == total
+    assert chain.ledger.settled_works == set(work_ids)
+
+
+def test_multiworker_manifest_rejects_duplicates_and_invalid_fields():
+    w0, w1 = digest("rej-w0"), digest("rej-w1")
+    treasury, audit, founder = (digest("rej-treasury"),
+                                digest("rej-audit"),
+                                digest("rej-founder"))
+    pools = dict(treasury_account=treasury, audit_account=audit,
+                 founder_account=founder)
+    valid_digest = digest("rej-manifest")
+
+    def base_manifest(entries, **extra):
+        m = {
+            "manifest_digest": valid_digest,
+            "entries": entries,
+            "treasury": "0.1",
+            "audit": "0.1",
+            "founder": "0.01",
+        }
+        m.update(extra)
+        return m
+
+    # Duplicate work_unit_id
+    with pytest.raises(BridgeError):
+        settlement_payloads_from_manifest(
+            base_manifest([
+                {"work_unit_id": "dup", "account": w0, "amount": "1"},
+                {"work_unit_id": "dup", "account": w1, "amount": "2"},
+            ]),
+            **pools,
+        )
+
+    # A worker may have multiple work units in one window; work ids stay unique.
+    repeated = settlement_payloads_from_manifest(
+        base_manifest([
+            {"work_unit_id": "wu-0", "account": w0, "amount": "1"},
+            {"work_unit_id": "wu-1", "account": w0, "amount": "2"},
+        ]),
+        **pools,
+    )
+    assert len(repeated) == 2
+    assert repeated[0]["worker"] == repeated[1]["worker"] == w0
+    assert repeated[0]["work_id"] != repeated[1]["work_id"]
+
+    # Zero, negative, sub-unit, non-decimal, and missing allocations
+    for bad_amount in ("0", "-1", "0.0000000000001", "nan", "abc"):
+        with pytest.raises(BridgeError):
+            settlement_payloads_from_manifest(
+                base_manifest([
+                    {"work_unit_id": "wu-0", "account": w0, "amount": bad_amount},
+                ]),
+                **pools,
+            )
+    with pytest.raises(BridgeError):
+        settlement_payloads_from_manifest(
+            base_manifest([{"work_unit_id": "wu-0", "account": w0}]),
+            **pools,
+        )
+    with pytest.raises(BridgeError):
+        settlement_payloads_from_manifest(
+            base_manifest([{
+                "work_unit_id": "wu-0",
+                "account": w0,
+                "allocation": "1",
+                "amount": "2",
+            }]),
+            **pools,
+        )
+
+    # Pools-only manifest (no positive worker entries)
+    with pytest.raises(BridgeError):
+        settlement_payloads_from_manifest(base_manifest([]), **pools)
+
+    # Missing or invalid digest
+    for bad_digest in (None, "", "a" * 63, "A" * 64, "g" * 64, "  " + "a" * 62):
+        m = base_manifest([{"work_unit_id": "wu-0", "account": w0, "amount": "1"}])
+        if bad_digest is None:
+            del m["manifest_digest"]
+        else:
+            m["manifest_digest"] = bad_digest
+        with pytest.raises(BridgeError):
+            settlement_payloads_from_manifest(m, **pools)
+
+    # Disagreement between digest and manifest_digest
+    with pytest.raises(BridgeError):
+        settlement_payloads_from_manifest(
+            base_manifest(
+                [{"work_unit_id": "wu-0", "account": w0, "amount": "1"}],
+                digest=digest("other-manifest"),
+            ),
+            **pools,
+        )
+
+    # Invalid or missing entry account (not 64 lowercase hex)
+    for bad_account in (None, "", "A" * 64, "b" * 63, "z" * 64):
+        entry = {"work_unit_id": "wu-0", "amount": "1"}
+        if bad_account is not None:
+            entry["account"] = bad_account
+        with pytest.raises(BridgeError):
+            settlement_payloads_from_manifest(base_manifest([entry]), **pools)
+
+    # worker_accounts mismatch and missing key
+    with pytest.raises(BridgeError):
+        settlement_payloads_from_manifest(
+            base_manifest([{"work_unit_id": "wu-0", "account": w0, "amount": "1"}]),
+            worker_accounts={"wu-0": w1},
+            **pools,
+        )
+    with pytest.raises(BridgeError):
+        settlement_payloads_from_manifest(
+            base_manifest([{"work_unit_id": "wu-0", "account": w0, "amount": "1"}]),
+            worker_accounts={},
+            **pools,
+        )
+
+    # Worker account colliding with a pool account
+    with pytest.raises(BridgeError):
+        settlement_payloads_from_manifest(
+            base_manifest([{"work_unit_id": "wu-0", "account": treasury, "amount": "1"}]),
+            **pools,
+        )
+
+    # Missing or empty work_unit_id
+    for bad_wu in (None, "", "   "):
+        entry = {"account": w0, "amount": "1"}
+        if bad_wu is not None:
+            entry["work_unit_id"] = bad_wu
+        with pytest.raises(BridgeError):
+            settlement_payloads_from_manifest(base_manifest([entry]), **pools)
+
+    # Negative pool amount
+    with pytest.raises(BridgeError):
+        settlement_payloads_from_manifest(
+            base_manifest(
+                [{"work_unit_id": "wu-0", "account": w0, "amount": "1"}],
+                treasury="-0.1",
+            ),
+            **pools,
+        )
+
+    # Single-worker wrapper rejects multi-worker manifests and mismatched worker
+    with pytest.raises(BridgeError):
+        settlement_payload_from_manifest(
+            base_manifest([
+                {"work_unit_id": "wu-0", "account": w0, "amount": "1"},
+                {"work_unit_id": "wu-1", "account": w1, "amount": "2"},
+            ]),
+            worker=w0,
+            **pools,
+        )
+    with pytest.raises(BridgeError):
+        settlement_payload_from_manifest(
+            base_manifest([{"work_unit_id": "wu-0", "account": w0, "amount": "1"}]),
+            worker=w1,
+            **pools,
+        )
