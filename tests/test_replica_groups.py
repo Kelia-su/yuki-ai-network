@@ -101,3 +101,25 @@ def test_replica_group_requires_all_reveals(tmp_path):
             node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
     finally:
         node.store.close()
+
+
+def test_replica_reveal_rejects_a_commitment_mismatch(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = NativeNode(tmp_path / "node.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    try:
+        node.create_replica_group(
+            assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
+            window_id="commit-check",
+            slots=[{"account": b"\x21" * 32, "backend_hash": "a" * 64,
+                    "commitment": "b" * 64},
+                   {"account": b"\x22" * 32, "backend_hash": "c" * 64,
+                    "commitment": "d" * 64}])
+        with pytest.raises(NativeNodeError):
+            node.record_replica_reveal(
+                assignment.coordinate_digest, 0,
+                evidence_digest=hashlib.sha256(honest).hexdigest(),
+                checkpoint_sha256="e" * 64, result_digest=hashlib.sha256(honest).hexdigest(),
+                evidence=honest, reveal_nonce="00" * 32)
+    finally:
+        node.store.close()

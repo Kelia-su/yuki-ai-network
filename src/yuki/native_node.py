@@ -47,6 +47,7 @@ from .crypto.hybrid import (
     verify,
 )
 from .node_store import NodeStore
+from .replica_protocol import make_commitment
 from .settlement import (
     APPEAL_WINDOW_DAYS,
     POOL_TRAINING,
@@ -1533,6 +1534,8 @@ class NativeNode:
         evidence_digest: str,
         checkpoint_sha256: str,
         result_digest: str,
+        evidence: bytes | None = None,
+        reveal_nonce: str | None = None,
     ) -> dict:
         """Record digests after revealing a committed replica result."""
         for label, value in (
@@ -1541,6 +1544,29 @@ class NativeNode:
                 ("result_digest", result_digest)):
             if not isinstance(value, str) or not _HEX64.fullmatch(value):
                 raise NativeNodeError(f"{label} must be 64 lowercase hex")
+        if evidence is not None or reveal_nonce is not None:
+            if not isinstance(evidence, bytes) or not isinstance(reveal_nonce, str):
+                raise NativeNodeError("evidence and reveal_nonce must be supplied together")
+            if len(reveal_nonce) % 2 or not re.fullmatch(r"[0-9a-f]+", reveal_nonce):
+                raise NativeNodeError("reveal_nonce must be lowercase hex")
+            from .text_work import parse_evidence
+            try:
+                _header, delta = parse_evidence(evidence)
+                values = [float(value) for name in sorted(delta)
+                          for value in delta[name].reshape(-1)]
+            except Exception as exc:  # noqa: BLE001
+                raise NativeNodeError(f"cannot verify replica commitment: {exc}") from exc
+            with self.store.read() as conn:
+                slot_row = conn.execute(
+                    "SELECT * FROM replica_slots WHERE coordinate_digest=? AND slot=?",
+                    (coordinate_digest, slot)).fetchone()
+            if slot_row is None:
+                raise NativeNodeError("unknown replica slot")
+            account_hex = bytes(slot_row["account"]).hex()
+            expected = make_commitment(account_hex, coordinate_digest, values,
+                                       bytes.fromhex(reveal_nonce))
+            if expected != str(slot_row["commitment"]):
+                raise NativeNodeError("replica reveal does not match its commitment")
         with self.store.transaction() as conn:
             group = conn.execute(
                 "SELECT * FROM replica_groups WHERE coordinate_digest=?",
