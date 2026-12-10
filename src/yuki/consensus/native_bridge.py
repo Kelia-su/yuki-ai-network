@@ -66,6 +66,7 @@ def settlement_payload_from_manifest(
                    + _amount(manifest.get("surcharge"), "surcharge", allow_zero=True))
     return {
         "work_id": work_id,
+        "manifest_digest": work_id,
         "worker": worker,
         "work": _units(allocation, "allocation"),
         "treasury_account": treasury_account,

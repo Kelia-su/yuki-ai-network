@@ -139,7 +139,8 @@ def test_native_manifest_bridges_to_executable_settlement():
     total = sum(payload[key] for key in ("work", "treasury", "audit", "founder"))
     p = ChainParams(chain_id=7, validators=params().validators,
                     settlement_authority=sender, treasury_account=treasury,
-                    audit_account=audit, founder_account=founder)
+                    audit_account=audit, founder_account=founder,
+                    settlement_cap=total)
     chain = Chain.genesis(
         p, {sender: total}, account_keys={sender: authority.public_key},
         require_signatures=True)
@@ -165,11 +166,13 @@ def test_chain_executes_work_treasury_audit_founder_settlement():
                                         digest("audit"), digest("founder"))
     p = ChainParams(chain_id=7, validators=params().validators,
                     settlement_authority=sender, treasury_account=treasury,
-                    audit_account=audit, founder_account=founder)
+                    audit_account=audit, founder_account=founder,
+                    settlement_cap=10000)
     chain = Chain.genesis(
         p, {sender: 10000}, account_keys={sender: authority.public_key},
         require_signatures=True)
-    payload = {"work_id": "work-1", "worker": worker, "work": 9800,
+    payload = {"work_id": "a" * 64, "manifest_digest": "a" * 64,
+               "worker": worker, "work": 9800,
                "treasury_account": treasury, "treasury": 100,
                "audit_account": audit, "audit": 90,
                "founder_account": founder, "founder": 10}
@@ -196,10 +199,12 @@ def test_settle_requires_canonical_authority_and_accounts():
                                         digest("audit"), digest("founder"))
     p = ChainParams(chain_id=7, validators=params().validators,
                     settlement_authority=sender, treasury_account=treasury,
-                    audit_account=audit, founder_account=founder)
+                    audit_account=audit, founder_account=founder,
+                    settlement_cap=10000)
     chain = Chain.genesis(p, {sender: 10000}, account_keys={sender: authority.public_key},
                           require_signatures=True)
-    payload = {"work_id": "work-bad", "worker": worker, "work": 9800,
+    payload = {"work_id": "b" * 64, "manifest_digest": "b" * 64,
+               "worker": worker, "work": 9800,
                "treasury_account": digest("other-treasury"), "treasury": 100,
                "audit_account": audit, "audit": 90,
                "founder_account": founder, "founder": 10}

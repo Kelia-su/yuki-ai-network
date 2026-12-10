@@ -406,12 +406,14 @@ async def settlement_scenario() -> None:
                                         digest("audit"), digest("founder"))
     p = ChainParams(chain_id=7, validators=params().validators,
                     settlement_authority=authority, treasury_account=treasury,
-                    audit_account=audit, founder_account=founder)
+                    audit_account=audit, founder_account=founder,
+                    settlement_cap=10000)
     nodes = [ConsensusNode(Chain.genesis(
         p, {authority: 10000}, account_keys={authority: authority_key.public_key},
         require_signatures=True), i, port=0, tls_required=False)
         for i in range(4)]
-    payload = {"work_id": "work-bft", "worker": worker, "work": 9800,
+    payload = {"work_id": "c" * 64, "manifest_digest": "c" * 64,
+               "worker": worker, "work": 9800,
                "treasury_account": treasury, "treasury": 100,
                "audit_account": audit, "audit": 90,
                "founder_account": founder, "founder": 10}

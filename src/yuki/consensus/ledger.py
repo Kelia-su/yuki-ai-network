@@ -71,9 +71,17 @@ class Ledger:
     """Mutable ledger state with an immutable snapshot method."""
 
     def __init__(self, accounts: Mapping[str, Account] | None = None, *,
-                 require_signatures: bool = False) -> None:
+                 require_signatures: bool = False,
+                 settlement_cap: int | None = None) -> None:
         self.accounts: dict[str, Account] = {}
         self.settled_works: set[str] = set()
+        self.settled_total = 0
+        if settlement_cap is not None and (
+                isinstance(settlement_cap, bool)
+                or not isinstance(settlement_cap, int)
+                or settlement_cap < 0):
+            raise LedgerError("settlement_cap must be a non-negative integer")
+        self.settlement_cap = settlement_cap
         self.require_signatures = bool(require_signatures)
         if accounts:
             for key, value in accounts.items():
@@ -82,8 +90,10 @@ class Ledger:
                     public_key=str(value.public_key))
 
     def clone(self) -> "Ledger":
-        clone = Ledger(self.accounts, require_signatures=self.require_signatures)
+        clone = Ledger(self.accounts, require_signatures=self.require_signatures,
+                       settlement_cap=self.settlement_cap)
         clone.settled_works = set(self.settled_works)
+        clone.settled_total = self.settled_total
         return clone
 
     def balance(self, account: str) -> int:
@@ -128,6 +138,11 @@ class Ledger:
                 "domain": "yuki-consensus-settled-work/v1",
                 "work_id": work_id,
             }))
+        if self.settled_total:
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-settled-total/v1",
+                "total": self.settled_total,
+            }))
         return merkle.root_of_data(items)
 
     def root_hex(self) -> str:
@@ -144,19 +159,31 @@ class Ledger:
             amount = _amount(payload["amount"])
             sender = _account(tx.sender, "sender")
         else:
-            required = {"work_id", "worker", "work", "treasury_account",
-                        "treasury", "audit_account", "audit", "founder_account",
-                        "founder"}
+            required = {"work_id", "manifest_digest", "worker", "work",
+                        "treasury_account", "treasury", "audit_account", "audit",
+                        "founder_account", "founder"}
             if set(payload) != required:
                 raise LedgerError(
-                    "SETTLE requires work_id,worker,work,treasury_account,treasury,"
-                    "audit_account,audit,founder_account,founder")
+                    "SETTLE requires work_id,manifest_digest,worker,work,"
+                    "treasury_account,treasury,audit_account,audit,"
+                    "founder_account,founder")
             work_id = payload["work_id"]
             if (not isinstance(work_id, str) or not work_id
                     or len(work_id) > 128):
                 raise LedgerError("work_id must be a non-empty string <= 128 chars")
             if work_id in self.settled_works:
                 raise LedgerError("work_id was already settled")
+            manifest_digest = payload["manifest_digest"]
+            for label, digest in (("work_id", work_id),
+                                  ("manifest_digest", manifest_digest)):
+                if (not isinstance(digest, str) or len(digest) != 64
+                        or digest != digest.lower()):
+                    raise LedgerError(
+                        f"{label} must be 64 lowercase hex characters")
+                try:
+                    bytes.fromhex(digest)
+                except ValueError as exc:
+                    raise LedgerError(f"{label} must be valid hex") from exc
             worker = _account(payload["worker"], "worker")
             allocations = {
                 worker: _amount(payload["work"]),
@@ -175,6 +202,10 @@ class Ledger:
             amount = sum(allocations.values())
             if amount <= 0:
                 raise LedgerError("SETTLE total must be positive")
+            if self.settlement_cap is None or self.settlement_cap == 0:
+                raise LedgerError("SETTLE is disabled without a settlement cap")
+            if self.settled_total + amount > self.settlement_cap:
+                raise LedgerError("SETTLE exceeds the cumulative settlement cap")
             recipient = worker
         if sender == recipient:
             raise LedgerError("self-transfer is not allowed")
@@ -211,6 +242,7 @@ class Ledger:
                 self.accounts[target] = Account(
                     receiver.balance + value, receiver.nonce, receiver.public_key)
             self.settled_works.add(work_id)
+            self.settled_total += amount
             return
         receiver = self.accounts.get(recipient, Account())
         if receiver.balance + amount > MAX_BALANCE:

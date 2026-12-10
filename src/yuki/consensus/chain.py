@@ -51,7 +51,8 @@ def params_hash(chain_id: int, validators: Iterable[str],
                 settlement_authority: str = "",
                 treasury_account: str = "",
                 audit_account: str = "",
-                founder_account: str = "") -> str:
+                founder_account: str = "",
+                settlement_cap: int = 0) -> str:
     if isinstance(chain_id, bool) or not isinstance(chain_id, int) or chain_id < 0:
         raise ChainError("chain_id must be a non-negative integer")
     items = list(validators)
@@ -75,6 +76,7 @@ def params_hash(chain_id: int, validators: Iterable[str],
         "validator_set_hash": validator_set_hash(items),
         "model_root": model_root,
         "settlement": settlement,
+        "settlement_cap": settlement_cap,
         "consensus": "tendermint-style-bft-prototype/v1",
     }
     return hashlib.sha256(canonical.tagged(
@@ -105,6 +107,7 @@ class ChainParams:
     treasury_account: str = ""
     audit_account: str = ""
     founder_account: str = ""
+    settlement_cap: int = 0
 
     def __post_init__(self) -> None:
         if not self.validators:
@@ -116,12 +119,20 @@ class ChainParams:
             raise ChainError("settlement accounts must be configured together")
         if all(settlement):
             _check_settlement_accounts(*settlement)
+            if (isinstance(self.settlement_cap, bool)
+                    or not isinstance(self.settlement_cap, int)
+                    or not 0 < self.settlement_cap <= 2**63 - 1):
+                raise ChainError(
+                    "settlement_cap must be a positive integer when settlement is enabled")
+        elif self.settlement_cap != 0:
+            raise ChainError("settlement_cap requires settlement accounts")
         params_hash(
             self.chain_id, self.validators, self.model_root,
             settlement_authority=self.settlement_authority,
             treasury_account=self.treasury_account,
             audit_account=self.audit_account,
-            founder_account=self.founder_account)
+            founder_account=self.founder_account,
+            settlement_cap=self.settlement_cap)
 
     @property
     def validator_hash(self) -> str:
@@ -155,7 +166,8 @@ class Chain:
                 or genesis.transactions
                 or genesis.header.proposer not in params.validators):
             raise ChainError("invalid genesis header")
-        ledger = Ledger(require_signatures=require_signatures)
+        ledger = Ledger(require_signatures=require_signatures,
+                            settlement_cap=params.settlement_cap)
         for account, amount in (balances or {}).items():
             ledger.credit(account, amount,
                           (account_keys or {}).get(account))
@@ -183,7 +195,8 @@ class Chain:
                 balances: Mapping[str, int], *, timestamp: int = 0,
                 account_keys: Mapping[str, HybridPublicKey] | None = None,
                 require_signatures: bool = True) -> "Chain":
-        ledger = Ledger(require_signatures=require_signatures)
+        ledger = Ledger(require_signatures=require_signatures,
+                            settlement_cap=params.settlement_cap)
         for account, amount in balances.items():
             ledger.credit(account, amount,
                           (account_keys or {}).get(account))
@@ -308,6 +321,16 @@ class Chain:
             if tx.sender != params.settlement_authority:
                 raise ChainError("SETTLE sender is not the settlement authority")
             payload = tx.payload
+            for field in ("work_id", "manifest_digest"):
+                value = payload.get(field)
+                if (not isinstance(value, str) or len(value) != 64
+                        or value != value.lower()):
+                    raise ChainError(
+                        f"SETTLE {field} must be 64 lowercase hex characters")
+                try:
+                    bytes.fromhex(value)
+                except ValueError as exc:
+                    raise ChainError(f"SETTLE {field} must be valid hex") from exc
             expected = {
                 "treasury_account": params.treasury_account,
                 "audit_account": params.audit_account,
