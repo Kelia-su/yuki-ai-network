@@ -170,6 +170,11 @@ class BFTEngine:
         self.valid_block = self.proposal
         self.valid_round = self.round
         self.polka = certificate
+        # Tendermint lock: seeing a 2/3 prevote quorum locks the value before
+        # this validator broadcasts a precommit. Waiting for local precommit
+        # quorum is too late and can fork after a timeout.
+        self.locked_block = self.proposal
+        self.locked_round = self.round
         return certificate
 
     def commit_certificate(self) -> CommitCertificate | None:

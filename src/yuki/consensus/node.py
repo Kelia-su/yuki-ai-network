@@ -164,6 +164,26 @@ class ConsensusNode:
             persisted = self._store.load_state()
             desired = max(self.chain.head.header.height + 1, int(persisted["height"]))
             self._reset_engine(desired, int(persisted["round"]))
+            if persisted.get("engine_json"):
+                saved = json.loads(str(persisted["engine_json"]))
+                if saved.get("locked_block") is not None:
+                    self._engine.locked_block = Block.from_dict(
+                        saved["locked_block"])
+                self._engine.locked_round = int(saved.get("locked_round", -1))
+                if saved.get("valid_block") is not None:
+                    self._engine.valid_block = Block.from_dict(
+                        saved["valid_block"])
+                self._engine.valid_round = int(saved.get("valid_round", -1))
+                if saved.get("polka") is not None:
+                    self._engine.polka = PolkaCertificate.from_dict(saved["polka"])
+            for prior in self._store.load_votes():
+                if (int(prior["height"]) == self._engine.height
+                        and int(prior["round"]) == self._engine.round):
+                    marker = (int(prior["height"]), int(prior["round"]))
+                    if prior["phase"] == "prevote":
+                        self._prevote_sent.add(marker)
+                    elif prior["phase"] == "precommit":
+                        self._precommit_sent.add(marker)
         self._server = P2PServer(
             self.host, self.port, node_id=self.node_id, handler=self._handle)
         await self._server.start()
@@ -240,11 +260,22 @@ class ConsensusNode:
     def _persist_state(self) -> None:
         if self._store is None:
             return
+        engine_json = json.dumps({
+            "locked_block": (self._engine.locked_block.to_dict()
+                             if self._engine.locked_block is not None else None),
+            "locked_round": self._engine.locked_round,
+            "valid_block": (self._engine.valid_block.to_dict()
+                            if self._engine.valid_block is not None else None),
+            "valid_round": self._engine.valid_round,
+            "polka": (self._engine.polka.to_dict()
+                      if self._engine.polka is not None else None),
+        }, sort_keys=True)
         self._store.save_state(
             height=self._engine.height,
             round_no=self._engine.round,
             committed=self._engine.committed,
             proposal_hash=self._engine.proposal_hash,
+            engine_json=engine_json,
         )
 
     async def stop(self) -> None:
@@ -507,10 +538,14 @@ class ConsensusNode:
             )
             self._engine.add_vote(vote)
             if self._store is not None:
-                self._store.save_vote(
-                    height=height, round_no=round_no, phase=phase,
-                    validator=self.node_id, block_hash=block_hash,
-                    signature=vote.signature)
+                try:
+                    self._store.save_vote(
+                        height=height, round_no=round_no, phase=phase,
+                        validator=self.node_id, block_hash=block_hash,
+                        signature=vote.signature)
+                except Exception:
+                    marker.discard(key)
+                    return
             self._persist_state()
         await self._broadcast({"type": "VOTE", "vote": vote.to_dict()})
         await self._maybe_advance()
@@ -537,6 +572,9 @@ class ConsensusNode:
             if self._engine.proposal is None:
                 return
             if self._engine.has_prevote_quorum():
+                # Lock and retain the Polka proof even if this node never sees
+                # a local precommit quorum before the round timeout.
+                self._engine.prevote_certificate()
                 marker = (self._engine.height, self._engine.round)
                 if marker not in self._precommit_sent:
                     self._precommit_sent.add(marker)

@@ -35,7 +35,8 @@ class ConsensusStore:
                 height INTEGER NOT NULL,
                 round INTEGER NOT NULL,
                 committed INTEGER NOT NULL,
-                proposal_hash TEXT
+                proposal_hash TEXT,
+                engine_json TEXT
             );
             CREATE TABLE IF NOT EXISTS consensus_votes(
                 height INTEGER NOT NULL,
@@ -47,6 +48,11 @@ class ConsensusStore:
                 PRIMARY KEY (height, round, phase, validator)
             );
         """)
+        columns = {row[1] for row in self._conn.execute(
+            "PRAGMA table_info(consensus_state)").fetchall()}
+        if "engine_json" not in columns:
+            self._conn.execute(
+                "ALTER TABLE consensus_state ADD COLUMN engine_json TEXT")
         self._conn.commit()
 
     def save_block(self, height: int, block_hash: str, block_json: str,
@@ -60,20 +66,34 @@ class ConsensusStore:
                 "VALUES(?, ?)", (height, certificate_json))
 
     def save_state(self, *, height: int, round_no: int, committed: bool,
-                   proposal_hash: str | None) -> None:
+                   proposal_hash: str | None,
+                   engine_json: str | None = None) -> None:
         with self._conn:
             self._conn.execute(
-                "INSERT INTO consensus_state(id, height, round, committed, proposal_hash) "
-                "VALUES(1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
-                "height=excluded.height, round=excluded.round, "
-                "committed=excluded.committed, proposal_hash=excluded.proposal_hash",
-                (height, round_no, 1 if committed else 0, proposal_hash))
+                "INSERT INTO consensus_state(id, height, round, committed, "
+                "proposal_hash, engine_json) VALUES(1, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET height=excluded.height, "
+                "round=excluded.round, committed=excluded.committed, "
+                "proposal_hash=excluded.proposal_hash, "
+                "engine_json=excluded.engine_json",
+                (height, round_no, 1 if committed else 0, proposal_hash,
+                 engine_json))
 
     def save_vote(self, *, height: int, round_no: int, phase: str,
                   validator: str, block_hash: str, signature: str) -> None:
         with self._conn:
+            row = self._conn.execute(
+                "SELECT block_hash, signature FROM consensus_votes "
+                "WHERE height=? AND round=? AND phase=? AND validator=?",
+                (height, round_no, phase, validator)).fetchone()
+            if row is not None:
+                if (str(row["block_hash"]) != block_hash
+                        or str(row["signature"]) != signature):
+                    raise ConsensusStoreError(
+                        "validator already signed a different value for this round")
+                return
             self._conn.execute(
-                "INSERT OR REPLACE INTO consensus_votes"
+                "INSERT INTO consensus_votes"
                 "(height, round, phase, validator, block_hash, signature) "
                 "VALUES(?, ?, ?, ?, ?, ?)",
                 (height, round_no, phase, validator, block_hash, signature))
@@ -87,14 +107,22 @@ class ConsensusStore:
 
     def load_state(self) -> dict:
         row = self._conn.execute(
-            "SELECT height, round, committed, proposal_hash "
+            "SELECT height, round, committed, proposal_hash, engine_json "
             "FROM consensus_state WHERE id = 1").fetchone()
         if row is None:
             return {"height": 0, "round": 0, "committed": False,
-                    "proposal_hash": None}
+                    "proposal_hash": None, "engine_json": None}
         return {"height": int(row["height"]), "round": int(row["round"]),
                 "committed": bool(row["committed"]),
-                "proposal_hash": row["proposal_hash"]}
+                "proposal_hash": row["proposal_hash"],
+                "engine_json": row["engine_json"]}
+
+    def load_votes(self) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT height, round, phase, validator, block_hash, signature "
+            "FROM consensus_votes ORDER BY height, round, phase, validator"
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def close(self) -> None:
         self._conn.close()
