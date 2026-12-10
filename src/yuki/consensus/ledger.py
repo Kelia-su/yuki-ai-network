@@ -65,6 +65,7 @@ class Ledger:
     def __init__(self, accounts: Mapping[str, Account] | None = None, *,
                  require_signatures: bool = False) -> None:
         self.accounts: dict[str, Account] = {}
+        self.settled_works: set[str] = set()
         self.require_signatures = bool(require_signatures)
         if accounts:
             for key, value in accounts.items():
@@ -73,7 +74,9 @@ class Ledger:
                     public_key=str(value.public_key))
 
     def clone(self) -> "Ledger":
-        return Ledger(self.accounts, require_signatures=self.require_signatures)
+        clone = Ledger(self.accounts, require_signatures=self.require_signatures)
+        clone.settled_works = set(self.settled_works)
+        return clone
 
     def balance(self, account: str) -> int:
         return self.accounts.get(_account(account), Account()).balance
@@ -112,6 +115,11 @@ class Ledger:
                 "nonce": state.nonce,
                 "public_key": state.public_key,
             }))
+        for work_id in sorted(self.settled_works):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-settled-work/v1",
+                "work_id": work_id,
+            }))
         return merkle.root_of_data(items)
 
     def root_hex(self) -> str:
@@ -135,6 +143,12 @@ class Ledger:
                 raise LedgerError(
                     "SETTLE requires work_id,worker,work,treasury_account,treasury,"
                     "audit_account,audit,founder_account,founder")
+            work_id = payload["work_id"]
+            if (not isinstance(work_id, str) or not work_id
+                    or len(work_id) > 128):
+                raise LedgerError("work_id must be a non-empty string <= 128 chars")
+            if work_id in self.settled_works:
+                raise LedgerError("work_id was already settled")
             worker = _account(payload["worker"], "worker")
             allocations = {
                 worker: _amount(payload["work"]),
@@ -146,6 +160,10 @@ class Ledger:
                     _amount(payload["founder"]),
             }
             sender = _account(tx.sender, "sender")
+            if len(allocations) != 4:
+                raise LedgerError("SETTLE recipient addresses must be distinct")
+            if sender in allocations:
+                raise LedgerError("SETTLE sender must not be a recipient")
             amount = sum(allocations.values())
             recipient = worker
         if sender == recipient:
@@ -182,6 +200,7 @@ class Ledger:
                 receiver = self.accounts.get(target, Account())
                 self.accounts[target] = Account(
                     receiver.balance + value, receiver.nonce, receiver.public_key)
+            self.settled_works.add(work_id)
             return
         receiver = self.accounts.get(recipient, Account())
         if receiver.balance + amount > MAX_BALANCE:

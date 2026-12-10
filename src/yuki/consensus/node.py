@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 
 from .bft import BFTEngine, BFTError
 from .chain import Chain, ChainError
+from .ledger import LedgerError
 from .p2p import P2PClient, P2PError, P2PServer
 from .store import ConsensusStore
 from .signing import (
@@ -455,7 +456,10 @@ class ConsensusNode:
                 "sender": self.node_id,
                 "signature": self._round_change_signature(height, round_no)})
             if self._engine.proposer() == self.node_id:
-                await self._propose_current()
+                try:
+                    await self._propose_current()
+                except Exception:
+                    continue
 
     async def _on_round_change(self, height: int, round_no: int,
                                sender: str) -> None:
@@ -493,9 +497,24 @@ class ConsensusNode:
             else:
                 timestamp = max(
                     1, self.chain.head.header.timestamp + 1)
-                block = self.chain.build_block(
-                    tuple(self.mempool), timestamp=timestamp,
-                    proposer=self.node_id)
+                try:
+                    block = self.chain.build_block(
+                        tuple(self.mempool), timestamp=timestamp,
+                        proposer=self.node_id)
+                except ChainError:
+                    valid = []
+                    for candidate in self.mempool:
+                        try:
+                            self.chain.ledger.clone().apply(candidate)
+                        except LedgerError:
+                            continue
+                        valid.append(candidate)
+                    self.mempool = valid
+                    if not valid:
+                        return None
+                    block = self.chain.build_block(
+                        tuple(valid), timestamp=timestamp,
+                        proposer=self.node_id)
                 valid_round = -1
                 polka = None
                 if self._hybrid:
