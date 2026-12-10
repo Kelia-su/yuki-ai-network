@@ -5,7 +5,9 @@ SQLite testnode. Native block v3 carries this root together with model_root,
 params_hash and a composite app_hash; v2 blocks remain readable.
 
 Excluded tables are append-only transport/history logs (``meta``, ``blocks``,
-``transactions``), not current consensus state.
+``transactions``) and the local ``audit_usage`` wall-clock quota table. Proxy
+AUTOINCREMENT ids are excluded from their eight state tables because SQLite does
+not rewind sqlite_sequence after delete/rollback; the root is content-addressed.
 """
 from __future__ import annotations
 
@@ -18,7 +20,22 @@ DOMAIN_TABLE = b"YUKI/native/state-table/v1"
 DOMAIN_STATE = b"YUKI/native/state-root/v1"
 DOMAIN_PARAMS = b"YUKI/native/params/v1"
 
-# Order is part of the commitment format.
+# Proxy AUTOINCREMENT ids are local allocation artifacts: SQLite does not
+# rewind sqlite_sequence on DELETE/rollback, so two nodes with identical logical
+# state can have different ids. They must never enter the consensus root.
+AUTOINCREMENT_ID_TABLES = frozenset({
+    "rewards",
+    "bonds",
+    "treasury_payouts",
+    "audit_pool",
+    "audit_rewards",
+    "audit_payouts",
+    "faucet_mints",
+    "challenges",
+})
+
+# Order is part of the commitment format. audit_usage.seconds is a local wall-
+# clock DoS quota, not consensus state; it is deliberately excluded.
 STATE_TABLES: tuple[str, ...] = (
     "node_state",
     "tasks",
@@ -34,7 +51,6 @@ STATE_TABLES: tuple[str, ...] = (
     "devices",
     "bans",
     "text_commitments",
-    "audit_usage",
     "audit_rewards",
     "audit_payouts",
     "disputes",
@@ -55,9 +71,9 @@ def _canonical_value(value):
     if isinstance(value, (bytes, bytearray, memoryview)):
         return {"type": "bytes", "value": bytes(value).hex()}
     if isinstance(value, float):
-        # SQLite REAL values (for example audit_usage.seconds) are not allowed
-        # directly in canonical JSON; tag and decimalize them explicitly.
-        return {"type": "real", "value": canonical.decimal_text(value)}
+        raise NativeStateError(
+            "REAL values are not allowed in consensus state; "
+            "use a deterministic integer or keep the table local")
     if isinstance(value, (str, int)) or value is None:
         return value
     raise NativeStateError(f"unsupported SQLite value type: {type(value).__name__}")
@@ -70,7 +86,12 @@ def _table_rows(conn: sqlite3.Connection, table: str) -> list[dict]:
         raise NativeStateError(f"cannot read state table {table}: {exc}") from exc
     items = []
     for row in rows:
-        data = {str(key): _canonical_value(row[key]) for key in row.keys()}
+        data = {}
+        for key in row.keys():
+            name = str(key)
+            if name == "id" and table in AUTOINCREMENT_ID_TABLES:
+                continue
+            data[name] = _canonical_value(row[key])
         items.append(data)
     items.sort(key=canonical.canonical_json)
     return items

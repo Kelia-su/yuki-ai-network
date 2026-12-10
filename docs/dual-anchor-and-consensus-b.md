@@ -1,6 +1,9 @@
 # Dual anchor + native consensus scaffold
 
-Status: **experimental scaffold, not a running consensus network.** The current
+Status: **see [native-consensus-prototype.md](native-consensus-prototype.md) for
+the executable four-validator prototype and native block v3.** This document
+remains the interface/design baseline; it is no longer accurate to say the
+prototype has not landed. The current
 single-producer `NativeNode` remains the only executable chain. Nothing here is
 connected to mainnet or to real Bitcoin transactions yet.
 

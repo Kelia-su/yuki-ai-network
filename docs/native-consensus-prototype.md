@@ -99,6 +99,14 @@ audit pools, bonds, bans, challenges, disputes, and related state).
 `NativeNode.state_commitment()` exposes it and `status()`/`reconcile()` report
 it.
 
+Consensus-root rules:
+
+- eight tables with proxy `AUTOINCREMENT` ids (`rewards`, `bonds`,
+  `treasury_payouts`, `audit_pool`, `audit_rewards`, `audit_payouts`,
+  `faucet_mints`, `challenges`) are hashed without their `id` column;
+- `audit_usage` is a node-local wall-clock DoS quota and is excluded;
+- a REAL value reaching a consensus table is rejected rather than decimalized.
+
 Native block **v3** now carries:
 
 ```text
