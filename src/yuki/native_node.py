@@ -1734,6 +1734,74 @@ class NativeNode:
 
     REPLICA_FINALITY_BLOCKS = 2
 
+    def challenge_replica_group(self, coordinate_digest: str,
+                                challenger: bytes, *, reason: str) -> dict:
+        """File a group-level challenge before finality."""
+        if not isinstance(challenger, bytes) or len(challenger) != 32:
+            raise NativeNodeError("challenger must be 32 bytes")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 256:
+            raise NativeNodeError("challenge reason is required (<=256 chars)")
+        with self.store.transaction() as conn:
+            group = conn.execute(
+                "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            status = str(group["status"])
+            if status not in ("accepted", "arbitrated"):
+                raise NativeNodeError("only accepted/arbitrated groups can be challenged")
+            if group["finalized_height"] is not None:
+                raise NativeNodeError("replica group is already finalized")
+            state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
+            height = 0 if state is None else int(state["height"])
+            if height >= int(group["created_height"]) + self.REPLICA_FINALITY_BLOCKS:
+                raise NativeNodeError("replica challenge window is closed")
+            try:
+                conn.execute(
+                    "INSERT INTO replica_challenges(coordinate_digest, challenger, reason, "
+                    "status, created_height, resolved_height) "
+                    "VALUES(?, ?, ?, 'pending', ?, NULL)",
+                    (coordinate_digest, challenger, reason.strip(), height))
+            except sqlite3.IntegrityError as exc:
+                raise NativeNodeError("this challenger already challenged the group") from exc
+            return {"coordinate_digest": coordinate_digest,
+                    "challenger": challenger.hex(), "status": "pending",
+                    "created_height": height}
+
+    def resolve_replica_challenge(self, coordinate_digest: str,
+                                  challenger: bytes, *, upheld: bool) -> dict:
+        """Resolve a pending group challenge; upheld blocks finality."""
+        if not isinstance(challenger, bytes) or len(challenger) != 32:
+            raise NativeNodeError("challenger must be 32 bytes")
+        if not isinstance(upheld, bool):
+            raise NativeNodeError("upheld must be boolean")
+        with self.store.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM replica_challenges WHERE coordinate_digest=? AND challenger=?",
+                (coordinate_digest, challenger)).fetchone()
+            if row is None:
+                raise NativeNodeError("unknown replica challenge")
+            if str(row["status"]) != "pending":
+                raise NativeNodeError("replica challenge is already resolved")
+            state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
+            height = 0 if state is None else int(state["height"])
+            status = "upheld" if upheld else "rejected"
+            conn.execute(
+                "UPDATE replica_challenges SET status=?, resolved_height=? "
+                "WHERE coordinate_digest=? AND challenger=?",
+                (status, height, coordinate_digest, challenger))
+            if upheld:
+                conn.execute(
+                    "UPDATE replica_groups SET status='disputed', verdict_json=? "
+                    "WHERE coordinate_digest=?",
+                    (json.dumps({"arbitration": False, "challenge_upheld": True},
+                                sort_keys=True), coordinate_digest))
+                conn.execute(
+                    "UPDATE replica_slots SET status='outlier' WHERE coordinate_digest=?",
+                    (coordinate_digest,))
+            return {"coordinate_digest": coordinate_digest,
+                    "challenger": challenger.hex(), "status": status}
+
     def finalize_replica_group(self, coordinate_digest: str) -> dict:
         """Finalize an accepted group only after the challenge window."""
         with self.store.transaction() as conn:
@@ -1751,6 +1819,11 @@ class NativeNode:
                 return {"coordinate_digest": coordinate_digest, "status": status,
                         "finalized_height": int(group["finalized_height"]),
                         "idempotent": True}
+            pending = conn.execute(
+                "SELECT 1 FROM replica_challenges WHERE coordinate_digest=? "
+                "AND status='pending' LIMIT 1", (coordinate_digest,)).fetchone()
+            if pending is not None:
+                raise NativeNodeError("replica group has a pending challenge")
             if height < int(group["created_height"]) + self.REPLICA_FINALITY_BLOCKS:
                 raise NativeNodeError("replica group is still in its challenge window")
             conn.execute(

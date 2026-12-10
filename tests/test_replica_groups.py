@@ -354,8 +354,16 @@ def test_replica_finality_materializes_shared_works_and_seals(tmp_path):
             assignment.coordinate_digest, {0: True, 1: True})["status"] == "arbitrated"
         with pytest.raises(NativeNodeError, match="challenge window"):
             node.finalize_replica_group(assignment.coordinate_digest)
+        challenger = b"\x71" * 32
+        assert node.challenge_replica_group(
+            assignment.coordinate_digest, challenger,
+            reason="test challenge")["status"] == "pending"
         node.produce_block()
         node.produce_block()
+        with pytest.raises(NativeNodeError, match="pending challenge"):
+            node.finalize_replica_group(assignment.coordinate_digest)
+        assert node.resolve_replica_challenge(
+            assignment.coordinate_digest, challenger, upheld=False)["status"] == "rejected"
         assert node.finalize_replica_group(
             assignment.coordinate_digest)["finalized_height"] == 2
         result = node.materialize_replica_works(assignment.coordinate_digest)

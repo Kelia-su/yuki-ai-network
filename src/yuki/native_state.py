@@ -58,6 +58,7 @@ STATE_TABLES: tuple[str, ...] = (
     "challenges",
     "replica_groups",
     "replica_slots",
+    "replica_challenges",
 )
 
 # Snapshot covers consensus state only. ``transactions`` is a historical log;

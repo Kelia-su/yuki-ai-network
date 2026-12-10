@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -157,6 +157,16 @@ CREATE TABLE IF NOT EXISTS replica_slots (
     share_weight TEXT NOT NULL DEFAULT '0',
     PRIMARY KEY (coordinate_digest, slot),
     UNIQUE (coordinate_digest, account)
+);
+
+CREATE TABLE IF NOT EXISTS replica_challenges (
+    coordinate_digest TEXT NOT NULL REFERENCES replica_groups(coordinate_digest),
+    challenger BLOB NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'rejected', 'upheld')),
+    created_height INTEGER NOT NULL,
+    resolved_height INTEGER,
+    PRIMARY KEY (coordinate_digest, challenger)
 );
 
 CREATE TABLE IF NOT EXISTS settlement_windows (
@@ -839,6 +849,21 @@ class NodeStore:
         if "finalized_height" not in columns:
             conn.execute("ALTER TABLE replica_groups ADD COLUMN finalized_height INTEGER")
 
+    @staticmethod
+    def _migrate_to_19(conn: sqlite3.Connection) -> None:
+        """Version 19: group-level challenge records."""
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS replica_challenges (
+                coordinate_digest TEXT NOT NULL REFERENCES replica_groups(coordinate_digest),
+                challenger BLOB NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('pending', 'rejected', 'upheld')),
+                created_height INTEGER NOT NULL,
+                resolved_height INTEGER,
+                PRIMARY KEY (coordinate_digest, challenger)
+            );
+        """)
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -849,7 +874,7 @@ class NodeStore:
                  12: cls._migrate_to_12, 13: cls._migrate_to_13,
                  14: cls._migrate_to_14, 15: cls._migrate_to_15,
                  16: cls._migrate_to_16, 17: cls._migrate_to_17,
-                 18: cls._migrate_to_18}
+                 18: cls._migrate_to_18, 19: cls._migrate_to_19}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -908,6 +933,7 @@ class NodeStore:
             # Unversioned files may already contain legacy replica tables.
             self._migrate_to_17(conn)
             self._migrate_to_18(conn)
+            self._migrate_to_19(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
