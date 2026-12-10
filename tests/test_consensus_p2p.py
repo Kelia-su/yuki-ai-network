@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from yuki.consensus.p2p import (
+    validator_identity_from_cert,
     certificate_fingerprint,
     MAX_FRAME,
     P2PClient,
@@ -752,3 +753,17 @@ def test_hot_certificate_rotation_and_revocation_closes_all_writers_for_peer(tmp
             await server.stop()
 
     asyncio.run(scenario())
+
+
+def test_certificate_identity_requires_exactly_one_non_empty_ou():
+    assert validator_identity_from_cert(
+        {"subject": ((("organizationalUnitName", "a" * 64),),)}
+    ) == "a" * 64
+    assert validator_identity_from_cert(
+        {"subject": ((("organizationalUnitName", "a" * 64),),
+                     (("organizationalUnitName", "b" * 64),))}
+    ) is None
+    assert validator_identity_from_cert(
+        {"subject": ((("organizationalUnitName", ""),),)}
+    ) is None
+    assert validator_identity_from_cert({"subject": ()}) is None

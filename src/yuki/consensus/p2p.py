@@ -37,11 +37,16 @@ def validator_identity_from_cert(peercert: dict | None) -> str | None:
     """
     if not isinstance(peercert, dict):
         return None
-    for rdn in peercert.get("subject", ()):  # type: ignore[union-attr]
-        for key, value in rdn:
-            if key == "organizationalUnitName" and isinstance(value, str):
-                return value
-    return None
+    organizational_units = [
+        value
+        for rdn in peercert.get("subject", ())  # type: ignore[union-attr]
+        for key, value in rdn
+        if key == "organizationalUnitName"
+    ]
+    if len(organizational_units) != 1:
+        return None
+    value = organizational_units[0]
+    return value if isinstance(value, str) and value else None
 
 
 class P2PError(RuntimeError):
