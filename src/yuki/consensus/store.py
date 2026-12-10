@@ -1,12 +1,13 @@
 """SQLite persistence for the consensus prototype.
 
 Stores committed blocks/certificates, the current BFT height/round/step and
-individual votes. This is a restart-safety scaffold, not a production database
-with crash-consistent vote locking yet.
+individual votes. Vote + engine state and block + certificate + engine state multi-row
+updates are grouped in single SQLite transactions.
 """
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 
@@ -55,21 +56,29 @@ class ConsensusStore:
                 "ALTER TABLE consensus_state ADD COLUMN engine_json TEXT")
         self._conn.commit()
 
-    def save_block(self, height: int, block_hash: str, block_json: str,
-                   certificate_json: str) -> None:
+    @contextmanager
+    def transaction(self):
+        """Yield one SQLite transaction for atomic multi-row updates."""
         with self._conn:
-            self._conn.execute(
+            yield self._conn
+
+    def save_block(self, height: int, block_hash: str, block_json: str,
+                   certificate_json: str, *, conn=None) -> None:
+        with (self._conn if conn is None else nullcontext()):
+            target = self._conn if conn is None else conn
+            target.execute(
                 "INSERT OR REPLACE INTO consensus_blocks(height, hash, block_json) "
                 "VALUES(?, ?, ?)", (height, block_hash, block_json))
-            self._conn.execute(
+            target.execute(
                 "INSERT OR REPLACE INTO consensus_certificates(height, certificate_json) "
                 "VALUES(?, ?)", (height, certificate_json))
 
     def save_state(self, *, height: int, round_no: int, committed: bool,
                    proposal_hash: str | None,
-                   engine_json: str | None = None) -> None:
-        with self._conn:
-            self._conn.execute(
+                   engine_json: str | None = None, conn=None) -> None:
+        with (self._conn if conn is None else nullcontext()):
+            target = self._conn if conn is None else conn
+            target.execute(
                 "INSERT INTO consensus_state(id, height, round, committed, "
                 "proposal_hash, engine_json) VALUES(1, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET height=excluded.height, "
@@ -80,9 +89,11 @@ class ConsensusStore:
                  engine_json))
 
     def save_vote(self, *, height: int, round_no: int, phase: str,
-                  validator: str, block_hash: str, signature: str) -> None:
-        with self._conn:
-            row = self._conn.execute(
+                  validator: str, block_hash: str, signature: str,
+                  conn=None) -> None:
+        with (self._conn if conn is None else nullcontext()):
+            target = self._conn if conn is None else conn
+            row = target.execute(
                 "SELECT block_hash, signature FROM consensus_votes "
                 "WHERE height=? AND round=? AND phase=? AND validator=?",
                 (height, round_no, phase, validator)).fetchone()
@@ -92,7 +103,7 @@ class ConsensusStore:
                     raise ConsensusStoreError(
                         "validator already signed a different value for this round")
                 return
-            self._conn.execute(
+            target.execute(
                 "INSERT INTO consensus_votes"
                 "(height, round, phase, validator, block_hash, signature) "
                 "VALUES(?, ?, ?, ?, ?, ?)",

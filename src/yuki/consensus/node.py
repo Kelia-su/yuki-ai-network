@@ -384,7 +384,7 @@ class ConsensusNode:
                 break
         return applied
 
-    def _persist_state(self) -> None:
+    def _persist_state(self, *, conn=None) -> None:
         if self._store is None:
             return
         engine_json = json.dumps({
@@ -403,6 +403,7 @@ class ConsensusNode:
             committed=self._engine.committed,
             proposal_hash=self._engine.proposal_hash,
             engine_json=engine_json,
+            conn=conn,
         )
 
     async def stop(self) -> None:
@@ -828,14 +829,17 @@ class ConsensusNode:
             self._engine.add_vote(vote)
             if self._store is not None:
                 try:
-                    self._store.save_vote(
-                        height=height, round_no=round_no, phase=phase,
-                        validator=self.node_id, block_hash=block_hash,
-                        signature=vote.signature)
+                    with self._store.transaction() as conn:
+                        self._store.save_vote(
+                            height=height, round_no=round_no, phase=phase,
+                            validator=self.node_id, block_hash=block_hash,
+                            signature=vote.signature, conn=conn)
+                        self._persist_state(conn=conn)
                 except Exception:
                     marker.discard(key)
                     return
-            self._persist_state()
+            else:
+                self._persist_state()
         await self._broadcast({"type": "VOTE", "vote": vote.to_dict()})
         await self._maybe_advance()
 
@@ -848,11 +852,14 @@ class ConsensusNode:
             except BFTError:
                 return
             if self._store is not None:
-                self._store.save_vote(
-                    height=vote.height, round_no=vote.round, phase=vote.phase,
-                    validator=vote.validator, block_hash=vote.block_hash,
-                    signature=vote.signature)
-            self._persist_state()
+                with self._store.transaction() as conn:
+                    self._store.save_vote(
+                        height=vote.height, round_no=vote.round, phase=vote.phase,
+                        validator=vote.validator, block_hash=vote.block_hash,
+                        signature=vote.signature, conn=conn)
+                    self._persist_state(conn=conn)
+            else:
+                self._persist_state()
         await self._maybe_advance()
 
     async def _maybe_advance(self) -> None:
@@ -934,13 +941,19 @@ class ConsensusNode:
             included = {tx.digest() for tx in block.transactions}
             self.mempool = [tx for tx in self.mempool if tx.digest() not in included]
             if self._store is not None:
-                self._store.save_block(
-                    block.header.height, block.header.hash_hex(),
-                    json.dumps(block.to_dict(), sort_keys=True),
-                    json.dumps(certificate.to_dict(), sort_keys=True))
-            self._committed_height = block.header.height
-            self._reset_engine(block.header.height + 1, 0)
-            self._persist_state()
+                with self._store.transaction() as conn:
+                    self._store.save_block(
+                        block.header.height, block.header.hash_hex(),
+                        json.dumps(block.to_dict(), sort_keys=True),
+                        json.dumps(certificate.to_dict(), sort_keys=True),
+                        conn=conn)
+                    self._committed_height = block.header.height
+                    self._reset_engine(block.header.height + 1, 0)
+                    self._persist_state(conn=conn)
+            else:
+                self._committed_height = block.header.height
+                self._reset_engine(block.header.height + 1, 0)
+                self._persist_state()
 
     def _verify_certificate(self, certificate: CommitCertificate,
                             block: Block) -> None:
