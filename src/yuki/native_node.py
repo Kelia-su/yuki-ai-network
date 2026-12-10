@@ -2651,6 +2651,11 @@ class NativeNode:
                      int(group["finalized_height"])))
                 created.append(self._work_dict(conn.execute(
                     "SELECT * FROM works WHERE work_id=?", (work_id,)).fetchone()))
+            if group["assignment_id"]:
+                conn.execute(
+                    "UPDATE replica_assignment_envelopes SET status='settled', "
+                    "settled_height=? WHERE assignment_id=? AND status != 'settled'",
+                    (int(group["finalized_height"]), str(group["assignment_id"])))
             return {"coordinate_digest": coordinate_digest,
                     "total_weight": str(group["total_weight"]),
                     "works": created}
