@@ -1,0 +1,119 @@
+"""Operator/test-only replica request dispatcher; not network-exposed.
+
+This module starts no HTTP server and provides no public network authentication.
+Bodies are JSON objects limited to 16 MiB when encoded as compact UTF-8 JSON.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+
+from .native_node import NativeNode, NativeNodeError
+
+MAX_BODY = 16 * 1024 * 1024
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_CONFLICTS = {
+    "replica group already exists",
+    "settlement window is sealed",
+    "settlement day is in the future of the test clock",
+    "replica group is not collecting reveals",
+    "replica slot already revealed different bytes",
+    "replica reveal does not match its commitment",
+}
+
+
+def _digest(value: object, label: str) -> str:
+    if not isinstance(value, str) or not _DIGEST.fullmatch(value):
+        raise ValueError(f"{label} must be 64 lowercase hex")
+    return value
+
+
+class ReplicaOperatorAPI:
+    """Dispatch local operator requests without running a transport or settlement."""
+
+    def __init__(self, node: NativeNode):
+        self.node = node
+
+    def dispatch(self, method: str, path: str, body: dict | None) -> tuple[int, dict]:
+        try:
+            if not isinstance(method, str) or not re.fullmatch(r"[A-Z]+", method):
+                raise ValueError("method must be an uppercase HTTP method")
+            if (not isinstance(path, str) or not path.startswith("/")
+                    or len(path) > 2048 or any(ord(c) <= 32 for c in path)):
+                raise ValueError("invalid request path")
+            if body is not None:
+                if not isinstance(body, dict):
+                    raise ValueError("body must be a JSON object")
+                encoded = json.dumps(body, ensure_ascii=False, allow_nan=False,
+                                     separators=(",", ":")).encode("utf-8")
+                if len(encoded) > MAX_BODY:
+                    raise ValueError("request body too large")
+
+            if method == "POST" and path in ("/replica/group", "/replica/reveal"):
+                if body is None:
+                    raise ValueError("body is required")
+                coordinate = _digest(body["coordinate_digest"], "coordinate_digest")
+                if path == "/replica/group":
+                    slots = body["slots"]
+                    if not isinstance(slots, list) or not 2 <= len(slots) <= 8:
+                        raise ValueError("slots must be a list of 2..8 objects")
+                    normalized = []
+                    for slot in slots:
+                        if not isinstance(slot, dict):
+                            raise ValueError("slot must be an object")
+                        account = _digest(slot["account_hex"], "account_hex")
+                        normalized.append({
+                            "account": bytes.fromhex(account),
+                            "backend_hash": slot["backend_hash"],
+                            "commitment": slot["commitment"],
+                        })
+                    return 200, self.node.create_replica_group(
+                        coordinate, steps=body["steps"],
+                        settlement_day=body["settlement_day"], window_id=body["window_id"],
+                        total_weight=body["total_weight"], slots=normalized)
+
+                slot = body["slot"]
+                if type(slot) is not int or not 0 <= slot < 8:
+                    raise ValueError("slot must be an integer in [0, 7]")
+                evidence = nonce = None
+                if "evidence" in body or "reveal_nonce" in body:
+                    if not isinstance(body.get("evidence"), str):
+                        raise ValueError("evidence must be base64 with reveal_nonce")
+                    raw_nonce = body.get("reveal_nonce")
+                    if (not isinstance(raw_nonce, str)
+                            or not re.fullmatch(r"(?:[0-9a-f]{2})+", raw_nonce)):
+                        raise ValueError("reveal_nonce must be nonempty lowercase hex")
+                    evidence = base64.b64decode(body["evidence"], validate=True)
+                    # NativeNode accepts hex text, and decodes it for commitment checking.
+                    nonce = bytes.fromhex(raw_nonce).hex()
+                return 200, self.node.record_replica_reveal(
+                    coordinate, slot, evidence_digest=body["evidence_digest"],
+                    checkpoint_sha256=body["checkpoint_sha256"],
+                    result_digest=body["result_digest"], evidence=evidence,
+                    reveal_nonce=nonce)
+
+            if method == "GET" and path.startswith("/replica/group/"):
+                if body:
+                    raise ValueError("GET does not accept a body")
+                coordinate = _digest(path[len("/replica/group/"):], "coordinate_digest")
+                plan = self.node.replica_share_plan(coordinate)
+                with self.node.store.read() as conn:
+                    group = conn.execute(
+                        "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                        (coordinate,)).fetchone()
+                if group is not None:
+                    for key in ("status", "created_height", "settlement_day", "window_id",
+                                "finalized_height"):
+                        if key in group.keys():
+                            plan[key] = group[key]
+                return 200, plan
+            return 404, {"error": "unknown route"}
+        except NativeNodeError as exc:
+            message = str(exc)
+            code = 404 if message in {"unknown replica group", "unknown replica slot"} else (
+                409 if message in _CONFLICTS else 400)
+            return code, {"error": message}
+        except (KeyError, TypeError, ValueError, RecursionError, OverflowError) as exc:
+            return 400, {"error": str(exc)}

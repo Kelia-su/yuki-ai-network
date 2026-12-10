@@ -378,3 +378,23 @@ def test_replica_finality_materializes_shared_works_and_seals(tmp_path):
             "4.700000000000", "4.700000000000"]
     finally:
         node.store.close()
+
+
+def test_upheld_group_challenge_blocks_finality(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        assert node.evaluate_replica_group(
+            assignment.coordinate_digest, [honest, honest])["status"] == "accepted"
+        challenger = b"\x72" * 32
+        node.challenge_replica_group(assignment.coordinate_digest, challenger,
+                                     reason="upheld challenge")
+        assert node.resolve_replica_challenge(
+            assignment.coordinate_digest, challenger, upheld=True)["status"] == "upheld"
+        node.produce_block(); node.produce_block()
+        with pytest.raises(NativeNodeError):
+            node.finalize_replica_group(assignment.coordinate_digest)
+        with pytest.raises(NativeNodeError):
+            node.materialize_replica_works(assignment.coordinate_digest)
+    finally:
+        node.store.close()
