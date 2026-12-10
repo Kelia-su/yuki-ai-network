@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from dataclasses import dataclass, replace
@@ -60,6 +61,7 @@ from .settlement import (
 GENESIS_PREVIOUS = "0" * 64
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 MAX_REPLICA_WEIGHT = (1 << 63) - 1
+INSECURE_REPLICA_TEST_MODE_ENV = "YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE"
 NATIVE_BLOCK_VERSION = 4
 NATIVE_BLOCK_VERSION_V3 = 3
 SNAPSHOT_RETENTION = 256
@@ -1492,6 +1494,10 @@ class NativeNode:
             raise NativeNodeError("allow_unregistered_workers must be a boolean")
         if type(require_commitment) is not bool:
             raise NativeNodeError("require_commitment must be a boolean")
+        if (allow_unregistered_workers or not require_commitment) and (
+            os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1"
+        ):
+            raise NativeNodeError("insecure replica test mode is disabled")
         if isinstance(total_weight, str):
             if not re.fullmatch(r"[0-9]{1,19}", total_weight):
                 raise NativeNodeError("total_weight must be a positive integer <= 2**63 - 1")
@@ -1773,6 +1779,7 @@ class NativeNode:
             state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
             height = 0 if state is None else int(state["height"])
             accepted = bool(verdict.agree)
+            spot_checked = 0
             if accepted and spot_check_rate > 0:
                 from .replica_protocol import spot_check_selected
                 if spot_check_selected(coordinate_digest, spot_check_rate, seed):
@@ -1781,14 +1788,16 @@ class NativeNode:
                     verdict_dict["spot_check"] = True
                     status = "disputed"
                 else:
+                    spot_checked = 1
                     verdict_dict = verdict.to_dict()
                     status = "accepted"
             else:
                 verdict_dict = verdict.to_dict()
                 status = "accepted" if accepted else "disputed"
             conn.execute(
-                "UPDATE replica_groups SET status=?, verdict_json=? WHERE coordinate_digest=?",
-                (status, json.dumps(verdict_dict, sort_keys=True), coordinate_digest))
+                "UPDATE replica_groups SET status=?, verdict_json=?, spot_checked=? "
+                "WHERE coordinate_digest=?",
+                (status, json.dumps(verdict_dict, sort_keys=True), spot_checked, coordinate_digest))
             if status == "accepted":
                 conn.execute(
                     "UPDATE replica_groups SET accepted_height=COALESCE(accepted_height, ?) "
@@ -1836,8 +1845,9 @@ class NativeNode:
             verdict = {"arbitration": True, "accepted": accepted,
                        "slots": {str(k): v for k, v in sorted(verdicts.items())}}
             conn.execute(
-                "UPDATE replica_groups SET status=?, verdict_json=? WHERE coordinate_digest=?",
-                (status, json.dumps(verdict, sort_keys=True), coordinate_digest))
+                "UPDATE replica_groups SET status=?, verdict_json=?, referee_verified=? "
+                "WHERE coordinate_digest=?",
+                (status, json.dumps(verdict, sort_keys=True), int(accepted), coordinate_digest))
             if accepted:
                 state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
                 height = 0 if state is None else int(state["height"])
@@ -1923,15 +1933,15 @@ class NativeNode:
             if str(row["status"]) != "pending":
                 raise NativeNodeError("replica challenge is already resolved")
             bond = conn.execute(
-                "SELECT id FROM bonds WHERE work_id=? AND account=? AND status='locked'",
+                "SELECT * FROM bonds WHERE work_id=? AND account=? AND status='locked'",
                 (f"replica:{coordinate_digest}", challenger)).fetchone()
             if bond is not None:
                 bond_id = int(bond["id"])
                 if not upheld and payee is None:
                     raise NativeNodeError(
                         "rejected bonded challenge needs a treasury or beneficiary")
-            state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
-            height = 0 if state is None else int(state["height"])
+            state, registry = self._load(conn)
+            height = int(state["height"])
             status = "upheld" if upheld else "rejected"
             conn.execute(
                 "UPDATE replica_challenges SET status=?, resolved_height=? "
@@ -1946,14 +1956,57 @@ class NativeNode:
                 conn.execute(
                     "UPDATE replica_slots SET status='outlier' WHERE coordinate_digest=?",
                     (coordinate_digest,))
-        if bond_id is not None:
-            if upheld:
-                self.release_bond(bond_id)
-            else:
-                self.slash_bond(bond_id, payee)
-        return {"coordinate_digest": coordinate_digest,
-                "challenger": challenger.hex(), "status": status,
-                "bond_id": bond_id}
+            if bond is not None:
+                if upheld:
+                    cursor = conn.execute(
+                        "UPDATE bonds SET status = 'released', resolved_height = ? "
+                        "WHERE id = ? AND status = 'locked'",
+                        (height, bond_id))
+                    if cursor.rowcount != 1:
+                        raise NativeNodeError("bond is not open")
+                else:
+                    payee_bytes = bytes(payee)
+                    if not registry.exists(payee_bytes):
+                        raise NativeNodeError("bond beneficiary is not registered")
+                    value = Decimal(str(bond["amount"]))
+                    registry.move(bytes(bond["account"]), payee_bytes, value)
+                    cursor = conn.execute(
+                        "UPDATE bonds SET status = 'slashed', resolved_height = ?, "
+                        "beneficiary = ? WHERE id = ? AND status = 'locked'",
+                        (height, payee_bytes, bond_id))
+                    if cursor.rowcount != 1:
+                        raise NativeNodeError("bond is not open")
+                    self._save_state(
+                        conn, registry, height=height, day=int(state["current_day"]))
+            return {"coordinate_digest": coordinate_digest,
+                    "challenger": challenger.hex(), "status": status,
+                    "bond_id": bond_id}
+
+    def _verify_replica_workers(
+        self,
+        conn: sqlite3.Connection,
+        group: sqlite3.Row,
+        slots: Iterable[sqlite3.Row],
+    ) -> None:
+        if bool(group["allow_unregistered_workers"]):
+            return
+        _, registry = self._load(conn)
+        for slot in slots:
+            index = int(slot["slot"])
+            if not slot["worker_public_key"] or not slot["worker_account"]:
+                raise NativeNodeError(f"slot {index} has no bound worker key (legacy slot)")
+            worker_account = bytes(slot["worker_account"])
+            if not registry.exists(worker_account):
+                raise NativeNodeError(f"slot {index} worker account is not registered")
+            if registry.is_revoked(worker_account):
+                raise NativeNodeError(f"slot {index} worker account is revoked")
+            if (
+                registry.account(worker_account).public_key.to_bytes()
+                != bytes(slot["worker_public_key"])
+            ):
+                raise NativeNodeError(
+                    f"slot {index} worker key does not match active registry key"
+                )
 
     def finalize_replica_group(self, coordinate_digest: str) -> dict:
         """Finalize an accepted group only after the challenge window."""
@@ -1968,7 +2021,11 @@ class NativeNode:
             status = str(group["status"])
             if status not in ("accepted", "arbitrated"):
                 raise NativeNodeError("only accepted/arbitrated replica groups can finalize")
-            if int(group["finalized_height"] or -1) >= 0:
+            slots = conn.execute(
+                "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
+                (coordinate_digest,)).fetchall()
+            if group["finalized_height"] is not None:
+                self._verify_replica_workers(conn, group, slots)
                 return {"coordinate_digest": coordinate_digest, "status": status,
                         "finalized_height": int(group["finalized_height"]),
                         "idempotent": True}
@@ -1984,6 +2041,7 @@ class NativeNode:
                          else group["created_height"])
             if height < anchor + self.REPLICA_FINALITY_BLOCKS:
                 raise NativeNodeError("replica group is still in its challenge window")
+            self._verify_replica_workers(conn, group, slots)
             conn.execute(
                 "UPDATE replica_groups SET finalized_height=? WHERE coordinate_digest=?",
                 (height, coordinate_digest))
@@ -2002,6 +2060,8 @@ class NativeNode:
                 raise NativeNodeError("replica group is not finalized")
             if str(group["status"]) not in ("accepted", "arbitrated"):
                 raise NativeNodeError("replica group is not accepted")
+            if group["referee_verified"] != 1 and group["spot_checked"] != 1:
+                raise NativeNodeError("replica group requires referee verification or spot-check eligibility")
             challenge = conn.execute(
                 "SELECT 1 FROM replica_challenges WHERE coordinate_digest=? "
                 "AND status IN ('pending', 'upheld') LIMIT 1",
@@ -2018,6 +2078,7 @@ class NativeNode:
                 (coordinate_digest,)).fetchall()
             if any(str(slot["status"]) != "accepted" for slot in slots):
                 raise NativeNodeError("all replica slots must be accepted")
+            self._verify_replica_workers(conn, group, slots)
             total = sum(int(slot["share_weight"]) for slot in slots)
             if total != int(group["total_weight"]):
                 raise NativeNodeError("replica share weights do not sum to total_weight")

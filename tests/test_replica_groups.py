@@ -202,6 +202,68 @@ def test_replica_group_disputes_tampered_evidence(tmp_path):
         node.store.close()
 
 
+@pytest.mark.parametrize("rate,arbitrate,allowed", [
+    (0.0, False, False),
+    (1e-9, False, True),
+    (0.0, True, True),
+    (1.0, True, True),
+])
+def test_materialization_requires_referee_or_sampling(tmp_path, rate, arbitrate, allowed):
+    assignment, honest, _ = _evidence(tmp_path)
+    coordinate = assignment.coordinate_digest
+    node = _group(tmp_path, assignment, honest)
+    try:
+        result = node.evaluate_replica_group(coordinate, [honest, honest],
+                                             spot_check_rate=rate)
+        assert result["status"] == ("disputed" if rate == 1.0 else "accepted")
+        if rate == 1.0:
+            assert result["verdict"]["spot_check"] is True
+            with pytest.raises(NativeNodeError, match="only accepted/arbitrated"):
+                node.finalize_replica_group(coordinate)
+            with pytest.raises(NativeNodeError, match="not finalized"):
+                node.materialize_replica_works(coordinate)
+        with node.store.read() as conn:
+            group = conn.execute("SELECT * FROM replica_groups").fetchone()
+            assert group["spot_checked"] == int(rate == 1e-9)
+            assert group["referee_verified"] == 0
+        if arbitrate:
+            node.record_replica_arbitration(coordinate, {0: True, 1: True})
+        node.produce_block()
+        node.produce_block()
+        node.finalize_replica_group(coordinate)
+        # Eligibility must survive reopening, rather than depending on process state.
+        node.store.close()
+        node.store = NodeStore(node.store.path, network=node.network)
+        with node.store.read() as conn:
+            group = conn.execute("SELECT * FROM replica_groups").fetchone()
+            assert group["referee_verified"] == int(arbitrate)
+        if allowed:
+            result = node.materialize_replica_works(coordinate)
+            assert [work["weight"] for work in result["works"]] == ["5", "5"]
+            assert node.materialize_replica_works(coordinate) == result
+        else:
+            with pytest.raises(NativeNodeError, match="referee verification or spot-check"):
+                node.materialize_replica_works(coordinate)
+            with node.store.read() as conn:
+                for table in ("tasks", "works", "rewards"):
+                    assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+    finally:
+        node.store.close()
+
+
+def test_sampling_eligibility_tracks_latest_evaluation(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        for rate, eligible in ((1e-9, 1), (0.0, 0), (1e-9, 1), (1.0, 0)):
+            node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest],
+                                         spot_check_rate=rate)
+            with node.store.read() as conn:
+                assert conn.execute("SELECT spot_checked FROM replica_groups").fetchone()[0] == eligible
+    finally:
+        node.store.close()
+
+
 def test_replica_group_requires_all_reveals(tmp_path):
     assignment, honest, _ = _evidence(tmp_path)
     node = NativeNode(tmp_path / "node.db", network="yuki-testnet",
@@ -447,7 +509,7 @@ def test_upheld_group_challenge_blocks_finality(tmp_path):
     node = _group(tmp_path, assignment, honest)
     try:
         assert node.evaluate_replica_group(
-            assignment.coordinate_digest, [honest, honest])["status"] == "accepted"
+            assignment.coordinate_digest, [honest, honest], spot_check_rate=1e-9)["status"] == "accepted"
         challenger = b"\x72" * 32
         node.challenge_replica_group(assignment.coordinate_digest, challenger,
                                      reason="upheld challenge")
@@ -907,3 +969,41 @@ def test_cross_assignment_evidence_rejected_at_evaluate(tmp_path):
             node.evaluate_replica_group(assignment.coordinate_digest, [foreign, foreign])
     finally:
         node.store.close()
+
+
+def test_insecure_replica_flags_require_explicit_env(monkeypatch, share_node):
+    monkeypatch.delenv("YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE", raising=False)
+    slots = _share_slots(2)
+    with pytest.raises(NativeNodeError, match="insecure replica test mode"):
+        share_node.create_replica_group("a" * 64, assignment_account=b"\x11" * 32,
+                                        steps=1, settlement_day=0, window_id="insecure",
+                                        slots=slots, total_weight=10,
+                                        allow_unregistered_workers=True)
+    with pytest.raises(NativeNodeError, match="insecure replica test mode"):
+        share_node.create_replica_group("a" * 64, assignment_account=b"\x11" * 32,
+                                        steps=1, settlement_day=0, window_id="insecure2",
+                                        slots=slots, total_weight=10,
+                                        require_commitment=False)
+    monkeypatch.setenv("YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE", "1")
+    assert share_node.create_replica_group(
+        "a" * 64, assignment_account=b"\x11" * 32, steps=1, settlement_day=0,
+        window_id="insecure-ok", slots=slots, total_weight=10,
+        allow_unregistered_workers=True, require_commitment=False)["status"] == "collecting"
+
+
+def test_finalize_rechecks_revoked_worker(share_node):
+    slots = _share_slots(2)
+    workers = [_worker(slot["account"]) for slot in slots]
+    addresses = [_register_worker(share_node, key) for key in workers]
+    share_node.create_replica_group("a" * 64, assignment_account=b"\x11" * 32,
+                                    steps=1, settlement_day=0, window_id="revoked-final",
+                                    slots=slots, total_weight=10, require_commitment=False)
+    share_node.record_replica_arbitration("a" * 64, {0: True, 1: True})
+    share_node.produce_block(); share_node.produce_block()
+    with share_node.store.transaction() as conn:
+        state, registry = share_node._load(conn)
+        registry.revoke(addresses[0])
+        share_node._save_state(conn, registry, height=int(state["height"]),
+                               day=int(state["current_day"]))
+    with pytest.raises(NativeNodeError, match="revoked"):
+        share_node.finalize_replica_group("a" * 64)

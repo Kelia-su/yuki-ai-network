@@ -26,6 +26,9 @@ def test_fresh_database_has_current_version_and_pool_columns(tmp_path):
         assert "pool" in _columns(conn, "sealed_windows")
         assert "pool" in _columns(conn, "treasury_payouts")
         assert {"worker_public_key", "worker_account"} <= _columns(conn, "replica_slots")
+        for name in ("referee_verified", "spot_checked"):
+            info = {row[1]: row for row in conn.execute("PRAGMA table_info(replica_groups)")}
+            assert info[name][2:5] == ("INTEGER", 1, "0")
         for table, column in (("replica_groups", "total_weight"),
                               ("replica_slots", "share_weight")):
             info = {row[1]: row for row in conn.execute(f"PRAGMA table_info({table})")}
@@ -74,6 +77,46 @@ def test_migration_is_idempotent(tmp_path):
     NodeStore(path, network="yuki-testnet").close()
     for _ in range(3):
         NodeStore(path, network="yuki-testnet").close()
+
+
+@pytest.mark.parametrize("version", [23, None])
+def test_v24_replica_verification_migration_preserves_rows(tmp_path, version):
+    path = tmp_path / "v23-replicas.db"
+    _store(tmp_path, path.name).close()
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("ALTER TABLE replica_groups DROP COLUMN referee_verified")
+        conn.execute("ALTER TABLE replica_groups DROP COLUMN spot_checked")
+        for index, status in enumerate(("collecting", "accepted", "arbitrated")):
+            coordinate = str(index) * 64
+            conn.execute(
+                "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, status, "
+                "verdict_json, created_height, settlement_day, window_id, total_weight, "
+                "assignment_account, finalized_height) VALUES(?, 1, 2, ?, '{}', 0, 0, 'legacy', '10', ?, ?)",
+                (coordinate, status, b"a" * 32, None if index == 0 else 2))
+            for slot in range(2):
+                conn.execute(
+                    "INSERT INTO replica_slots(coordinate_digest, slot, account, backend_hash, "
+                    "commitment, evidence_digest, checkpoint_sha256, result_digest, status, share_weight) "
+                    "VALUES(?, ?, ?, ?, ?, '', '', '', 'committed', '5')",
+                    (coordinate, slot, bytes([slot + 1]) * 32, "b" * 64, "c" * 64))
+        before_groups = [dict(row) for row in conn.execute("SELECT * FROM replica_groups ORDER BY coordinate_digest")]
+        before_slots = [dict(row) for row in conn.execute("SELECT * FROM replica_slots ORDER BY coordinate_digest, slot")]
+        if version is None:
+            conn.execute("DELETE FROM meta WHERE key='schema_version'")
+        else:
+            conn.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(version),))
+    for _ in range(2):
+        store = _store(tmp_path, path.name)
+        try:
+            with store.read() as conn:
+                assert int(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == 24
+                groups = conn.execute("SELECT * FROM replica_groups ORDER BY coordinate_digest").fetchall()
+                assert [{key: row[key] for key in before_groups[0]} for row in groups] == before_groups
+                assert all(row["referee_verified"] == row["spot_checked"] == 0 for row in groups)
+                assert [dict(row) for row in conn.execute("SELECT * FROM replica_slots ORDER BY coordinate_digest, slot")] == before_slots
+        finally:
+            store.close()
 
 
 @pytest.mark.parametrize("version", [None, 15, 16])
@@ -345,7 +388,7 @@ def test_v23_assignment_binding_preserves_and_rejects_legacy(tmp_path, version):
         node = NativeNode(path, network="yuki-testnet", producer_key=producer)
         try:
             with node.store.read() as conn:
-                assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "23"
+                assert int(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == SCHEMA_VERSION
                 row = conn.execute("SELECT * FROM replica_groups").fetchone()
                 assert {name: row[name] for name in before_group} == before_group
                 assert row["assignment_account"] == b""

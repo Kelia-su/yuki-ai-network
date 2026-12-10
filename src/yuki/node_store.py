@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -145,7 +145,9 @@ CREATE TABLE IF NOT EXISTS replica_groups (
     accepted_height INTEGER,
     require_commitment INTEGER NOT NULL DEFAULT 1,
     assignment_account BLOB NOT NULL DEFAULT X'',
-    allow_unregistered_workers INTEGER NOT NULL DEFAULT 0
+    allow_unregistered_workers INTEGER NOT NULL DEFAULT 0,
+    referee_verified INTEGER NOT NULL DEFAULT 0,
+    spot_checked INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS replica_slots (
@@ -912,6 +914,16 @@ class NodeStore:
             conn.execute(
                 "ALTER TABLE replica_groups ADD COLUMN allow_unregistered_workers INTEGER NOT NULL DEFAULT 0")
 
+    @staticmethod
+    def _migrate_to_24(conn: sqlite3.Connection) -> None:
+        """Version 24: require explicit referee or sampling eligibility for works."""
+        columns = {row["name"] for row in conn.execute(
+            "PRAGMA table_info(replica_groups)")}
+        for name in ("referee_verified", "spot_checked"):
+            if name not in columns:
+                conn.execute(
+                    f"ALTER TABLE replica_groups ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -924,7 +936,8 @@ class NodeStore:
                  16: cls._migrate_to_16, 17: cls._migrate_to_17,
                  18: cls._migrate_to_18, 19: cls._migrate_to_19,
                  20: cls._migrate_to_20, 21: cls._migrate_to_21,
-                 22: cls._migrate_to_22, 23: cls._migrate_to_23}
+                 22: cls._migrate_to_22, 23: cls._migrate_to_23,
+                 24: cls._migrate_to_24}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -988,6 +1001,7 @@ class NodeStore:
             self._migrate_to_21(conn)
             self._migrate_to_22(conn)
             self._migrate_to_23(conn)
+            self._migrate_to_24(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
