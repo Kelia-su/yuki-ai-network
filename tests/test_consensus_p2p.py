@@ -528,3 +528,227 @@ def test_revoked_and_unknown_certs_do_not_exhaust_connection_slots(tmp_path):
             await server.stop()
 
     asyncio.run(scenario())
+
+
+def test_same_peer_multiple_connections_broadcast_and_cleanup():
+    async def scenario():
+        async def handler(peer, message):
+            if message.get("type") == "PING":
+                return {"type": "PONG", "nonce": message.get("nonce")}
+            return None
+
+        server = P2PServer(
+            "127.0.0.1", 0, node_id="server", handler=handler,
+            max_connections=2,
+        )
+        await server.start()
+        port = server.bound_port
+        client_a = P2PClient("127.0.0.1", port, node_id="peer-1")
+        client_b = P2PClient("127.0.0.1", port, node_id="peer-1")
+        client_c = P2PClient("127.0.0.1", port, node_id="peer-1", timeout=1.0)
+        try:
+            assert (await client_a.request({"type": "PING", "nonce": 1}))["nonce"] == 1
+            assert (await client_b.request({"type": "PING", "nonce": 2}))["nonce"] == 2
+            assert len(server._writers["peer-1"]) == 2
+            assert server._active == 2
+
+            # max_connections counts connections, not distinct peers.
+            with pytest.raises(P2PError):
+                await client_c.request({"type": "PING", "nonce": 3})
+
+            assert await server.broadcast({"type": "BLOCK", "height": 7}) == 2
+            assert await asyncio.wait_for(client_a.receive(), timeout=2) == {
+                "type": "BLOCK", "height": 7,
+            }
+            assert await asyncio.wait_for(client_b.receive(), timeout=2) == {
+                "type": "BLOCK", "height": 7,
+            }
+
+            # Closing one connection removes only that writer.
+            await client_a.close()
+            for _ in range(50):
+                if len(server._writers.get("peer-1", {})) == 1:
+                    break
+                await asyncio.sleep(0.02)
+            assert len(server._writers.get("peer-1", {})) == 1
+            assert await server.broadcast({"type": "BLOCK", "height": 8}) == 1
+            assert await asyncio.wait_for(client_b.receive(), timeout=2) == {
+                "type": "BLOCK", "height": 8,
+            }
+
+            # Closing the last connection deletes the empty peer entry.
+            await client_b.close()
+            for _ in range(50):
+                if "peer-1" not in server._writers:
+                    break
+                await asyncio.sleep(0.02)
+            assert "peer-1" not in server._writers
+            assert server._active == 0
+        finally:
+            await client_a.close()
+            await client_b.close()
+            await client_c.close()
+            await server.stop()
+
+    asyncio.run(scenario())
+
+
+def test_broadcast_removes_only_failed_writer_for_peer():
+    class FakeWriter:
+        def __init__(self, fail: bool = False):
+            self.fail = fail
+            self.frames: list[bytes] = []
+
+        def is_closing(self) -> bool:
+            return False
+
+        def write(self, data: bytes) -> None:
+            self.frames.append(data)
+
+        async def drain(self) -> None:
+            if self.fail:
+                raise ConnectionResetError("broken pipe")
+
+    async def scenario():
+        async def handler(peer, message):
+            return None
+
+        server = P2PServer("127.0.0.1", 0, node_id="server", handler=handler)
+        healthy = FakeWriter(fail=False)
+        broken = FakeWriter(fail=True)
+        server._writers["peer-1"] = {
+            healthy: "fp-a",  # type: ignore[dict-item]
+            broken: "fp-b",  # type: ignore[dict-item]
+        }
+
+        sent = await server.broadcast({"type": "BLOCK", "height": 1})
+        assert sent == 1
+        assert len(healthy.frames) == 1
+        assert list(server._writers["peer-1"].keys()) == [healthy]
+
+        # When the last remaining writer fails, the empty peer entry is deleted.
+        healthy.fail = True
+        sent = await server.broadcast({"type": "BLOCK", "height": 2})
+        assert sent == 0
+        assert "peer-1" not in server._writers
+
+    asyncio.run(scenario())
+
+
+def test_hot_certificate_rotation_and_revocation_closes_all_writers_for_peer(tmp_path):
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "multi-revoke-ca")])
+    ca_cert = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
+               .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+               .not_valid_before(datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1))
+               .not_valid_after(datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1))
+               .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+               .sign(ca_key, hashes.SHA256()))
+    ca_path = tmp_path / "multi-revoke-ca.pem"
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    vid = "3" * 64
+    server_cert, server_key = _make_cert(tmp_path, "multi-server", "server", ca_key, ca_cert)
+    old_cert, old_key = _make_cert(tmp_path, "multi-old", vid, ca_key, ca_cert)
+    new_cert, new_key = _make_cert(tmp_path, "multi-new", vid, ca_key, ca_cert)
+
+    def fp(path):
+        cert = x509.load_pem_x509_certificate(path.read_bytes())
+        return certificate_fingerprint(cert.public_bytes(serialization.Encoding.DER))
+
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(server_cert, server_key)
+    server_ctx.verify_mode = ssl.CERT_REQUIRED
+    server_ctx.load_verify_locations(ca_path)
+
+    def cctx(cert, key):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(ca_path)
+        ctx.load_cert_chain(cert, key)
+        return ctx
+
+    async def scenario():
+        async def handler(peer, message):
+            return {"type": "PONG"}
+
+        server = P2PServer(
+            "127.0.0.1", 0, node_id="server", handler=handler,
+            allowed_node_ids={vid}, ssl_context=server_ctx,
+            require_tls_identity=True,
+            allowed_cert_fingerprints={vid: fp(old_cert)},
+        )
+        await server.start()
+        old_c1 = P2PClient("127.0.0.1", server.bound_port, node_id=vid,
+                           ssl_context=cctx(old_cert, old_key),
+                           expected_peer_id="server")
+        old_c2 = P2PClient("127.0.0.1", server.bound_port, node_id=vid,
+                           ssl_context=cctx(old_cert, old_key),
+                           expected_peer_id="server")
+        new_c1 = None
+        new_c2 = None
+        try:
+            assert (await old_c1.request({"type": "PING"}))["type"] == "PONG"
+            assert (await old_c2.request({"type": "PING"}))["type"] == "PONG"
+            assert len(server._writers[vid]) == 2
+
+            # Both simultaneous connections for the same peer receive broadcast.
+            assert await server.broadcast({"type": "BLOCK", "height": 1}) == 2
+            assert await asyncio.wait_for(old_c1.receive(), timeout=2) == {
+                "type": "BLOCK", "height": 1,
+            }
+            assert await asyncio.wait_for(old_c2.receive(), timeout=2) == {
+                "type": "BLOCK", "height": 1,
+            }
+
+            # Disabling pinning (None) does not close existing live connections.
+            assert await server.update_cert_fingerprints(None) == 0
+            assert len(server._writers[vid]) == 2
+            assert (await old_c1.request({"type": "PING"}))["type"] == "PONG"
+            assert (await old_c2.request({"type": "PING"}))["type"] == "PONG"
+
+            # Rotating the pin closes and removes ALL old connections for the peer.
+            closed = await server.update_cert_fingerprints({vid: fp(new_cert)})
+            assert closed == 2
+            assert vid not in server._writers
+            with pytest.raises(P2PError):
+                await old_c1.request({"type": "PING"})
+            with pytest.raises(P2PError):
+                await old_c2.request({"type": "PING"})
+
+            # New connections using the rotated certificate work and receive broadcast.
+            new_c1 = P2PClient("127.0.0.1", server.bound_port, node_id=vid,
+                               ssl_context=cctx(new_cert, new_key),
+                               expected_peer_id="server")
+            new_c2 = P2PClient("127.0.0.1", server.bound_port, node_id=vid,
+                               ssl_context=cctx(new_cert, new_key),
+                               expected_peer_id="server")
+            assert (await new_c1.request({"type": "PING"}))["type"] == "PONG"
+            assert (await new_c2.request({"type": "PING"}))["type"] == "PONG"
+            assert len(server._writers[vid]) == 2
+            assert await server.broadcast({"type": "BLOCK", "height": 2}) == 2
+            assert await asyncio.wait_for(new_c1.receive(), timeout=2) == {
+                "type": "BLOCK", "height": 2,
+            }
+            assert await asyncio.wait_for(new_c2.receive(), timeout=2) == {
+                "type": "BLOCK", "height": 2,
+            }
+
+            # Full revocation (missing pin) also closes ALL writers for the peer.
+            closed = await server.update_cert_fingerprints({})
+            assert closed == 2
+            assert server._writers == {}
+            with pytest.raises(P2PError):
+                await new_c1.request({"type": "PING"})
+            with pytest.raises(P2PError):
+                await new_c2.request({"type": "PING"})
+        finally:
+            await old_c1.close()
+            await old_c2.close()
+            if new_c1 is not None:
+                await new_c1.close()
+            if new_c2 is not None:
+                await new_c2.close()
+            await server.stop()
+
+    asyncio.run(scenario())

@@ -107,12 +107,22 @@ class P2PServer:
         self.allowed_cert_fingerprints = (
             {str(k): str(v).lower() for k, v in allowed_cert_fingerprints.items()}
             if allowed_cert_fingerprints is not None else None)
-        self._writer_fingerprints: dict[str, str] = {}
         self._active = 0
         self._server: asyncio.AbstractServer | None = None
-        self._writers: dict[str, asyncio.StreamWriter] = {}
+        self._writers: dict[str, dict[asyncio.StreamWriter, str | None]] = {}
         self._handlers: set[asyncio.Task] = set()
         self._lock = asyncio.Lock()
+
+    def _remove_writer_locked(
+            self, peer_id: str | None, writer: asyncio.StreamWriter) -> None:
+        if not peer_id:
+            return
+        peer_writers = self._writers.get(peer_id)
+        if peer_writers is None:
+            return
+        peer_writers.pop(writer, None)
+        if not peer_writers:
+            self._writers.pop(peer_id, None)
 
     async def start(self) -> None:
         if self._server is not None:
@@ -133,7 +143,11 @@ class P2PServer:
             self._server.close()
             self._server = None
         async with self._lock:
-            writers = list(self._writers.values())
+            writers = [
+                writer
+                for peer_writers in self._writers.values()
+                for writer in peer_writers
+            ]
             self._writers.clear()
             handlers = list(self._handlers)
             self._handlers.clear()
@@ -214,12 +228,15 @@ class P2PServer:
                         return
                     peer_id = peer
                     async with self._lock:
-                        if (registered_id is not None and registered_id != peer_id
-                                and self._writers.get(registered_id) is writer):
-                            self._writers.pop(registered_id, None)
-                        self._writers[peer_id] = writer
-                        if cert_fingerprint is not None:
-                            self._writer_fingerprints[peer_id] = cert_fingerprint
+                        if self.allowed_cert_fingerprints is not None:
+                            expected = self.allowed_cert_fingerprints.get(peer_id)
+                            if (expected is None or cert_fingerprint is None
+                                    or not hmac.compare_digest(
+                                        cert_fingerprint, expected)):
+                                return
+                        if registered_id is not None and registered_id != peer_id:
+                            self._remove_writer_locked(registered_id, writer)
+                        self._writers.setdefault(peer_id, {})[writer] = cert_fingerprint
                     registered_id = peer_id
                 response = await asyncio.wait_for(
                     self.handler(peer_id, message), timeout=READ_TIMEOUT)
@@ -241,13 +258,9 @@ class P2PServer:
                 self._handlers.discard(task)
             self._active = max(0, self._active - 1)
             async with self._lock:
-                if self._writers.get(peer_id) is writer:
-                    self._writers.pop(peer_id, None)
-                    self._writer_fingerprints.pop(peer_id, None)
+                self._remove_writer_locked(peer_id, writer)
                 if registered_id is not None and registered_id != peer_id:
-                    if self._writers.get(registered_id) is writer:
-                        self._writers.pop(registered_id, None)
-                        self._writer_fingerprints.pop(registered_id, None)
+                    self._remove_writer_locked(registered_id, writer)
             writer.close()
             try:
                 await writer.wait_closed()
@@ -264,31 +277,40 @@ class P2PServer:
             self.allowed_cert_fingerprints = normalized
             if normalized is None:
                 return 0
-            for peer_id, writer in list(self._writers.items()):
+            for peer_id, peer_writers in list(self._writers.items()):
                 expected = normalized.get(peer_id)
-                actual = self._writer_fingerprints.get(peer_id)
-                if (expected is None or actual is None
-                        or not hmac.compare_digest(actual, expected)):
+                for writer, actual in list(peer_writers.items()):
+                    if (expected is None or actual is None
+                            or not hmac.compare_digest(actual, expected)):
+                        peer_writers.pop(writer, None)
+                        writer.close()
+                        closed += 1
+                if not peer_writers:
                     self._writers.pop(peer_id, None)
-                    self._writer_fingerprints.pop(peer_id, None)
-                    writer.close()
-                    closed += 1
         return closed
 
     async def broadcast(self, message: Message) -> int:
         data = encode_frame(message)
         async with self._lock:
-            writers = dict(self._writers)
+            writers = [
+                (peer, writer)
+                for peer, peer_writers in self._writers.items()
+                for writer in peer_writers
+            ]
         sent = 0
-        for peer, writer in writers.items():
+        for peer, writer in writers:
+            is_closing = getattr(writer, "is_closing", None)
+            if callable(is_closing) and is_closing():
+                async with self._lock:
+                    self._remove_writer_locked(peer, writer)
+                continue
             try:
                 writer.write(data)
                 await writer.drain()
                 sent += 1
             except (ConnectionError, OSError):
                 async with self._lock:
-                    if self._writers.get(peer) is writer:
-                        self._writers.pop(peer, None)
+                    self._remove_writer_locked(peer, writer)
         return sent
 
 
