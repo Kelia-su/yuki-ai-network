@@ -188,3 +188,52 @@ def test_repeated_group_evaluation_does_not_create_work_or_reward(tmp_path):
             assert conn.execute("SELECT COUNT(*) AS n FROM rewards").fetchone()["n"] == 0
     finally:
         node.store.close()
+
+
+def test_referee_writeback_marks_slots_without_creating_work(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = NativeNode(tmp_path / "node.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    try:
+        node.create_replica_group(
+            assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
+            window_id="referee-writeback",
+            slots=[{"account": b"\x41" * 32, "backend_hash": "a" * 64,
+                    "commitment": "b" * 64},
+                   {"account": b"\x42" * 32, "backend_hash": "c" * 64,
+                    "commitment": "d" * 64}])
+        result = node.record_replica_arbitration(assignment.coordinate_digest,
+                                                 {0: True, 1: True})
+        assert result["status"] == "arbitrated"
+        assert result["audit_mode"] == "replicated"
+        with node.store.read() as conn:
+            statuses = [r["status"] for r in conn.execute(
+                "SELECT status FROM replica_slots ORDER BY slot")]
+            assert statuses == ["accepted", "accepted"]
+            assert conn.execute("SELECT COUNT(*) AS n FROM works").fetchone()["n"] == 0
+    finally:
+        node.store.close()
+
+
+def test_referee_writeback_can_reject_a_bad_replica(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = NativeNode(tmp_path / "node.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    try:
+        node.create_replica_group(
+            assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
+            window_id="referee-reject",
+            slots=[{"account": b"\x51" * 32, "backend_hash": "a" * 64,
+                    "commitment": "b" * 64},
+                   {"account": b"\x52" * 32, "backend_hash": "c" * 64,
+                    "commitment": "d" * 64}])
+        result = node.record_replica_arbitration(assignment.coordinate_digest,
+                                                 {0: True, 1: False})
+        assert result["status"] == "disputed"
+        assert result["audit_mode"] == "pending"
+        with node.store.read() as conn:
+            statuses = [r["status"] for r in conn.execute(
+                "SELECT status FROM replica_slots ORDER BY slot")]
+            assert statuses == ["accepted", "outlier"]
+    finally:
+        node.store.close()

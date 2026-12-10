@@ -1658,6 +1658,43 @@ class NativeNode:
                     "audit_mode": "replicated" if status == "accepted" else "pending",
                     "verdict": verdict_dict}
 
+    def record_replica_arbitration(self, coordinate_digest: str,
+                                   verdicts: dict[int, bool]) -> dict:
+        """Write external CPU-referee verdicts back to the replica group.
+
+        This records arbitration only; it never creates a work or reward.
+        """
+        with self.store.transaction() as conn:
+            group = conn.execute(
+                "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            slots = conn.execute(
+                "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
+                (coordinate_digest,)).fetchall()
+            indexes = {int(slot["slot"]) for slot in slots}
+            if set(verdicts) != indexes:
+                raise NativeNodeError("arbitration must cover every replica slot")
+            if any(not isinstance(value, bool) for value in verdicts.values()):
+                raise NativeNodeError("arbitration verdicts must be booleans")
+            for slot in slots:
+                index = int(slot["slot"])
+                status = "accepted" if verdicts[index] else "outlier"
+                conn.execute(
+                    "UPDATE replica_slots SET status=? WHERE coordinate_digest=? AND slot=?",
+                    (status, coordinate_digest, index))
+            accepted = all(verdicts.values())
+            status = "arbitrated" if accepted else "disputed"
+            verdict = {"arbitration": True, "accepted": accepted,
+                       "slots": {str(k): v for k, v in sorted(verdicts.items())}}
+            conn.execute(
+                "UPDATE replica_groups SET status=?, verdict_json=? WHERE coordinate_digest=?",
+                (status, json.dumps(verdict, sort_keys=True), coordinate_digest))
+            return {"coordinate_digest": coordinate_digest, "status": status,
+                    "audit_mode": "replicated" if accepted else "pending",
+                    "accepted": accepted}
+
     @staticmethod
     def _work_dict(row: sqlite3.Row) -> dict:
         return {
