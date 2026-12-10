@@ -9,6 +9,7 @@ from yuki.accounts import registration_message
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode, NativeNodeError
 from yuki.replica_assignment import ReplicaAssignment
+from yuki.replica_http import ReplicaOperatorAPI
 
 
 def _register(node, key):
@@ -143,3 +144,34 @@ def test_group_is_created_from_signed_assignment(assignment_setup):
         node.create_replica_group_from_assignment(
             assignment.assignment_id, worker_metadata=metadata, replica_count=2,
             selection_seed=b"assignment-seed", require_commitment=True)
+
+
+def test_http_operator_can_create_group_from_assignment(assignment_setup):
+    node, requester_key, requester, account = assignment_setup
+    assignment = _assignment(account, requester)
+    node.issue_signed_assignment(
+        assignment.body(), assignment.sign(requester_key), requester_key.public_key.to_bytes())
+    workers = [HybridKeyPair.generate() for _ in range(2)]
+    worker_accounts = [_register(node, key) for key in workers]
+    for worker, worker_account in zip(workers, worker_accounts):
+        node.enroll_replica_worker(
+            worker_account, worker_public_key=worker.public_key.to_bytes(),
+            backend_hash=_digest("backend"))
+    payouts = [_register(node, HybridKeyPair.generate()) for _ in range(2)]
+    metadata = {
+        worker_account.hex(): {
+            "payout_account_hex": payout.hex(),
+            "commitment": _digest("commitment-" + str(index)),
+        }
+        for index, (worker_account, payout) in enumerate(zip(worker_accounts, payouts))
+    }
+    status, body = ReplicaOperatorAPI(node).dispatch(
+        "POST", "/replica/group/from-assignment", {
+            "assignment_id": assignment.assignment_id,
+            "worker_metadata": metadata,
+            "replica_count": 2,
+            "selection_seed_hex": "11" * 8,
+            "require_commitment": True,
+        })
+    assert status == 200
+    assert body["slots"] == 2

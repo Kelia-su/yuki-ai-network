@@ -58,6 +58,45 @@ class ReplicaOperatorAPI:
                 if len(encoded) > MAX_BODY:
                     raise ValueError("request body too large")
 
+            if method == "POST" and (
+                    path == "/replica/group/from-assignment"
+                    or (path == "/replica/group" and "assignment_id" in body
+                        and "slots" not in body)):
+                if body is None:
+                    raise ValueError("body is required")
+                assignment_id = _digest(body["assignment_id"], "assignment_id")
+                metadata = body["worker_metadata"]
+                if not isinstance(metadata, dict) or not metadata:
+                    raise ValueError("worker_metadata must be a non-empty object")
+                normalized_meta = {}
+                for account_hex, value in metadata.items():
+                    _digest(account_hex, "worker_metadata account")
+                    if not isinstance(value, dict):
+                        raise ValueError("worker metadata value must be an object")
+                    payout = bytes.fromhex(_digest(
+                        value["payout_account_hex"], "payout_account_hex"))
+                    commitment = _digest(value["commitment"], "commitment")
+                    normalized_meta[account_hex] = {
+                        "payout_account": payout, "commitment": commitment}
+                count = body["replica_count"]
+                if type(count) is not int or not 2 <= count <= 8:
+                    raise ValueError("replica_count must be an integer in [2, 8]")
+                seed = body["selection_seed_hex"]
+                if (not isinstance(seed, str) or not seed
+                        or len(seed) % 2 or not re.fullmatch(r"[0-9a-f]+", seed)):
+                    raise ValueError("selection_seed_hex must be lowercase hex")
+                allow_unregistered = body.get("allow_unregistered_workers", False)
+                if type(allow_unregistered) is not bool:
+                    raise ValueError("allow_unregistered_workers must be a boolean")
+                require_commitment = body.get("require_commitment", True)
+                if type(require_commitment) is not bool:
+                    raise ValueError("require_commitment must be a boolean")
+                return 200, self.node.create_replica_group_from_assignment(
+                    assignment_id, worker_metadata=normalized_meta,
+                    replica_count=count, selection_seed=bytes.fromhex(seed),
+                    allow_unregistered_workers=allow_unregistered,
+                    require_commitment=require_commitment)
+
             if method == "POST" and path in ("/replica/group", "/replica/reveal"):
                 if body is None:
                     raise ValueError("body is required")
