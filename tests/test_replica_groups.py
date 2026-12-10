@@ -8,7 +8,7 @@ from yuki.accounts import RotationEnvelope, registration_message, rotation_posse
 from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode, NativeNodeError
-from yuki.replica_protocol import make_commitment
+from yuki.replica_protocol import MIN_REPLICA_SPOT_CHECK_RATE, make_commitment
 from yuki.node_store import NodeStore
 
 
@@ -54,6 +54,15 @@ def share_node(tmp_path):
                       producer_key=HybridKeyPair.generate())
     yield node
     node.store.close()
+
+
+@pytest.mark.parametrize("rate", [1e-9, MIN_REPLICA_SPOT_CHECK_RATE / 2,
+                                  MIN_REPLICA_SPOT_CHECK_RATE - 1e-12])
+def test_evaluate_rejects_below_minimum_sampling_rate(share_node, rate):
+    with pytest.raises(NativeNodeError, match="spot_check_rate.*at least"):
+        share_node.evaluate_replica_group("a" * 64, [], spot_check_rate=rate)
+    with share_node.store.read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM replica_groups").fetchone()[0] == 0
 
 
 def _share_slots(count):
@@ -209,7 +218,7 @@ def test_replica_group_disputes_tampered_evidence(tmp_path):
 
 @pytest.mark.parametrize("rate,arbitrate,allowed", [
     (0.0, False, False),
-    (1e-9, False, True),
+    (MIN_REPLICA_SPOT_CHECK_RATE, False, True),
     (0.0, True, True),
     (1.0, True, True),
 ])
@@ -229,7 +238,7 @@ def test_materialization_requires_referee_or_sampling(tmp_path, rate, arbitrate,
                 node.materialize_replica_works(coordinate)
         with node.store.read() as conn:
             group = conn.execute("SELECT * FROM replica_groups").fetchone()
-            assert group["spot_checked"] == int(rate == 1e-9)
+            assert group["spot_checked"] == int(rate == MIN_REPLICA_SPOT_CHECK_RATE)
             assert group["referee_verified"] == 0
         if arbitrate:
             node.record_replica_arbitration(coordinate, {0: True, 1: True})
@@ -261,7 +270,7 @@ def test_evaluation_cannot_be_redrawn_after_acceptance(tmp_path):
     node = _group(tmp_path, assignment, honest)
     try:
         node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest],
-                                    spot_check_rate=1e-9)
+                                    spot_check_rate=MIN_REPLICA_SPOT_CHECK_RATE)
         with node.store.read() as conn:
             assert conn.execute("SELECT spot_checked FROM replica_groups").fetchone()[0] == 1
         with pytest.raises(NativeNodeError, match="not ready for comparison"):
@@ -520,7 +529,7 @@ def test_upheld_group_challenge_blocks_finality(tmp_path):
     node = _group(tmp_path, assignment, honest)
     try:
         assert node.evaluate_replica_group(
-            assignment.coordinate_digest, [honest, honest], spot_check_rate=1e-9)["status"] == "accepted"
+            assignment.coordinate_digest, [honest, honest], spot_check_rate=MIN_REPLICA_SPOT_CHECK_RATE)["status"] == "accepted"
         challenger = b"\x72" * 32
         node.challenge_replica_group(assignment.coordinate_digest, challenger,
                                      reason="upheld challenge")

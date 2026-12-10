@@ -1745,6 +1745,10 @@ class NativeNode:
             raise NativeNodeError("evidences must be a list of bytes")
         if not 0.0 <= spot_check_rate <= 1.0:
             raise NativeNodeError("spot_check_rate must be in [0, 1]")
+        if 0.0 < spot_check_rate < replica_protocol.MIN_REPLICA_SPOT_CHECK_RATE:
+            raise NativeNodeError(
+                f"spot_check_rate must be zero for arbitration or at least "
+                f"{replica_protocol.MIN_REPLICA_SPOT_CHECK_RATE}")
         with self.store.transaction() as conn:
             group = conn.execute(
                 "SELECT * FROM replica_groups WHERE coordinate_digest=?",

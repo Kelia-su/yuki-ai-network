@@ -33,6 +33,7 @@ from typing import Mapping, Sequence
 from .replication import ReplicationPolicyError, tolerance_for_steps
 
 COMMIT_DOMAIN = b"YUKI/v0.7/replica-commit"
+MIN_REPLICA_SPOT_CHECK_RATE = 1e-3
 
 
 class ReplicaError(ValueError):

@@ -39,3 +39,33 @@ no such eligibility. Materialization requires either flag to equal one in
 addition to acceptance, finality, and the existing challenge/window checks.
 Migration preserves existing rows without inferring verification from their
 old status.
+
+## Production deployment gate
+
+Before starting a production replica adapter, run this checker from the repository
+root with the same environment as the adapter:
+
+```powershell
+python -B scripts/check_production_config.py
+```
+
+Deployment must stop on exit code 1. A passing check prints `production config OK`.
+Set `YUKI_REPLICA_MTLS=1` and configure existing files in
+`YUKI_REPLICA_TLS_CERT`, `YUKI_REPLICA_TLS_KEY`, and
+`YUKI_REPLICA_TLS_CLIENT_CA`. The adapter must enforce mTLS and client identity
+authorization as described above; the checker validates configuration and file
+presence, not certificate contents or transport behavior. Do not enable
+`YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE=1` in production.
+
+Set `YUKI_REPLICA_SPOT_CHECK_RATE` to a finite value between
+`MIN_REPLICA_SPOT_CHECK_RATE` (`1e-3`, or 0.1%) and 1, inclusive. Evaluation
+rejects positive rates below this minimum. Rate zero remains available for the
+CPU-arbitration path, and cannot grant sampling eligibility for materialization.
+
+Use `yuki.replica_selection.select_replica_workers(workers, count, seed)` as the
+worker selection policy primitive. Supply at least two candidates with unique
+accounts and unique worker public keys, fix the eligible pool before choosing an
+independent public seed, and select at least two workers. The function ranks by
+SHA-256 of `b"yuki-replica-select/v1" + seed + account + worker_public_key` and
+returns the first `count` workers in slot order. This primitive is not wired into
+`create_replica_group`; the trusted operator must apply the selection policy.
