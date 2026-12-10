@@ -1,6 +1,7 @@
 from __future__ import annotations
 import hashlib, pathlib
 from decimal import Decimal
+from functools import lru_cache
 import pytest
 from yuki import SIGNATURE_SUITE, canonical, text_lm, text_work
 from yuki.accounts import registration_message
@@ -8,6 +9,31 @@ from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode, NativeNodeError
 from yuki.node_store import NodeStore
+
+
+@lru_cache(maxsize=None)
+def _worker(account):
+    return HybridKeyPair.from_seeds(
+        hashlib.sha256(b"ed" + account).digest(),
+        hashlib.sha256(b"ml" + account).digest())
+
+
+def _signature(key, coordinate, slot, **digests):
+    message = canonical.canonical_json({
+        "domain": "yuki-replica-reveal/v1", "coordinate_digest": coordinate,
+        "slot": slot, **digests})
+    return key.sign(message, ctx=canonical.MLDSA_CTX_REPLICA).to_bytes()
+
+
+def _signed_reveal(node, coordinate, slot, **kwargs):
+    with node.store.read() as conn:
+        account = bytes(conn.execute(
+            "SELECT account FROM replica_slots WHERE coordinate_digest=? AND slot=?",
+            (coordinate, slot)).fetchone()["account"])
+    signature = _signature(_worker(account), coordinate, slot, **{
+        name: kwargs[name] for name in
+        ("evidence_digest", "checkpoint_sha256", "result_digest")})
+    return node.record_replica_reveal(coordinate, slot, worker_signature=signature, **kwargs)
 
 
 @pytest.fixture
@@ -19,7 +45,8 @@ def share_node(tmp_path):
 
 
 def _share_slots(count):
-    return [{"account": bytes([i + 1]) * 32, "backend_hash": "a" * 64,
+    return [{"worker_public_key": _worker(bytes([i + 1]) * 32).public_key.to_bytes(),
+             "account": bytes([i + 1]) * 32, "backend_hash": "a" * 64,
              "commitment": "b" * 64} for i in range(count)]
 
 
@@ -118,14 +145,16 @@ def _group(tmp_path, assignment, evidence, *, second=None):
                       producer_key=HybridKeyPair.generate())
     second = second or evidence
     slots = [
-        {"account": b"\x21" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
-        {"account": b"\x22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64},
+        {"worker_public_key": _worker(b"\x21" * 32).public_key.to_bytes(),
+         "account": b"\x21" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
+        {"worker_public_key": _worker(b"\x22" * 32).public_key.to_bytes(),
+         "account": b"\x22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64},
     ]
     node.create_replica_group(assignment.coordinate_digest, steps=assignment.steps,
                               settlement_day=0, window_id="replica-window", slots=slots,
                               total_weight=10)
     for index, payload in enumerate((evidence, second)):
-        node.record_replica_reveal(
+        _signed_reveal(node,
             assignment.coordinate_digest, index,
             evidence_digest=hashlib.sha256(payload).hexdigest(),
             checkpoint_sha256=hashlib.sha256(b"checkpoint-" + payload).hexdigest(),
@@ -173,8 +202,10 @@ def test_replica_group_requires_all_reveals(tmp_path):
         node.create_replica_group(
             assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
             window_id="incomplete", total_weight=10,
-            slots=[{"account": b"\x21" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
-                   {"account": b"\x22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64}])
+            slots=[{"worker_public_key": _worker(b"\x21" * 32).public_key.to_bytes(),
+                    "account": b"\x21" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
+                   {"worker_public_key": _worker(b"\x22" * 32).public_key.to_bytes(),
+                    "account": b"\x22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64}])
         with pytest.raises(NativeNodeError):
             node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
     finally:
@@ -189,12 +220,14 @@ def test_replica_reveal_rejects_a_commitment_mismatch(tmp_path):
         node.create_replica_group(
             assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
             window_id="commit-check", total_weight=10,
-            slots=[{"account": b"\x21" * 32, "backend_hash": "a" * 64,
+            slots=[{"worker_public_key": _worker(b"\x21" * 32).public_key.to_bytes(),
+                    "account": b"\x21" * 32, "backend_hash": "a" * 64,
                     "commitment": "b" * 64},
-                   {"account": b"\x22" * 32, "backend_hash": "c" * 64,
+                   {"worker_public_key": _worker(b"\x22" * 32).public_key.to_bytes(),
+                    "account": b"\x22" * 32, "backend_hash": "c" * 64,
                     "commitment": "d" * 64}])
         with pytest.raises(NativeNodeError):
-            node.record_replica_reveal(
+            _signed_reveal(node,
                 assignment.coordinate_digest, 0,
                 evidence_digest=hashlib.sha256(honest).hexdigest(),
                 checkpoint_sha256="e" * 64, result_digest=hashlib.sha256(honest).hexdigest(),
@@ -205,7 +238,8 @@ def test_replica_reveal_rejects_a_commitment_mismatch(tmp_path):
 
 def _three_slot_group(node, assignment, evidences):
     slots = [
-        {"account": bytes([0x31 + i]) * 32, "backend_hash": str(i + 1) * 64,
+        {"worker_public_key": _worker(bytes([0x31 + i]) * 32).public_key.to_bytes(),
+         "account": bytes([0x31 + i]) * 32, "backend_hash": str(i + 1) * 64,
          "commitment": str(i + 5) * 64}
         for i in range(3)
     ]
@@ -213,7 +247,7 @@ def _three_slot_group(node, assignment, evidences):
                               settlement_day=0, window_id="three-replicas", slots=slots,
                               total_weight=10)
     for index, evidence in enumerate(evidences):
-        node.record_replica_reveal(
+        _signed_reveal(node,
             assignment.coordinate_digest, index,
             evidence_digest=hashlib.sha256(evidence).hexdigest(),
             checkpoint_sha256=hashlib.sha256(b"cp-" + evidence).hexdigest(),
@@ -275,9 +309,11 @@ def test_referee_writeback_marks_slots_without_creating_work(tmp_path):
         node.create_replica_group(
             assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
             window_id="referee-writeback", total_weight=10,
-            slots=[{"account": b"\x41" * 32, "backend_hash": "a" * 64,
+            slots=[{"worker_public_key": _worker(b"\x41" * 32).public_key.to_bytes(),
+                    "account": b"\x41" * 32, "backend_hash": "a" * 64,
                     "commitment": "b" * 64},
-                   {"account": b"\x42" * 32, "backend_hash": "c" * 64,
+                   {"worker_public_key": _worker(b"\x42" * 32).public_key.to_bytes(),
+                    "account": b"\x42" * 32, "backend_hash": "c" * 64,
                     "commitment": "d" * 64}])
         result = node.record_replica_arbitration(assignment.coordinate_digest,
                                                  {0: True, 1: True})
@@ -300,9 +336,11 @@ def test_referee_writeback_can_reject_a_bad_replica(tmp_path):
         node.create_replica_group(
             assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
             window_id="referee-reject", total_weight=10,
-            slots=[{"account": b"\x51" * 32, "backend_hash": "a" * 64,
+            slots=[{"worker_public_key": _worker(b"\x51" * 32).public_key.to_bytes(),
+                    "account": b"\x51" * 32, "backend_hash": "a" * 64,
                     "commitment": "b" * 64},
-                   {"account": b"\x52" * 32, "backend_hash": "c" * 64,
+                   {"worker_public_key": _worker(b"\x52" * 32).public_key.to_bytes(),
+                    "account": b"\x52" * 32, "backend_hash": "c" * 64,
                     "commitment": "d" * 64}])
         result = node.record_replica_arbitration(assignment.coordinate_digest,
                                                  {0: True, 1: False})
@@ -339,14 +377,16 @@ def test_replica_finality_materializes_shared_works_and_seals(tmp_path):
             group_accounts.append(node.register(
                 key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP)))
         slots = [
-            {"account": group_accounts[0], "backend_hash": "a" * 64, "commitment": "b" * 64},
-            {"account": group_accounts[1], "backend_hash": "c" * 64, "commitment": "d" * 64},
+            {"worker_public_key": _worker(group_accounts[0]).public_key.to_bytes(),
+             "account": group_accounts[0], "backend_hash": "a" * 64, "commitment": "b" * 64},
+            {"worker_public_key": _worker(group_accounts[1]).public_key.to_bytes(),
+             "account": group_accounts[1], "backend_hash": "c" * 64, "commitment": "d" * 64},
         ]
         node.create_replica_group(assignment.coordinate_digest, steps=assignment.steps,
                                   settlement_day=0, window_id="finality-window",
                                   slots=slots, total_weight=10)
         for index in range(2):
-            node.record_replica_reveal(
+            _signed_reveal(node,
                 assignment.coordinate_digest, index,
                 evidence_digest=hashlib.sha256(honest).hexdigest(),
                 checkpoint_sha256=hashlib.sha256(b"cp" + bytes([index])).hexdigest(),
@@ -493,3 +533,105 @@ def test_bonded_upheld_challenge_slashes_to_beneficiary(tmp_path):
             assert bytes(row["beneficiary"]) == beneficiary
     finally:
         node.store.close()
+
+
+def test_worker_binding_and_signed_reveal(share_node):
+    coordinate = "a" * 64
+    slots = _share_slots(2)
+    share_node.create_replica_group(coordinate, steps=1, settlement_day=0,
+                                   window_id="signed", slots=slots, total_weight=10)
+    with share_node.store.read() as conn:
+        rows = conn.execute("SELECT * FROM replica_slots ORDER BY slot").fetchall()
+        for row, slot in zip(rows, slots):
+            assert bytes(row["worker_public_key"]) == slot["worker_public_key"]
+            assert bytes(row["worker_account"]) == address_commitment(
+                _worker(slot["account"]).public_key, network=share_node.network,
+                suite=SIGNATURE_SUITE)
+            assert bytes(row["account"]) == slot["account"]
+            assert bytes(row["worker_account"]) != slot["account"]
+    digests = dict(evidence_digest="b" * 64, checkpoint_sha256="c" * 64,
+                   result_digest="d" * 64)
+    signature = _signature(_worker(slots[0]["account"]), coordinate, 0, **digests)
+    assert share_node.record_replica_reveal(
+        coordinate, 0, worker_signature=signature, **digests)["status"] == "revealed"
+    assert share_node.record_replica_reveal(
+        coordinate, 0, worker_signature=signature, **digests)["idempotent"]
+    # Authentication is required even on an otherwise idempotent retry.
+    with pytest.raises(TypeError, match="worker_signature"):
+        share_node.record_replica_reveal(coordinate, 0, **digests)
+    for invalid in (b"", b"x" * len(signature), None):
+        with pytest.raises(NativeNodeError, match="signature"):
+            share_node.record_replica_reveal(
+                coordinate, 0, worker_signature=invalid, **digests)
+
+
+@pytest.mark.parametrize("changed", ["slot", "coordinate", "evidence_digest",
+                                    "checkpoint_sha256", "result_digest", "key", "context"])
+def test_reveal_rejects_replay_and_changed_payload(share_node, changed):
+    coordinate = "a" * 64
+    slots = _share_slots(2)
+    for group in (coordinate, "f" * 64):
+        share_node.create_replica_group(group, steps=1, settlement_day=0,
+                                       window_id="replay", slots=slots, total_weight=10)
+    digests = dict(evidence_digest="b" * 64, checkpoint_sha256="c" * 64,
+                   result_digest="d" * 64)
+    key = _worker(slots[0]["account"])
+    signed_coordinate, signed_slot = coordinate, 0
+    if changed == "slot":
+        signed_slot = 1
+    elif changed == "coordinate":
+        signed_coordinate = "f" * 64
+    elif changed == "key":
+        key = _worker(slots[1]["account"])
+    signature = _signature(key, signed_coordinate, signed_slot, **digests)
+    if changed == "context":
+        signature = key.sign(canonical.canonical_json({
+            "domain": "yuki-replica-reveal/v1", "coordinate_digest": coordinate,
+            "slot": 0, **digests}), ctx=canonical.MLDSA_CTX_TX).to_bytes()
+    if changed in digests:
+        digests[changed] = "e" * 64
+    with pytest.raises(NativeNodeError, match="signature"):
+        share_node.record_replica_reveal(coordinate, 0, worker_signature=signature, **digests)
+    with share_node.store.read() as conn:
+        assert {row[0] for row in conn.execute("SELECT status FROM replica_slots")} == {"committed"}
+
+
+def test_swapped_worker_key_rejects_original_signature(share_node):
+    slots = _share_slots(2)
+    original = _worker(slots[0]["account"])
+    slots[0]["worker_public_key"], slots[1]["worker_public_key"] = (
+        slots[1]["worker_public_key"], slots[0]["worker_public_key"])
+    share_node.create_replica_group("a" * 64, steps=1, settlement_day=0,
+                                   window_id="swapped", slots=slots, total_weight=10)
+    digests = dict(evidence_digest="b" * 64, checkpoint_sha256="c" * 64,
+                   result_digest="d" * 64)
+    with pytest.raises(NativeNodeError, match="signature"):
+        share_node.record_replica_reveal("a" * 64, 0, **digests,
+            worker_signature=_signature(original, "a" * 64, 0, **digests))
+
+
+@pytest.mark.parametrize("invalid", [None, b"", b"x" * 1343, "hex", "duplicate"])
+def test_group_rejects_invalid_or_duplicate_worker_keys(share_node, invalid):
+    slots = _share_slots(2)
+    slots[1]["worker_public_key"] = slots[0]["worker_public_key"] if invalid == "duplicate" else invalid
+    with pytest.raises(NativeNodeError, match="worker"):
+        share_node.create_replica_group("a" * 64, steps=1, settlement_day=0,
+                                       window_id="invalid", slots=slots, total_weight=10)
+    with share_node.store.read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM replica_groups").fetchone()[0] == 0
+
+
+def test_evaluate_rejects_bytes_that_do_not_match_signed_digest(tmp_path, share_node):
+    assignment, honest, _ = _evidence(tmp_path)
+    coordinate = assignment.coordinate_digest
+    slots = _share_slots(2)
+    share_node.create_replica_group(coordinate, steps=assignment.steps, settlement_day=0,
+                                    window_id="evidence-bind", slots=slots,
+                                    total_weight=10)
+    digest = hashlib.sha256(honest).hexdigest()
+    for slot in range(2):
+        _signed_reveal(share_node, coordinate, slot,
+                       evidence_digest=digest, checkpoint_sha256="c" * 64,
+                       result_digest=digest)
+    with pytest.raises(NativeNodeError, match="signed digest"):
+        share_node.evaluate_replica_group(coordinate, [honest, b"wrong-evidence"])

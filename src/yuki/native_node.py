@@ -33,12 +33,13 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Iterable
 
-from . import CHAIN_ID, canonical, issuance, native_state, replication, units
+from . import CHAIN_ID, SIGNATURE_SUITE, canonical, issuance, native_state, replication, text_work, units
 from .anchors import EMPTY_MODEL_ROOT
 from .audit_economy import AUDIT_CU_RATE, audit_cu, split_audit_payment
 from .accounts import AccountRegistry, BadNonce, TransferEnvelope
 from .chain import BLOCKS_PER_DAY
 from .credits import CONFIRMATIONS
+from .crypto.address import address_commitment
 from .crypto.hybrid import (
     HybridCryptoError,
     HybridKeyPair,
@@ -1501,6 +1502,8 @@ class NativeNode:
             raise NativeNodeError("a replica group needs 2..8 slots")
         quotient, remainder = divmod(weight, len(slots))
         accounts = set()
+        worker_keys = set()
+        worker_accounts = set()
         normalized = []
         for index, slot in enumerate(slots):
             if not isinstance(slot, dict):
@@ -1516,8 +1519,21 @@ class NativeNode:
                 raise NativeNodeError(f"slot {index} commitment must be 64 hex")
             if account in accounts:
                 raise NativeNodeError("replica accounts must be distinct")
+            worker_key = slot.get("worker_public_key")
+            if not isinstance(worker_key, bytes):
+                raise NativeNodeError(f"slot {index} worker_public_key must be combined key bytes")
+            try:
+                public_key = HybridPublicKey.from_bytes(worker_key)
+                worker_account = address_commitment(
+                    public_key, network=self.network, suite=SIGNATURE_SUITE)
+            except ValueError as exc:
+                raise NativeNodeError(f"slot {index} invalid worker_public_key: {exc}") from exc
+            if worker_key in worker_keys or worker_account in worker_accounts:
+                raise NativeNodeError("replica worker keys/accounts must be distinct")
+            worker_keys.add(worker_key)
+            worker_accounts.add(worker_account)
             accounts.add(account)
-            normalized.append((index, account, backend, commitment))
+            normalized.append((index, account, backend, commitment, worker_key, worker_account))
         with self.store.transaction() as conn:
             state, _ = self._load(conn)
             if settlement_day > int(state["current_day"]):
@@ -1535,14 +1551,14 @@ class NativeNode:
                 "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?)",
                 (coordinate_digest, steps, len(normalized), int(state["height"]),
                  settlement_day, window_id, str(weight)))
-            for index, account, backend, commitment in normalized:
+            for index, account, backend, commitment, worker_key, worker_account in normalized:
                 conn.execute(
                     "INSERT INTO replica_slots(coordinate_digest, slot, account, "
                     "backend_hash, commitment, evidence_digest, checkpoint_sha256, "
-                    "result_digest, status, share_weight) "
-                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'committed', ?)",
+                    "result_digest, status, share_weight, worker_public_key, worker_account) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'committed', ?, ?, ?)",
                     (coordinate_digest, index, account, backend, commitment, "", "", "",
-                     str(quotient + (index < remainder))))
+                     str(quotient + (index < remainder)), worker_key, worker_account))
             return {"coordinate_digest": coordinate_digest, "steps": steps,
                     "slots": len(normalized), "status": "collecting"}
 
@@ -1571,10 +1587,17 @@ class NativeNode:
         evidence_digest: str,
         checkpoint_sha256: str,
         result_digest: str,
+        worker_signature: bytes,
         evidence: bytes | None = None,
         reveal_nonce: str | None = None,
     ) -> dict:
-        """Record digests after revealing a committed replica result."""
+        """Authenticate and record digests for a committed replica result."""
+        if not isinstance(coordinate_digest, str) or not _HEX64.fullmatch(coordinate_digest):
+            raise NativeNodeError("coordinate_digest must be 64 lowercase hex")
+        if type(slot) is not int or not 0 <= slot < 8:
+            raise NativeNodeError("slot must be an integer in [0, 7]")
+        if not isinstance(worker_signature, bytes):
+            raise NativeNodeError("worker_signature must be combined signature bytes")
         for label, value in (
                 ("evidence_digest", evidence_digest),
                 ("checkpoint_sha256", checkpoint_sha256),
@@ -1617,6 +1640,21 @@ class NativeNode:
                 (coordinate_digest, slot)).fetchone()
             if slot_row is None:
                 raise NativeNodeError("unknown replica slot")
+            if not slot_row["worker_public_key"] or not slot_row["worker_account"]:
+                raise NativeNodeError("replica slot has no bound worker key (legacy slot)")
+            message = canonical.canonical_json({
+                "domain": "yuki-replica-reveal/v1",
+                "coordinate_digest": coordinate_digest, "slot": slot,
+                "evidence_digest": evidence_digest,
+                "checkpoint_sha256": checkpoint_sha256, "result_digest": result_digest})
+            try:
+                public_key = HybridPublicKey.from_bytes(bytes(slot_row["worker_public_key"]))
+                signature = HybridSignature.from_bytes(worker_signature)
+                if not canonical.verify(public_key, message, signature,
+                                        ctx=canonical.MLDSA_CTX_REPLICA):
+                    raise NativeNodeError("invalid replica worker signature")
+            except ValueError as exc:
+                raise NativeNodeError(f"invalid replica worker signature: {exc}") from exc
             if str(slot_row["status"]) == "revealed":
                 if (str(slot_row["evidence_digest"]) == evidence_digest
                         and str(slot_row["checkpoint_sha256"]) == checkpoint_sha256
@@ -1662,6 +1700,15 @@ class NativeNode:
                 raise NativeNodeError("all replica slots must be revealed")
             if len(evidences) != len(slots):
                 raise NativeNodeError("evidence count does not match replica slots")
+            for slot, evidence in zip(slots, evidences):
+                if hashlib.sha256(evidence).hexdigest() != str(slot["evidence_digest"]):
+                    raise NativeNodeError("evidence bytes do not match the signed digest")
+                try:
+                    header, _ = text_work.parse_evidence(evidence)
+                except Exception as exc:
+                    raise NativeNodeError(f"replica evidence is malformed: {exc}") from exc
+                if str(header.get("coordinate_digest")) != coordinate_digest:
+                    raise NativeNodeError("replica evidence belongs to another coordinate")
             try:
                 verdict = replication.compare_replicas(
                     evidences, atol=replication.tolerance_for_steps(

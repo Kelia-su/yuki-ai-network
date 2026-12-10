@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -156,6 +156,8 @@ CREATE TABLE IF NOT EXISTS replica_slots (
     result_digest TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('committed', 'revealed', 'accepted', 'outlier', 'missed')),
     share_weight TEXT NOT NULL DEFAULT '0',
+    worker_public_key BLOB NOT NULL DEFAULT X'',
+    worker_account BLOB NOT NULL DEFAULT X'',
     PRIMARY KEY (coordinate_digest, slot),
     UNIQUE (coordinate_digest, account)
 );
@@ -873,6 +875,16 @@ class NodeStore:
         if "accepted_height" not in columns:
             conn.execute("ALTER TABLE replica_groups ADD COLUMN accepted_height INTEGER")
 
+    @staticmethod
+    def _migrate_to_21(conn: sqlite3.Connection) -> None:
+        """Version 21: bind replica slots to worker keys; legacy slots stay empty."""
+        columns = {row["name"] for row in conn.execute(
+            "PRAGMA table_info(replica_slots)")}
+        for name in ("worker_public_key", "worker_account"):
+            if name not in columns:
+                conn.execute(
+                    f"ALTER TABLE replica_slots ADD COLUMN {name} BLOB NOT NULL DEFAULT X''")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -884,7 +896,7 @@ class NodeStore:
                  14: cls._migrate_to_14, 15: cls._migrate_to_15,
                  16: cls._migrate_to_16, 17: cls._migrate_to_17,
                  18: cls._migrate_to_18, 19: cls._migrate_to_19,
-                 20: cls._migrate_to_20}
+                 20: cls._migrate_to_20, 21: cls._migrate_to_21}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -945,6 +957,7 @@ class NodeStore:
             self._migrate_to_18(conn)
             self._migrate_to_19(conn)
             self._migrate_to_20(conn)
+            self._migrate_to_21(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),

@@ -1,8 +1,21 @@
 ﻿from __future__ import annotations
 import hashlib
+from functools import lru_cache
+from yuki import canonical
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode
 from yuki.replica_http import ReplicaOperatorAPI
+
+
+@lru_cache(maxsize=None)
+def _worker(index):
+    return HybridKeyPair.from_seeds(bytes([index + 1]) * 32, bytes([index + 11]) * 32)
+
+
+def _signature(coordinate, slot, digests):
+    return _worker(slot).sign(canonical.canonical_json({
+        "domain": "yuki-replica-reveal/v1", "coordinate_digest": coordinate,
+        "slot": slot, **digests}), ctx=canonical.MLDSA_CTX_REPLICA).to_bytes().hex()
 
 
 def _node(tmp_path):
@@ -12,8 +25,8 @@ def _node(tmp_path):
 
 def _slots():
     return [
-        {"account_hex": "11" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
-        {"account_hex": "22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64},
+        {"worker_public_key_hex": _worker(0).public_key.to_bytes().hex(), "account_hex": "11" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
+        {"worker_public_key_hex": _worker(1).public_key.to_bytes().hex(), "account_hex": "22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64},
     ]
 
 
@@ -34,7 +47,10 @@ def test_create_reveal_and_get_plan(tmp_path):
             status, body = api.dispatch("POST", "/replica/reveal", {
                 "coordinate_digest": "a" * 64, "slot": slot,
                 "evidence_digest": digest, "checkpoint_sha256": "e" * 64,
-                "result_digest": digest})
+                "result_digest": digest,
+                "worker_signature_hex": _signature("a" * 64, slot, {
+                    "evidence_digest": digest, "checkpoint_sha256": "e" * 64,
+                    "result_digest": digest})})
             assert status == 200
             assert body["status"] == "revealed"
         status, plan = api.dispatch("GET", "/replica/group/" + "a" * 64, None)
@@ -66,5 +82,28 @@ def test_duplicate_group_is_conflict(tmp_path):
         status, body = _create(api)
         assert status == 409
         assert "already exists" in body["error"]
+    finally:
+        node.store.close()
+
+
+def test_http_worker_hex_validation(tmp_path):
+    node = _node(tmp_path)
+    api = ReplicaOperatorAPI(node)
+    try:
+        group = {"coordinate_digest": "a" * 64, "steps": 1, "settlement_day": 0,
+                 "window_id": "hex", "total_weight": 10, "slots": _slots()}
+        for invalid in (None, "", "gg" * 1344, "ab" * 1343, "ab " * 1344):
+            group["slots"][0]["worker_public_key_hex"] = invalid
+            assert api.dispatch("POST", "/replica/group", group)[0] == 400
+        del group["slots"][0]["worker_public_key_hex"]
+        assert api.dispatch("POST", "/replica/group", group)[0] == 400
+        assert _create(api)[0] == 200
+        reveal = {"coordinate_digest": "a" * 64, "slot": 0,
+                  "evidence_digest": "b" * 64, "checkpoint_sha256": "c" * 64,
+                  "result_digest": "d" * 64}
+        assert api.dispatch("POST", "/replica/reveal", reveal)[0] == 400
+        for invalid in (None, "", "gg" * 2484, "ab" * 2483, "00" * 2484):
+            reveal["worker_signature_hex"] = invalid
+            assert api.dispatch("POST", "/replica/reveal", reveal)[0] == 400
     finally:
         node.store.close()

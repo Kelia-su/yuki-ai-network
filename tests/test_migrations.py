@@ -264,3 +264,45 @@ def test_version_2_shape_without_a_version_row_still_upgrades_the_key(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM sealed_windows").fetchone()[0] == 2
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("version", [20, None])
+def test_v20_worker_binding_migration_preserves_and_rejects_legacy(tmp_path, version):
+    from yuki.crypto.hybrid import HybridKeyPair
+    from yuki.native_node import NativeNode, NativeNodeError
+
+    path = tmp_path / "v20-workers.db"
+    producer_key = HybridKeyPair.generate()
+    node = NativeNode(path, network="yuki-testnet", producer_key=producer_key)
+    with node.store.transaction() as conn:
+        conn.execute("ALTER TABLE replica_slots DROP COLUMN worker_public_key")
+        conn.execute("ALTER TABLE replica_slots DROP COLUMN worker_account")
+        conn.execute("INSERT INTO replica_groups(coordinate_digest, steps, slot_count, status, "
+                     "created_height, settlement_day, window_id, total_weight) "
+                     "VALUES(?, 1, 2, 'collecting', 0, 0, 'legacy', '10')", ("a" * 64,))
+        for index in range(2):
+            conn.execute("INSERT INTO replica_slots(coordinate_digest, slot, account, "
+                         "backend_hash, commitment, evidence_digest, checkpoint_sha256, "
+                         "result_digest, status, share_weight) "
+                         "VALUES(?, ?, ?, ?, ?, '', '', '', 'committed', '5')",
+                         ("a" * 64, index, bytes([index + 1]) * 32, "b" * 64, "c" * 64))
+        if version is None:
+            conn.execute("DELETE FROM meta WHERE key='schema_version'")
+        else:
+            conn.execute("UPDATE meta SET value='20' WHERE key='schema_version'")
+        before = [dict(row) for row in conn.execute("SELECT * FROM replica_slots ORDER BY slot")]
+    node.store.close()
+    for _ in range(2):
+        node = NativeNode(path, network="yuki-testnet", producer_key=producer_key)
+        try:
+            with node.store.read() as conn:
+                assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "21"
+                rows = conn.execute("SELECT * FROM replica_slots ORDER BY slot").fetchall()
+                for old, row in zip(before, rows):
+                    assert {name: row[name] for name in old} == old
+                    assert row["worker_public_key"] == row["worker_account"] == b""
+            with pytest.raises(NativeNodeError, match="legacy"):
+                node.record_replica_reveal("a" * 64, 0, evidence_digest="d" * 64,
+                    checkpoint_sha256="e" * 64, result_digest="f" * 64, worker_signature=b"")
+        finally:
+            node.store.close()

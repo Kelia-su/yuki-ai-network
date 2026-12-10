@@ -45,6 +45,7 @@ DOMAIN_MERKLE_NODE = b"YUKI/v0.7/merkle-node"
 MLDSA_CTX_TX = b"YUKI/v0.7/tx-auth"
 MLDSA_CTX_POP = b"YUKI/v0.7/account-pop"
 MLDSA_CTX_ROTATION = b"YUKI/v0.7/account-rotate"
+MLDSA_CTX_REPLICA = b"YUKI/v0.7/replica-reveal"
 
 
 class CanonicalError(ValueError):
@@ -228,3 +229,10 @@ def ensure_canonical(original: bytes, reencoded: bytes) -> None:
 
 def join_parts(parts: Iterable[bytes]) -> bytes:
     return b"".join(parts)
+
+
+def verify(public_key, message: bytes, signature, *, ctx: bytes) -> bool:
+    """Verify a hybrid signature over canonical message bytes."""
+    from .crypto.hybrid import verify as hybrid_verify
+
+    return hybrid_verify(public_key, message, signature, ctx=ctx)

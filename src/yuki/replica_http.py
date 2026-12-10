@@ -10,6 +10,7 @@ import base64
 import json
 import re
 
+from .crypto.hybrid import COMBINED_PUBLIC_KEY_BYTES, COMBINED_SIGNATURE_BYTES
 from .native_node import NativeNode, NativeNodeError
 
 MAX_BODY = 16 * 1024 * 1024
@@ -28,6 +29,12 @@ def _digest(value: object, label: str) -> str:
     if not isinstance(value, str) or not _DIGEST.fullmatch(value):
         raise ValueError(f"{label} must be 64 lowercase hex")
     return value
+
+
+def _hex_bytes(value: object, length: int, label: str) -> bytes:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{%d}" % (2 * length), value):
+        raise ValueError(f"{label} must encode {length} bytes as hex")
+    return bytes.fromhex(value)
 
 
 class ReplicaOperatorAPI:
@@ -66,6 +73,9 @@ class ReplicaOperatorAPI:
                         account = _digest(slot["account_hex"], "account_hex")
                         normalized.append({
                             "account": bytes.fromhex(account),
+                            "worker_public_key": _hex_bytes(
+                                slot["worker_public_key_hex"], COMBINED_PUBLIC_KEY_BYTES,
+                                "worker_public_key_hex"),
                             "backend_hash": slot["backend_hash"],
                             "commitment": slot["commitment"],
                         })
@@ -92,7 +102,9 @@ class ReplicaOperatorAPI:
                     coordinate, slot, evidence_digest=body["evidence_digest"],
                     checkpoint_sha256=body["checkpoint_sha256"],
                     result_digest=body["result_digest"], evidence=evidence,
-                    reveal_nonce=nonce)
+                    reveal_nonce=nonce, worker_signature=_hex_bytes(
+                        body["worker_signature_hex"], COMBINED_SIGNATURE_BYTES,
+                        "worker_signature_hex"))
 
             if method == "GET" and path.startswith("/replica/group/"):
                 if body:
