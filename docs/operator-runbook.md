@@ -128,8 +128,8 @@ token alike; the token check remains as a second factor.
 | `YUKI_NEW_CHALLENGES_PER_DAY` | 1 | challenge limit for accounts with fewer than 20 accepted works |
 | `YUKI_AUDIT_BUDGET_SECONDS` | 3600 | CPU seconds one account may consume on replay per epoch (0 disables) |
 | `YUKI_AUDIT_RATE` | 1.0 | fraction replayed when trust mode is on; 1.0 replays everything |
-| `YUKI_TRUST_UNSAMPLED` | 0 | testnet trust mode: skip replay for unsampled results after commitment and shape checks |
-| `YUKI_TRUST_CROSS_BACKEND` | 0 | testnet experiment: accept a backend-mismatched result as trusted, never as a replay verdict |
+| `YUKI_TRUST_UNSAMPLED` | 0 | testnet trust mode: skip replay for unsampled results after commitment and shape checks; requires `YUKI_ALLOW_INSECURE_TRUST=1` |
+| `YUKI_TRUST_CROSS_BACKEND` | 0 | testnet experiment: accept a backend-mismatched result as trusted, never as a replay verdict; requires `YUKI_ALLOW_INSECURE_TRUST=1` |
 | `YUKI_REQUIRE_COMMITMENT` | 0 | require a signed `/text-commit` before a result (set 1 in production) |
 
 | `YUKI_LAN_TOKEN_FILE` | unset | required for LAN mode; the server refuses to start without it |
@@ -310,6 +310,12 @@ This is how the 3070 coordinator accepted a 5060 result in the same settlement
 window.  It is a testnet bridge for heterogeneous hardware, not proof of correct
 training; a matching-backend replay or replica comparison is still required for a
 real audit.
+
+**Security gate:** both trust experiments require
+`YUKI_ALLOW_INSECURE_TRUST=1` in addition to their own flag. Without it the
+coordinator refuses to construct. A 2026-12-10 short test showed that a tampered
+5060 evidence payload was accepted as `trusted-sample` under this mode; never
+enable it on a settlement network.
 
 ## Trust mode (testnet only)
 

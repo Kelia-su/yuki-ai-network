@@ -413,6 +413,11 @@ class TextCoordinator:
         self.audit_rate = float(os.environ.get("YUKI_AUDIT_RATE", "1.0") or 1.0)
         self.trust_unsampled = os.environ.get("YUKI_TRUST_UNSAMPLED", "0") == "1"
         self.trust_cross_backend = os.environ.get("YUKI_TRUST_CROSS_BACKEND", "0") == "1"
+        if (self.trust_unsampled or self.trust_cross_backend) and (
+                os.environ.get("YUKI_ALLOW_INSECURE_TRUST", "0") != "1"):
+            raise DispatchError(
+                "trusted sample/cross-backend mode requires explicit "
+                "YUKI_ALLOW_INSECURE_TRUST=1; it skips replay and is not a production mode")
         if not 0.0 < self.audit_rate <= 1.0:
             raise DispatchError("YUKI_AUDIT_RATE must be in (0, 1]")
         self._audit_gate = threading.BoundedSemaphore(self.audit_parallel)

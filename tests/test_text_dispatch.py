@@ -844,11 +844,20 @@ def test_mining_job_signature_is_verified_outside_the_store_lock(tmp_path, fixtu
         stop(context)
 
 
+def test_trust_modes_require_explicit_insecure_opt_in(tmp_path, fixture, monkeypatch):
+    monkeypatch.delenv("YUKI_ALLOW_INSECURE_TRUST", raising=False)
+    monkeypatch.setenv("YUKI_TRUST_CROSS_BACKEND", "1")
+    from yuki.text_dispatch import DispatchError
+    with pytest.raises(DispatchError):
+        setup(tmp_path, fixture)
+
+
 def test_trust_mode_skips_replay_only_for_unsampled_work(tmp_path, fixture, monkeypatch):
     from yuki import text_dispatch as dispatch_module
     from yuki.text_dispatch import worker_once
 
     monkeypatch.setenv("YUKI_TRUST_UNSAMPLED", "1")
+    monkeypatch.setenv("YUKI_ALLOW_INSECURE_TRUST", "1")
     monkeypatch.setenv("YUKI_REQUIRE_COMMITMENT", "1")
     monkeypatch.setattr(dispatch_module, "would_sample", lambda *_: False)
     context = setup(tmp_path, fixture)
