@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from yuki.consensus.p2p import (
+    certificate_fingerprint,
     MAX_FRAME,
     P2PClient,
     P2PError,
@@ -236,5 +237,65 @@ def test_mtls_certificate_identity_must_match_node_id(tmp_path):
             await good.close()
             await rogue.close()
             await server.stop()
+
+    asyncio.run(scenario())
+
+
+def test_certificate_fingerprint_pinning_rotation_and_revocation(tmp_path):
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "pin-ca")])
+    ca_cert = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
+               .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+               .not_valid_before(datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1))
+               .not_valid_after(datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1))
+               .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+               .sign(ca_key, hashes.SHA256()))
+    ca_path = tmp_path / "pin-ca.pem"
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    vid = "c" * 64
+    server_cert, server_key = _make_cert(tmp_path, "pin-server", "server", ca_key, ca_cert)
+    old_cert, old_key = _make_cert(tmp_path, "pin-old", vid, ca_key, ca_cert)
+    new_cert, new_key = _make_cert(tmp_path, "pin-new", vid, ca_key, ca_cert)
+
+    def fingerprint(path):
+        cert = x509.load_pem_x509_certificate(path.read_bytes())
+        return certificate_fingerprint(cert.public_bytes(serialization.Encoding.DER))
+
+    def client_ctx(cert, key):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(ca_path)
+        ctx.load_cert_chain(cert, key)
+        return ctx
+
+    def server_ctx():
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(server_cert, server_key)
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(ca_path)
+        return ctx
+
+    async def try_client(pin, cert, key):
+        async def handler(peer, message):
+            return {"type": "PONG"}
+        server = P2PServer("127.0.0.1", 0, node_id="server", handler=handler,
+                           allowed_node_ids={vid}, ssl_context=server_ctx(),
+                           require_tls_identity=True,
+                           allowed_cert_fingerprints={vid: pin})
+        await server.start()
+        client = P2PClient("127.0.0.1", server.bound_port, node_id=vid,
+                           ssl_context=client_ctx(cert, key))
+        try:
+            return await client.request({"type": "PING"})
+        finally:
+            await client.close()
+            await server.stop()
+
+    async def scenario():
+        assert (await try_client(fingerprint(old_cert), old_cert, old_key))["type"] == "PONG"
+        with pytest.raises(P2PError):
+            await try_client(fingerprint(old_cert), new_cert, new_key)  # rotated cert not pinned
+        assert (await try_client(fingerprint(new_cert), new_cert, new_key))["type"] == "PONG"
 
     asyncio.run(scenario())

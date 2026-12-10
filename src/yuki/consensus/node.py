@@ -65,6 +65,7 @@ class ConsensusNode:
     p2p_ssl_context: object | None = None
     p2p_client_ssl_context: object | None = None
     p2p_require_tls_identity: bool = False
+    p2p_cert_fingerprints: dict[str, str] | None = None
     tls_required: bool = True
     host: str = "127.0.0.1"
     port: int = 0
@@ -205,7 +206,8 @@ class ConsensusNode:
             self.host, self.port, node_id=self.node_id, handler=self._handle,
             allowed_node_ids=set(self.chain.params.validators),
             ssl_context=self.p2p_ssl_context,
-            require_tls_identity=self.p2p_require_tls_identity)
+            require_tls_identity=self.p2p_require_tls_identity,
+            allowed_cert_fingerprints=self.p2p_cert_fingerprints)
         await self._server.start()
         self.port = self._server.bound_port
         self._persist_state()

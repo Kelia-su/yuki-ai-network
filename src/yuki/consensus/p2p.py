@@ -8,6 +8,7 @@ Consensus signatures are validated above this layer.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import ssl
 import uuid
@@ -19,6 +20,12 @@ READ_TIMEOUT = 30.0
 Message = dict[str, Any]
 Handler = Callable[[str, Message], Awaitable[Message | None]]
 IdentityExtractor = Callable[[dict], str | None]
+
+
+def certificate_fingerprint(der: bytes | None) -> str | None:
+    if not isinstance(der, (bytes, bytearray)):
+        return None
+    return hashlib.sha256(bytes(der)).hexdigest()
 
 
 def validator_identity_from_cert(peercert: dict | None) -> str | None:
@@ -83,7 +90,8 @@ class P2PServer:
                  read_timeout: float = READ_TIMEOUT,
                  ssl_context: ssl.SSLContext | None = None,
                  require_tls_identity: bool = False,
-                 identity_extractor: IdentityExtractor = validator_identity_from_cert) -> None:
+                 identity_extractor: IdentityExtractor = validator_identity_from_cert,
+                 allowed_cert_fingerprints: dict[str, str] | None = None) -> None:
         self.host = host
         self.port = port
         self.node_id = node_id
@@ -95,6 +103,9 @@ class P2PServer:
         self.ssl_context = ssl_context
         self.require_tls_identity = bool(require_tls_identity)
         self.identity_extractor = identity_extractor
+        self.allowed_cert_fingerprints = (
+            {str(k): str(v) for k, v in allowed_cert_fingerprints.items()}
+            if allowed_cert_fingerprints is not None else None)
         self._active = 0
         self._server: asyncio.AbstractServer | None = None
         self._writers: dict[str, asyncio.StreamWriter] = {}
@@ -142,6 +153,15 @@ class P2PServer:
         registered_id = None
         cert_identity = self.identity_extractor(
             writer.get_extra_info("peercert")) if self.ssl_context else None
+        cert_der = None
+        ssl_object = writer.get_extra_info("ssl_object")
+        if ssl_object is not None:
+            cert_der = ssl_object.getpeercert(binary_form=True)
+        cert_fingerprint = certificate_fingerprint(cert_der)
+        if (self.allowed_cert_fingerprints is not None
+                and cert_fingerprint is None):
+            writer.close()
+            return
         if self.require_tls_identity and cert_identity is None:
             writer.close()
             return
@@ -163,6 +183,10 @@ class P2PServer:
                     return
                 if cert_identity is not None and peer != cert_identity:
                     return
+                if self.allowed_cert_fingerprints is not None:
+                    expected = self.allowed_cert_fingerprints.get(peer)
+                    if expected is None or expected != cert_fingerprint:
+                        return
                 if isinstance(peer, str) and peer:
                     if (self.allowed_node_ids is not None
                             and peer not in self.allowed_node_ids):
