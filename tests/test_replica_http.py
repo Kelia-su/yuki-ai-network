@@ -37,7 +37,8 @@ def _slots():
 def _create(api, coordinate="a" * 64):
     return api.dispatch("POST", "/replica/group", {
         "coordinate_digest": coordinate, "steps": 32, "settlement_day": 0,
-        "allow_unregistered_workers": True, "window_id": "http-window", "total_weight": 10, "slots": _slots()})
+        "allow_unregistered_workers": True, "window_id": "http-window", "total_weight": 10, "slots": _slots(),
+        "require_commitment": False})
 
 
 def test_create_reveal_and_get_plan(tmp_path):

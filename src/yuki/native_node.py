@@ -1474,6 +1474,7 @@ class NativeNode:
         slots: list[dict],
         total_weight: str | int,
         allow_unregistered_workers: bool = False,
+        require_commitment: bool = True,
     ) -> dict:
         """Create a replica group without creating work or rewards.
 
@@ -1485,6 +1486,8 @@ class NativeNode:
         """
         if type(allow_unregistered_workers) is not bool:
             raise NativeNodeError("allow_unregistered_workers must be a boolean")
+        if type(require_commitment) is not bool:
+            raise NativeNodeError("require_commitment must be a boolean")
         if isinstance(total_weight, str):
             if not re.fullmatch(r"[0-9]{1,19}", total_weight):
                 raise NativeNodeError("total_weight must be a positive integer <= 2**63 - 1")
@@ -1568,10 +1571,11 @@ class NativeNode:
                 raise NativeNodeError("settlement window is sealed")
             conn.execute(
                 "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, "
-                "status, verdict_json, created_height, settlement_day, window_id, total_weight) "
-                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?)",
+                "status, verdict_json, created_height, settlement_day, window_id, total_weight, "
+                "require_commitment) "
+                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?, ?)",
                 (coordinate_digest, steps, len(normalized), int(state["height"]),
-                 settlement_day, window_id, str(weight)))
+                 settlement_day, window_id, str(weight), 1 if require_commitment else 0))
             for index, account, backend, commitment, worker_key, worker_account in normalized:
                 conn.execute(
                     "INSERT INTO replica_slots(coordinate_digest, slot, account, "
@@ -1663,6 +1667,14 @@ class NativeNode:
                 raise NativeNodeError("unknown replica slot")
             if not slot_row["worker_public_key"] or not slot_row["worker_account"]:
                 raise NativeNodeError("replica slot has no bound worker key (legacy slot)")
+            group_row = conn.execute(
+                "SELECT require_commitment FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate_digest,)).fetchone()
+            if group_row is None:
+                raise NativeNodeError("unknown replica group")
+            if bool(group_row["require_commitment"]) and (
+                    evidence is None or reveal_nonce is None):
+                raise NativeNodeError("evidence and reveal_nonce are required for this replica group")
             message = canonical.canonical_json({
                 "domain": "yuki-replica-reveal/v1",
                 "chain_id": self.chain_id,
@@ -1714,6 +1726,8 @@ class NativeNode:
                 (coordinate_digest,)).fetchone()
             if group is None:
                 raise NativeNodeError("unknown replica group")
+            if group["finalized_height"] is not None:
+                raise NativeNodeError("replica group is already finalized")
             if str(group["status"]) not in ("revealing", "accepted", "disputed"):
                 raise NativeNodeError("replica group is not ready for comparison")
             slots = conn.execute(
@@ -1784,6 +1798,8 @@ class NativeNode:
                 (coordinate_digest,)).fetchone()
             if group is None:
                 raise NativeNodeError("unknown replica group")
+            if group["finalized_height"] is not None:
+                raise NativeNodeError("replica group is already finalized")
             slots = conn.execute(
                 "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
                 (coordinate_digest,)).fetchall()
@@ -1869,8 +1885,8 @@ class NativeNode:
                                   beneficiary: bytes | None = None) -> dict:
         """Resolve a pending group challenge; upheld blocks finality.
 
-        A bonded challenge releases the bond when rejected and slashes it to
-        ``beneficiary`` (default treasury) when upheld.
+        A bonded challenge releases the challenger's bond when upheld and slashes
+        it to ``beneficiary`` (default treasury) when rejected.
         """
         if not isinstance(challenger, bytes) or len(challenger) != 32:
             raise NativeNodeError("challenger must be 32 bytes")
@@ -1894,9 +1910,9 @@ class NativeNode:
                 (f"replica:{coordinate_digest}", challenger)).fetchone()
             if bond is not None:
                 bond_id = int(bond["id"])
-                if upheld and payee is None:
+                if not upheld and payee is None:
                     raise NativeNodeError(
-                        "upheld bonded challenge needs a treasury or beneficiary")
+                        "rejected bonded challenge needs a treasury or beneficiary")
             state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
             height = 0 if state is None else int(state["height"])
             status = "upheld" if upheld else "rejected"
@@ -1915,9 +1931,9 @@ class NativeNode:
                     (coordinate_digest,))
         if bond_id is not None:
             if upheld:
-                self.slash_bond(bond_id, payee)
-            else:
                 self.release_bond(bond_id)
+            else:
+                self.slash_bond(bond_id, payee)
         return {"coordinate_digest": coordinate_digest,
                 "challenger": challenger.hex(), "status": status,
                 "bond_id": bond_id}
@@ -2554,7 +2570,7 @@ class NativeNode:
                     str(row["work_id"])
                     for row in conn.execute(
                         "SELECT work_id FROM works WHERE settlement_day = ? AND window_id = ? "
-                        "AND pool = ? AND audit_mode = 'replayed'",
+                        "AND pool = ? AND audit_mode IN ('replayed', 'replicated')",
                         (day, window, pool),
                     ).fetchall()
                 )

@@ -298,7 +298,7 @@ def test_v20_worker_binding_migration_preserves_and_rejects_legacy(tmp_path, ver
         node = NativeNode(path, network="yuki-testnet", producer_key=producer_key)
         try:
             with node.store.read() as conn:
-                assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "21"
+                assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(SCHEMA_VERSION)
                 rows = conn.execute("SELECT * FROM replica_slots ORDER BY slot").fetchall()
                 for old, row in zip(before, rows):
                     assert {name: row[name] for name in old} == old

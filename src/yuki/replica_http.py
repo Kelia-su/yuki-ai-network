@@ -66,6 +66,9 @@ class ReplicaOperatorAPI:
                     allow_unregistered = body.get("allow_unregistered_workers", False)
                     if type(allow_unregistered) is not bool:
                         raise ValueError("allow_unregistered_workers must be a boolean")
+                    require_commitment = body.get("require_commitment", True)
+                    if type(require_commitment) is not bool:
+                        raise ValueError("require_commitment must be a boolean")
                     slots = body["slots"]
                     if not isinstance(slots, list) or not 2 <= len(slots) <= 8:
                         raise ValueError("slots must be a list of 2..8 objects")
@@ -92,7 +95,8 @@ class ReplicaOperatorAPI:
                         coordinate, steps=body["steps"],
                         settlement_day=body["settlement_day"], window_id=body["window_id"],
                         total_weight=body["total_weight"], slots=normalized,
-                        allow_unregistered_workers=allow_unregistered)
+                        allow_unregistered_workers=allow_unregistered,
+                        require_commitment=require_commitment)
 
                 slot = body["slot"]
                 if type(slot) is not int or not 0 <= slot < 8:
