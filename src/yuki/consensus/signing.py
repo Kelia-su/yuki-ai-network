@@ -13,6 +13,7 @@ from ..crypto.hybrid import (
 
 PROPOSAL_CTX = b"YUKI/consensus/proposal/v1"
 VOTE_CTX = b"YUKI/consensus/vote/v1"
+TX_CTX = b"YUKI/consensus/transfer/v1"
 VALIDATOR_DOMAIN = b"YUKI/consensus/validator/v1"
 
 

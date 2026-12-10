@@ -142,8 +142,9 @@ are v3. Genesis is v3.
 5. Move the real reward/audit execution path onto the four-validator engine.
 
 Do not call this a live decentralized network or production-ready consensus.
-The independent final review still blocks production on: re-proposal of a
-locked block across proposer changes, authenticated `ROUND_CHANGE`, transaction
-signature enforcement, content-addressing reward ids in the native block body,
-and the O(N^2) full-snapshot storage cost. Locking now happens at the 2/3
-prevote Polka and the signed vote/lock high-water state is restored on restart.
+The independent final review still blocks production on: authenticated
+`ROUND_CHANGE`, content-addressing reward ids in the native block body, and the
+O(N^2) full-snapshot storage cost. Locking now happens at the 2/3 prevote Polka,
+signed vote/lock high-water state is restored on restart, locked values can be
+re-proposed with a Polka, and `Chain(require_signatures=True)` enforces hybrid
+transaction signatures.

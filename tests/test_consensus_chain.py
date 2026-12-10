@@ -8,6 +8,8 @@ import pytest
 from yuki.consensus.chain import Chain, ChainError, ChainParams, params_hash
 from yuki.consensus.ledger import Ledger, LedgerError
 from yuki.consensus.types import Block, Transaction
+from yuki.consensus.signing import TX_CTX
+from yuki.crypto.hybrid import HybridKeyPair
 
 
 def digest(label: str) -> str:
@@ -110,6 +112,32 @@ def test_chain_rejects_non_validator_proposer_and_wrong_version():
         replace(block.header, version=99), block.transactions)
     with pytest.raises(ChainError):
         chain.validate_block(bad_version)
+
+
+def test_chain_requires_and_verifies_transaction_signatures():
+    alice_key, bob_key = HybridKeyPair.generate(), HybridKeyPair.generate()
+    alice, bob = digest("alice"), digest("bob")
+    p = params()
+    chain = Chain.genesis(
+        p, {alice: 100}, account_keys={alice: alice_key.public_key},
+        require_signatures=True)
+    unsigned = tx(7, alice, bob, 10)
+    with pytest.raises(ChainError):
+        chain.build_block((unsigned,), timestamp=1, proposer=p.validators[1])
+    signed = Transaction(
+        tx_type="TRANSFER", chain_id=7, nonce=0, sender=alice,
+        payload={"to": bob, "amount": 10},
+        signature=alice_key.sign(unsigned.signing_digest(), ctx=TX_CTX).to_bytes().hex())
+    block = chain.build_block((signed,), timestamp=1,
+                              proposer=p.validators[1])
+    chain.apply_block(block)
+    assert chain.ledger.balance(bob) == 10
+    forged = Transaction(
+        tx_type="TRANSFER", chain_id=7, nonce=1, sender=alice,
+        payload={"to": bob, "amount": 1},
+        signature=bob_key.sign(unsigned.signing_digest(), ctx=TX_CTX).to_bytes().hex())
+    with pytest.raises(ChainError):
+        chain.build_block((forged,), timestamp=2, proposer=p.validators[2])
 
 
 def test_chain_params_include_model_root_and_validators():

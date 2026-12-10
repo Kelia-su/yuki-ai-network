@@ -12,6 +12,7 @@ from typing import Iterable, Mapping
 
 from .. import canonical
 from ..anchors import EMPTY_MODEL_ROOT
+from ..crypto.hybrid import HybridPublicKey
 from .ledger import Ledger, LedgerError
 from .state import AppState
 from .types import Block, BlockHeader, ConsensusError, Transaction, block_tx_root
@@ -93,7 +94,9 @@ class Chain:
     """Single-process chain state with genesis and deterministic append."""
 
     def __init__(self, params: ChainParams, genesis: Block,
-                 balances: Mapping[str, int] | None = None) -> None:
+                 balances: Mapping[str, int] | None = None,
+                 account_keys: Mapping[str, HybridPublicKey] | None = None,
+                 require_signatures: bool = False) -> None:
         if genesis.header.height != 0:
             raise ChainError("genesis height must be 0")
         if genesis.header.chain_id != params.chain_id:
@@ -105,9 +108,10 @@ class Chain:
                 or genesis.transactions
                 or genesis.header.proposer not in params.validators):
             raise ChainError("invalid genesis header")
-        ledger = Ledger()
+        ledger = Ledger(require_signatures=require_signatures)
         for account, amount in (balances or {}).items():
-            ledger.credit(account, amount)
+            ledger.credit(account, amount,
+                          (account_keys or {}).get(account))
         expected = AppState(
             ledger.root_hex(), params.model_root, params.params_hash).digest_hex()
         if genesis.header.app_hash != expected:
@@ -121,16 +125,21 @@ class Chain:
         if genesis.header.validator_set_hash != params.validator_hash:
             raise ChainError("genesis validator_set_hash mismatch")
         self.params = params
+        self.require_signatures = bool(require_signatures)
+        self.account_keys = dict(account_keys or {})
         self.ledger = ledger
         self.blocks: list[Block] = [genesis]
         self.head = genesis
 
     @classmethod
     def genesis(cls, params: ChainParams,
-                balances: Mapping[str, int], *, timestamp: int = 0) -> "Chain":
-        ledger = Ledger()
+                balances: Mapping[str, int], *, timestamp: int = 0,
+                account_keys: Mapping[str, HybridPublicKey] | None = None,
+                require_signatures: bool = False) -> "Chain":
+        ledger = Ledger(require_signatures=require_signatures)
         for account, amount in balances.items():
-            ledger.credit(account, amount)
+            ledger.credit(account, amount,
+                          (account_keys or {}).get(account))
         header = BlockHeader(
             version=1,
             chain_id=params.chain_id,
@@ -147,7 +156,9 @@ class Chain:
             proposer=params.validators[0],
             validator_set_hash=params.validator_hash,
         )
-        return cls(params, Block(header, ()), balances)
+        return cls(params, Block(header, ()), balances,
+                   account_keys=account_keys,
+                   require_signatures=require_signatures)
 
     def build_block(self, transactions: Iterable[Transaction], *,
                     timestamp: int, proposer: str,

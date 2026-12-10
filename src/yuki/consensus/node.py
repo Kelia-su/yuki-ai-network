@@ -365,7 +365,8 @@ class ConsensusNode:
                         block.transactions)
             try:
                 self._engine.propose(block, valid_round=valid_round,
-                                     polka=polka)
+                                     polka=polka,
+                                     allow_reproposal=polka is not None)
             except BFTError:
                 return None
             self._persist_state()
@@ -668,9 +669,6 @@ class ConsensusNode:
             raise NodeError("certificate contains unrelated votes")
         if len({vote.validator for vote in precommits}) != len(precommits):
             raise NodeError("certificate contains duplicate validators")
-        if block.header.proposer != self._engine.proposer(
-                block.header.height, certificate.round):
-            raise NodeError("block proposer does not match certificate round")
         for vote in precommits:
             if vote.validator not in self.chain.params.validators:
                 raise NodeError("certificate contains a non-validator vote")

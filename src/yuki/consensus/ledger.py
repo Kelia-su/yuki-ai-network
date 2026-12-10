@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Iterable, Mapping
 
 from .. import canonical, merkle
+from ..crypto.hybrid import HybridPublicKey
+from .signing import TX_CTX, verify_signature
 from .types import ConsensusError, Transaction
 
 DOMAIN_LEDGER_EMPTY = b"YUKI/consensus/ledger-empty/v1"
@@ -50,23 +52,28 @@ def _amount(value) -> int:
 class Account:
     balance: int = 0
     nonce: int = 0
+    public_key: str = ""
 
     def entry(self) -> dict:
-        return {"balance": self.balance, "nonce": self.nonce}
+        return {"balance": self.balance, "nonce": self.nonce,
+                "public_key": self.public_key}
 
 
 class Ledger:
     """Mutable ledger state with an immutable snapshot method."""
 
-    def __init__(self, accounts: Mapping[str, Account] | None = None) -> None:
+    def __init__(self, accounts: Mapping[str, Account] | None = None, *,
+                 require_signatures: bool = False) -> None:
         self.accounts: dict[str, Account] = {}
+        self.require_signatures = bool(require_signatures)
         if accounts:
             for key, value in accounts.items():
                 self.accounts[_account(key)] = Account(
-                    balance=int(value.balance), nonce=int(value.nonce))
+                    balance=int(value.balance), nonce=int(value.nonce),
+                    public_key=str(value.public_key))
 
     def clone(self) -> "Ledger":
-        return Ledger(self.accounts)
+        return Ledger(self.accounts, require_signatures=self.require_signatures)
 
     def balance(self, account: str) -> int:
         return self.accounts.get(_account(account), Account()).balance
@@ -74,14 +81,21 @@ class Ledger:
     def nonce(self, account: str) -> int:
         return self.accounts.get(_account(account), Account()).nonce
 
-    def credit(self, account: str, amount: int) -> None:
+    def credit(self, account: str, amount: int,
+               public_key: HybridPublicKey | None = None) -> None:
         """Trusted genesis/faucet primitive; not a transaction type."""
         address = _account(account)
         value = _amount(amount)
         current = self.accounts.get(address, Account())
         if current.balance + value > MAX_BALANCE:
             raise LedgerError("balance overflow")
-        self.accounts[address] = Account(current.balance + value, current.nonce)
+        key_hex = current.public_key
+        if public_key is not None:
+            if not isinstance(public_key, HybridPublicKey):
+                raise LedgerError("public_key must be a HybridPublicKey")
+            key_hex = public_key.to_bytes().hex()
+        self.accounts[address] = Account(
+            current.balance + value, current.nonce, key_hex)
 
     def root(self) -> bytes:
         if not self.accounts:
@@ -96,6 +110,7 @@ class Ledger:
                 "account": account,
                 "balance": state.balance,
                 "nonce": state.nonce,
+                "public_key": state.public_key,
             }))
         return merkle.root_of_data(items)
 
@@ -119,14 +134,28 @@ class Ledger:
         if tx.nonce != account.nonce:
             raise LedgerError(
                 f"nonce mismatch: expected {account.nonce}, got {tx.nonce}")
+        if self.require_signatures:
+            if not account.public_key:
+                raise LedgerError("sender has no bound transaction public key")
+            if not tx.signature:
+                raise LedgerError("unsigned transaction")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(account.public_key))
+            except (ValueError, TypeError) as exc:
+                raise LedgerError("invalid bound transaction public key") from exc
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid transaction signature")
         if account.balance < amount:
             raise LedgerError("insufficient balance")
         receiver = self.accounts.get(recipient, Account())
         if receiver.balance + amount > MAX_BALANCE:
             raise LedgerError("balance overflow")
-        self.accounts[sender] = Account(account.balance - amount, account.nonce + 1)
+        self.accounts[sender] = Account(
+            account.balance - amount, account.nonce + 1, account.public_key)
         self.accounts[recipient] = Account(
-            receiver.balance + amount, receiver.nonce)
+            receiver.balance + amount, receiver.nonce, receiver.public_key)
 
     def apply_all(self, transactions: Iterable[Transaction]) -> None:
         for tx in transactions:

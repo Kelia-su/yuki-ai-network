@@ -76,7 +76,8 @@ class BFTEngine:
         self.committed = False
 
     def propose(self, block: Block, *, valid_round: int = -1,
-                polka: PolkaCertificate | None = None) -> None:
+                polka: PolkaCertificate | None = None,
+                allow_reproposal: bool = False) -> None:
         if self.committed:
             raise BFTError("round already committed")
         if self.proposal is not None:
@@ -89,7 +90,12 @@ class BFTEngine:
         re_proposing_locked = (
             self.locked_block is not None
             and block_hash == self.locked_block.header.hash_hex())
-        if not re_proposing_locked and block.header.proposer != self.proposer():
+        reproposal_proof = (
+            allow_reproposal and polka is not None
+            and polka.block_hash == block_hash
+            and polka.has_threshold(len(self.validators), self.validators))
+        if (not re_proposing_locked and not reproposal_proof
+                and block.header.proposer != self.proposer()):
             raise BFTError("proposal proposer is not the round proposer")
         if isinstance(valid_round, bool) or not isinstance(valid_round, int):
             raise BFTError("valid_round must be an integer")
