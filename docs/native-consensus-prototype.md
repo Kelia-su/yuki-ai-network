@@ -36,6 +36,8 @@ src/yuki/consensus/
   ledger.py      integer balances, nonces, transfers, account Merkle root
   chain.py       genesis, candidate build, deterministic block execution
   bft.py         propose/prevote/precommit, 2/3 certificate, equivocation check
+  signing.py     Ed25519 + ML-DSA validator identity/signing
+  store.py       SQLite blocks, certificates, votes and restart state
   p2p.py         length-prefixed asyncio TCP frames, request/response
   node.py        wired 4-validator local cluster and block sync
 ```
@@ -71,15 +73,17 @@ X:\Yuki\yuki-ai-network\.venv\Scripts\python.exe -B -m pytest -q `
 
 These are **not** production-ready:
 
-1. **Test signatures, not cryptography.**
-   Votes use deterministic SHA-256 placeholders. The BFT engine does not verify
-   hybrid Ed25519/ML-DSA signatures.
+1. **Hybrid signatures are wired; production key custody is not.**
+   When a node is constructed with `key_pair` and `validator_public_keys`, the
+   prototype verifies Ed25519+ML-DSA proposal/vote/certificate signatures. The
+   legacy test mode is retained only for older tests.
 2. **No view change or timeouts.**
    If the round proposer is offline, the cluster stops. There is no round
    timeout, no `+2/3` unlock rule and no external liveness mechanism.
-3. **No persistence.**
-   Blocks, votes and validator state are in memory per process. Restart loses
-   consensus state.
+3. **Persistence is a restart-recovery scaffold.**
+   Committed blocks, certificates, votes, and current height/round are stored in
+   SQLite. Uncommitted proposal/vote replay and double-sign evidence locking are
+   not production-complete.
 4. **No TLS or peer authentication.**
    P2P is plain localhost TCP with node-id labels; any local process can connect.
 5. **No block/state sync from genesis or snapshots.**

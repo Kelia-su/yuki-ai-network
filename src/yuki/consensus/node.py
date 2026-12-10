@@ -9,11 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from dataclasses import dataclass, field, replace
 
 from .bft import BFTEngine, BFTError
 from .chain import Chain, ChainError
 from .p2p import P2PClient, P2PError, P2PServer
+from .store import ConsensusStore
+from .signing import (
+    PROPOSAL_CTX, VOTE_CTX, Validator, sign, validator_id,
+)
 from .types import Block, CommitCertificate, ConsensusError, Transaction, Vote
 
 
@@ -49,6 +54,9 @@ def verify_test_proposal(block: Block) -> bool:
 class ConsensusNode:
     chain: Chain
     validator_index: int
+    key_pair: object | None = None
+    validator_public_keys: dict[str, Validator] | None = None
+    store_path: str | None = None
     host: str = "127.0.0.1"
     port: int = 0
     max_sync_blocks: int = 32
@@ -64,11 +72,21 @@ class ConsensusNode:
     _certificates: dict[int, CommitCertificate] = field(default_factory=dict, init=False, repr=False)
     _pending_proposals: dict[int, Block] = field(default_factory=dict, init=False, repr=False)
     mempool: list[Transaction] = field(default_factory=list, init=False, repr=False)
+    _store: ConsensusStore | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not 0 <= self.validator_index < len(self.chain.params.validators):
             raise NodeError("validator_index out of range")
         self.validator = self.chain.params.validators[self.validator_index]
+        self._hybrid = self.key_pair is not None
+        if self._hybrid:
+            if self.validator_public_keys is None:
+                raise NodeError("hybrid mode requires validator_public_keys")
+            actual = validator_id(self.key_pair.public_key)
+            if actual != self.validator:
+                raise NodeError("local validator id does not match key pair")
+            if set(self.validator_public_keys) != set(self.chain.params.validators):
+                raise NodeError("validator_public_keys do not match validator set")
         self._engine = BFTEngine(
             chain_id=self.chain.params.chain_id,
             validators=self.chain.params.validators,
@@ -84,11 +102,68 @@ class ConsensusNode:
     def engine(self) -> BFTEngine:
         return self._engine
 
+    def _verify_proposal(self, block: Block) -> bool:
+        if not self._hybrid:
+            return verify_test_proposal(block)
+        validator = self.validator_public_keys.get(block.header.proposer)
+        if validator is None:
+            return False
+        return validator.verify(
+            block.header.hash(), block.header.signature, ctx=PROPOSAL_CTX)
+
+    def _verify_vote(self, vote: Vote) -> bool:
+        if not self._hybrid:
+            return verify_test_vote(vote)
+        validator = self.validator_public_keys.get(vote.validator)
+        if validator is None:
+            return False
+        return validator.verify(
+            vote.signing_digest(), vote.signature, ctx=VOTE_CTX)
+
+    def _proposal_signature(self, block: Block) -> str:
+        if self._hybrid:
+            return sign(self.key_pair, block.header.hash(), ctx=PROPOSAL_CTX)
+        return test_signature(
+            block.header.chain_id, block.header.height, 0, "propose",
+            self.node_id, block.header.hash_hex())
+
+    def _vote_signature(self, phase: str, height: int, round_no: int,
+                        block_hash: str) -> str:
+        if self._hybrid:
+            # Build the unsigned vote body exactly as the receiver will.
+            unsigned = Vote(
+                chain_id=self.chain.params.chain_id,
+                validator=self.node_id,
+                height=height,
+                block_hash=block_hash,
+                round=round_no,
+                phase=phase,
+                signature="0" * 128,
+            )
+            return sign(self.key_pair, unsigned.signing_digest(), ctx=VOTE_CTX)
+        return test_signature(
+            self.chain.params.chain_id, height, round_no, phase,
+            self.node_id, block_hash)
+
     async def start(self) -> None:
+        if self.store_path is not None and self._store is None:
+            self._store = ConsensusStore(self.store_path)
+            for height, block_json, cert_json in self._store.load_blocks():
+                if height <= self.chain.head.header.height:
+                    continue
+                block = Block.from_dict(json.loads(block_json))
+                certificate = CommitCertificate.from_dict(json.loads(cert_json))
+                self._verify_certificate(certificate, block)
+                self.chain.apply_block(block)
+                self._certificates[height] = certificate
+            persisted = self._store.load_state()
+            desired = max(self.chain.head.header.height + 1, int(persisted["height"]))
+            self._reset_engine(desired, int(persisted["round"]))
         self._server = P2PServer(
             self.host, self.port, node_id=self.node_id, handler=self._handle)
         await self._server.start()
         self.port = self._server.bound_port
+        self._persist_state()
 
     async def connect_peers(self, peers: dict[str, tuple[str, int]]) -> None:
         self.peers = dict(peers)
@@ -150,6 +225,16 @@ class ConsensusNode:
                 break
         return applied
 
+    def _persist_state(self) -> None:
+        if self._store is None:
+            return
+        self._store.save_state(
+            height=self._engine.height,
+            round_no=self._engine.round,
+            committed=self._engine.committed,
+            proposal_hash=self._engine.proposal_hash,
+        )
+
     async def stop(self) -> None:
         for task in list(self._background):
             task.cancel()
@@ -159,6 +244,10 @@ class ConsensusNode:
             await client.close()
         if self._server is not None:
             await self._server.stop()
+        if self._store is not None:
+            self._persist_state()
+            self._store.close()
+            self._store = None
 
     async def _handle(self, peer: str, message: dict) -> dict | None:
         kind = message.get("type")
@@ -228,17 +317,22 @@ class ConsensusNode:
                 tuple(self.mempool), timestamp=timestamp, proposer=self.node_id)
             signature = test_signature(
                 self.chain.params.chain_id, height, 0, "propose",
-                self.node_id, block.header.hash_hex())
+                self.node_id, block.header.hash_hex()) if not self._hybrid else ""
             block = Block(replace(block.header, signature=signature),
                           block.transactions)
+            if self._hybrid:
+                block = Block(replace(block.header,
+                                      signature=self._proposal_signature(block)),
+                              block.transactions)
             self._engine.propose(block)
+            self._persist_state()
         await self._broadcast({"type": "PROPOSAL", "block": block.to_dict()})
         await self._cast_vote("prevote", block.header.height, 0,
                               block.header.hash_hex())
         return block
 
     async def _on_proposal(self, block: Block) -> None:
-        if not verify_test_proposal(block):
+        if not self._verify_proposal(block):
             return
         async with self._lock:
             if block.header.height <= self.chain.head.header.height:
@@ -258,6 +352,7 @@ class ConsensusNode:
             try:
                 self.chain.validate_block(block)
                 self._engine.propose(block)
+                self._persist_state()
             except (ChainError, BFTError):
                 return
             height, round_no, block_hash = (
@@ -286,22 +381,35 @@ class ConsensusNode:
                 block_hash=block_hash,
                 round=round_no,
                 phase=phase,
-                signature=test_signature(
-                    self.chain.params.chain_id, height, round_no, phase,
-                    self.node_id, block_hash),
+                signature=(self._vote_signature(phase, height, round_no, block_hash)
+                           if self._hybrid else test_signature(
+                               self.chain.params.chain_id, height, round_no,
+                               phase, self.node_id, block_hash)),
             )
             self._engine.add_vote(vote)
+            if self._store is not None:
+                self._store.save_vote(
+                    height=height, round_no=round_no, phase=phase,
+                    validator=self.node_id, block_hash=block_hash,
+                    signature=vote.signature)
+            self._persist_state()
         await self._broadcast({"type": "VOTE", "vote": vote.to_dict()})
         await self._maybe_advance()
 
     async def _on_vote(self, vote: Vote) -> None:
-        if not verify_test_vote(vote):
+        if not self._verify_vote(vote):
             return
         async with self._lock:
             try:
                 self._engine.add_vote(vote)
             except BFTError:
                 return
+            if self._store is not None:
+                self._store.save_vote(
+                    height=vote.height, round_no=vote.round, phase=vote.phase,
+                    validator=vote.validator, block_hash=vote.block_hash,
+                    signature=vote.signature)
+            self._persist_state()
         await self._maybe_advance()
 
     async def _maybe_advance(self) -> None:
@@ -320,12 +428,22 @@ class ConsensusNode:
                         block_hash=self._engine.proposal_hash,
                         round=self._engine.round,
                         phase="precommit",
-                        signature=test_signature(
-                            self.chain.params.chain_id, self._engine.height,
-                            self._engine.round, "precommit", self.node_id,
-                            self._engine.proposal_hash),
+                        signature=(self._vote_signature(
+                            "precommit", self._engine.height, self._engine.round,
+                            self._engine.proposal_hash) if self._hybrid else
+                            test_signature(
+                                self.chain.params.chain_id, self._engine.height,
+                                self._engine.round, "precommit", self.node_id,
+                                self._engine.proposal_hash)),
                     )
                     self._engine.add_vote(vote)
+                    if self._store is not None:
+                        self._store.save_vote(
+                            height=self._engine.height, round_no=self._engine.round,
+                            phase="precommit", validator=self.node_id,
+                            block_hash=self._engine.proposal_hash,
+                            signature=vote.signature)
+                    self._persist_state()
                     block = self._engine.proposal
         if block is not None:
             await self._broadcast({"type": "VOTE", "vote": vote.to_dict()})
@@ -343,10 +461,16 @@ class ConsensusNode:
             except (ChainError, NodeError):
                 return
             self._certificates[proposal.header.height] = certificate
+            if self._store is not None:
+                self._store.save_block(
+                    proposal.header.height, proposal.header.hash_hex(),
+                    json.dumps(proposal.to_dict(), sort_keys=True),
+                    json.dumps(certificate.to_dict(), sort_keys=True))
             self._committed_height = proposal.header.height
             included = {tx.digest() for tx in proposal.transactions}
             self.mempool = [tx for tx in self.mempool if tx.digest() not in included]
             self._reset_engine(proposal.header.height + 1, 0)
+            self._persist_state()
         await self._broadcast({"type": "COMMIT", "block": proposal.to_dict(),
                                "certificate": certificate.to_dict()})
 
@@ -361,8 +485,14 @@ class ConsensusNode:
             except (ChainError, NodeError):
                 return
             self._certificates[block.header.height] = certificate
+            if self._store is not None:
+                self._store.save_block(
+                    block.header.height, block.header.hash_hex(),
+                    json.dumps(block.to_dict(), sort_keys=True),
+                    json.dumps(certificate.to_dict(), sort_keys=True))
             self._committed_height = block.header.height
             self._reset_engine(block.header.height + 1, 0)
+            self._persist_state()
 
     def _verify_certificate(self, certificate: CommitCertificate,
                             block: Block) -> None:
@@ -387,7 +517,7 @@ class ConsensusNode:
         for vote in precommits:
             if vote.validator not in self.chain.params.validators:
                 raise NodeError("certificate contains a non-validator vote")
-            if not verify_test_vote(vote):
+            if not self._verify_vote(vote):
                 raise NodeError("certificate contains an invalid vote signature")
 
     async def _broadcast(self, message: dict) -> None:
