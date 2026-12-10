@@ -422,3 +422,34 @@ def test_tampered_delta_and_duplicate_work_are_not_rewarded(tmp_path, text_fixtu
         )
     assert node.status()["works"] == 0
     assert node.status()["rewards"] == 0
+
+
+def test_cpu_referee_can_audit_a_backend_mismatched_evidence(tmp_path, text_fixture):
+    header, delta = text_work.parse_evidence(text_fixture.evidence)
+    header = dict(header)
+    header["backend"] = {"device": "cuda", "device_name": "fake-5060"}
+    parts = [text_work.EVIDENCE_MAGIC]
+    header_bytes = canonical.canonical_json(header)
+    parts += [len(header_bytes).to_bytes(4, "big"), header_bytes]
+    for name in sorted(delta):
+        parts.append(np.ascontiguousarray(delta[name], dtype="<f8").tobytes(order="C"))
+    evidence = b"".join(parts)
+    share = text_work.build_signed_share(
+        text_fixture.assignment,
+        evidence_digest=hashlib.sha256(evidence).hexdigest(),
+        key_pair=text_fixture.alice_key)
+    with pytest.raises(text_work.BackendMismatch):
+        text_work.audit_worker_result(
+            text_fixture.assignment, evidence_bytes=evidence, signed_share=share,
+            public_key=text_fixture.alice_key.public_key,
+            baseline_path=text_fixture.baseline_path,
+            corpus_path=text_fixture.corpus_path,
+            auditor_dir=tmp_path / "strict", result_checkpoint_path=text_fixture.worker.checkpoint_path)
+    verdict = text_work.audit_worker_result(
+        text_fixture.assignment, evidence_bytes=evidence, signed_share=share,
+        public_key=text_fixture.alice_key.public_key,
+        baseline_path=text_fixture.baseline_path,
+        corpus_path=text_fixture.corpus_path,
+        auditor_dir=tmp_path / "referee", result_checkpoint_path=text_fixture.worker.checkpoint_path,
+        device_override="cpu", referee=True)
+    assert verdict.passed is True

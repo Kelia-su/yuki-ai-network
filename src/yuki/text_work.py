@@ -857,6 +857,7 @@ def audit_worker_result(
     rtol: float = 1e-7,
     atol: float = 1e-9,
     device_override: str | None = None,
+    referee: bool = False,
 ) -> TextWorkAudit:
     """Replay the fixed segment and return an auditor verdict (no pass flag)."""
     if not 0.0 <= rtol <= 1.0 or not 0.0 <= atol <= 1.0:
@@ -887,26 +888,27 @@ def audit_worker_result(
     # Refuse to audit evidence from another backend instead of failing an honest
     # worker on a tolerance that only holds within one fingerprint.
     recorded_backend = header.get("backend")
-    try:
-        expected_backend = text_lm.backend_fingerprint(assignment.device)
-    except Exception as exc:  # noqa: BLE001 - unavailable backend is a refusal, not a crash
-        recorded = recorded_backend or {}
-        raise BackendMismatch(
-            "backend mismatch: evidence was produced on "
-            f"{recorded.get('device')} ({recorded.get('device_name')}) but this auditor "
-            f"cannot run the {assignment.device} backend: {exc}") from exc
-    if recorded_backend is None:
-        legacy = {"device": "cpu", "legacy": True}
-        expected_backend = dict(legacy)
-        recorded_backend = legacy
-    if canonical.canonical_json(dict(recorded_backend)) != canonical.canonical_json(
-        dict(expected_backend)
-    ):
-        raise BackendMismatch(
-            "backend mismatch: evidence was produced on "
-            f"{recorded_backend.get('device')} ({recorded_backend.get('device_name')}) "
-            f"but this auditor runs {expected_backend.get('device')} "
-            f"({expected_backend.get('device_name')}); refusing to replay")
+    if not referee:
+        try:
+            expected_backend = text_lm.backend_fingerprint(assignment.device)
+        except Exception as exc:  # noqa: BLE001 - unavailable backend is a refusal, not a crash
+            recorded = recorded_backend or {}
+            raise BackendMismatch(
+                "backend mismatch: evidence was produced on "
+                f"{recorded.get('device')} ({recorded.get('device_name')}) but this auditor "
+                f"cannot run the {assignment.device} backend: {exc}") from exc
+        if recorded_backend is None:
+            legacy = {"device": "cpu", "legacy": True}
+            expected_backend = dict(legacy)
+            recorded_backend = legacy
+        if canonical.canonical_json(dict(recorded_backend)) != canonical.canonical_json(
+            dict(expected_backend)
+        ):
+            raise BackendMismatch(
+                "backend mismatch: evidence was produced on "
+                f"{recorded_backend.get('device')} ({recorded_backend.get('device_name')}) "
+                f"but this auditor runs {expected_backend.get('device')} "
+                f"({expected_backend.get('device_name')}); refusing to replay")
     delta_tolerance = delta_tolerance_for_backend(recorded_backend)
     worker_checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
     if not _is_digest(worker_checkpoint_sha):

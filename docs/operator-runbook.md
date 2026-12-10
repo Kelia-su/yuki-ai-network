@@ -336,7 +336,14 @@ correct: a challenge still forces the full replay and can revert it.  This mode 
 testnet experiments under the "only do not submit false data" policy, not a production
 verification claim.
 
-## Commitments and promotion
+## CPU referee (test/arbitration primitive)
+
+`text_work.audit_worker_result(..., device_override="cpu", referee=True)` can
+replay a backend-mismatched evidence on CPU with caller-supplied calibrated
+tolerances. Default audit behavior still refuses a backend mismatch. This
+primitive is not yet wired to replica-group arbitration or settlement.
+
+Commitments and promotion
 
 Before a worker uploads a result it signs `/text-commit` with the assignment digest and
 the checkpoint and evidence digests.  The coordinator stores one commitment per
