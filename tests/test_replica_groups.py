@@ -1,5 +1,6 @@
 from __future__ import annotations
 import hashlib, pathlib
+from decimal import Decimal
 import pytest
 from yuki import SIGNATURE_SUITE, canonical, text_lm, text_work
 from yuki.accounts import registration_message
@@ -439,5 +440,56 @@ def test_materialize_rejects_sealed_window(tmp_path):
                 ("a" * 64, "b" * 64))
         with pytest.raises(NativeNodeError, match="already sealed"):
             node.materialize_replica_works(assignment.coordinate_digest)
+    finally:
+        node.store.close()
+
+
+def _funded_challenger(node, amount="10"):
+    key = HybridKeyPair.generate()
+    message = registration_message(
+        key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE,
+        activation_height=node.status()["height"])
+    account = node.register(key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP))
+    node.testnet_faucet(account, Decimal(amount))
+    return account
+
+
+def test_bonded_challenge_release_returns_bond(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
+        challenger = _funded_challenger(node)
+        filed = node.challenge_replica_group(
+            assignment.coordinate_digest, challenger,
+            reason="bonded", bond_amount=Decimal("5"))
+        assert filed["bond_id"] is not None
+        node.resolve_replica_challenge(
+            assignment.coordinate_digest, challenger, upheld=False)
+        with node.store.read() as conn:
+            row = conn.execute("SELECT status FROM bonds WHERE id=?", (filed["bond_id"],)).fetchone()
+            assert row["status"] == "released"
+    finally:
+        node.store.close()
+
+
+def test_bonded_upheld_challenge_slashes_to_beneficiary(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
+        challenger = _funded_challenger(node)
+        beneficiary = _funded_challenger(node)
+        filed = node.challenge_replica_group(
+            assignment.coordinate_digest, challenger,
+            reason="bonded-upheld", bond_amount=Decimal("5"))
+        node.resolve_replica_challenge(
+            assignment.coordinate_digest, challenger, upheld=True,
+            beneficiary=beneficiary)
+        with node.store.read() as conn:
+            row = conn.execute("SELECT status, beneficiary FROM bonds WHERE id=?",
+                               (filed["bond_id"],)).fetchone()
+            assert row["status"] == "slashed"
+            assert bytes(row["beneficiary"]) == beneficiary
     finally:
         node.store.close()
