@@ -868,10 +868,11 @@ def test_trust_mode_skips_replay_only_for_unsampled_work(tmp_path, fixture, monk
         assert receipt["status"] == "audited_pass"
         with context.node.store.read() as conn:
             row = conn.execute(
-                "SELECT status, audit_digest, audit_mode FROM works WHERE task_id = ?",
+                "SELECT status, audit_digest, audit_mode, weight FROM works WHERE task_id = ?",
                 (fixture.assignment.task_id,)).fetchone()
         assert row["status"] == "audited"
         assert row["audit_mode"] == "trusted"
+        assert row["weight"] == "0"
         assert len(row["audit_digest"]) == 64
         with pytest.raises(NativeNodeError):
             context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"))

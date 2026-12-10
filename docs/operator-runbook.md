@@ -305,8 +305,8 @@ coordinator's own backend is still replayed normally.  Only a result that raises
 `BackendMismatch` is stored as audited with a `trusted-sample:` digest, after the
 commitment, signature, evidence-shape and checkpoint-digest checks.  It is never
 labelled as a replay pass, and since schema v15 such work carries
-`audit_mode='trusted'`; seal/settlement selects only `audit_mode='replayed'`, so a
-trusted result can never be paid.
+`audit_mode='trusted'` and `weight='0'`; seal/settlement selects only
+`audit_mode='replayed'`, so a trusted result can never be paid.
 
 This is how the 3070 coordinator accepted a 5060 result in the same settlement
 window.  It is a testnet bridge for heterogeneous hardware, not proof of correct

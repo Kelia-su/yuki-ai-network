@@ -2020,12 +2020,13 @@ class NativeNode:
                 raise DuplicateWork("this fixed text-work coordinate already has a result")
             status = "audited" if trusted else "pending_review"
             audit_mode = "trusted" if trusted else "pending"
+            stored_weight = "0" if trusted else str(task["weight"])
             conn.execute(
                 "INSERT INTO works(work_id, assignment_key, task_id, account, weight, "
                 "result_digest, audit_digest, settlement_day, window_id, accepted_height, "
                 "status, audit_mode) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (str(task["work_id"]), str(task["assignment_key"]), assignment.task_id,
-                 bytes(assignment.account), str(task["weight"]), evidence_digest,
+                 bytes(assignment.account), stored_weight, evidence_digest,
                  audit_digest, settlement_day, window, int(state["height"]), status,
                  audit_mode))
             row = conn.execute(
