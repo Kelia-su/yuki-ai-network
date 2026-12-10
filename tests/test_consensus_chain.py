@@ -137,7 +137,9 @@ def test_native_manifest_bridges_to_executable_settlement():
     assert payload["audit"] == 100_000_000_000
     assert payload["founder"] == 10_000_000_000
     total = sum(payload[key] for key in ("work", "treasury", "audit", "founder"))
-    p = params()
+    p = ChainParams(chain_id=7, validators=params().validators,
+                    settlement_authority=sender, treasury_account=treasury,
+                    audit_account=audit, founder_account=founder)
     chain = Chain.genesis(
         p, {sender: total}, account_keys={sender: authority.public_key},
         require_signatures=True)
@@ -161,7 +163,9 @@ def test_chain_executes_work_treasury_audit_founder_settlement():
     sender = digest("settlement-authority")
     worker, treasury, audit, founder = (digest("worker"), digest("treasury"),
                                         digest("audit"), digest("founder"))
-    p = params()
+    p = ChainParams(chain_id=7, validators=params().validators,
+                    settlement_authority=sender, treasury_account=treasury,
+                    audit_account=audit, founder_account=founder)
     chain = Chain.genesis(
         p, {sender: 10000}, account_keys={sender: authority.public_key},
         require_signatures=True)
@@ -183,6 +187,29 @@ def test_chain_executes_work_treasury_audit_founder_settlement():
     assert chain.ledger.balance(audit) == 90
     assert chain.ledger.balance(founder) == 10
     assert chain.ledger.balance(sender) == 0
+
+
+def test_settle_requires_canonical_authority_and_accounts():
+    authority = HybridKeyPair.generate()
+    sender = digest("settlement-authority")
+    worker, treasury, audit, founder = (digest("worker"), digest("treasury"),
+                                        digest("audit"), digest("founder"))
+    p = ChainParams(chain_id=7, validators=params().validators,
+                    settlement_authority=sender, treasury_account=treasury,
+                    audit_account=audit, founder_account=founder)
+    chain = Chain.genesis(p, {sender: 10000}, account_keys={sender: authority.public_key},
+                          require_signatures=True)
+    payload = {"work_id": "work-bad", "worker": worker, "work": 9800,
+               "treasury_account": digest("other-treasury"), "treasury": 100,
+               "audit_account": audit, "audit": 90,
+               "founder_account": founder, "founder": 10}
+    unsigned = Transaction(tx_type="SETTLE", chain_id=7, nonce=0,
+                           sender=sender, payload=payload)
+    signed = Transaction(tx_type="SETTLE", chain_id=7, nonce=0, sender=sender,
+                         payload=payload, signature=authority.sign(
+                             unsigned.signing_digest(), ctx=TX_CTX).to_bytes().hex())
+    with pytest.raises(ChainError):
+        chain.build_block((signed,), timestamp=1, proposer=p.validators[1])
 
 
 def test_chain_requires_and_verifies_transaction_signatures():

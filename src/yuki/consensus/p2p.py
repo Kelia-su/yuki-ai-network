@@ -153,20 +153,38 @@ class P2PServer:
                       writer: asyncio.StreamWriter) -> None:
         peer_id = "unknown"
         registered_id = None
-        cert_identity = self.identity_extractor(
-            writer.get_extra_info("peercert")) if self.ssl_context else None
-        cert_der = None
         ssl_object = writer.get_extra_info("ssl_object")
-        if ssl_object is not None:
-            cert_der = ssl_object.getpeercert(binary_form=True)
+        peercert = writer.get_extra_info("peercert")
+        if peercert is None and ssl_object is not None:
+            peercert = ssl_object.getpeercert()
+        cert_identity = (
+            self.identity_extractor(peercert)
+            if (self.ssl_context is not None or ssl_object is not None)
+            else None
+        )
+        cert_der = (
+            ssl_object.getpeercert(binary_form=True)
+            if ssl_object is not None else None
+        )
         cert_fingerprint = certificate_fingerprint(cert_der)
-        if (self.allowed_cert_fingerprints is not None
-                and cert_fingerprint is None):
-            writer.close()
-            return
         if self.require_tls_identity and cert_identity is None:
             writer.close()
             return
+        if (cert_identity is not None
+                and self.allowed_node_ids is not None
+                and cert_identity not in self.allowed_node_ids):
+            writer.close()
+            return
+        allowed_fingerprints = self.allowed_cert_fingerprints
+        if allowed_fingerprints is not None:
+            if cert_fingerprint is None or cert_identity is None:
+                writer.close()
+                return
+            expected = allowed_fingerprints.get(cert_identity)
+            if (expected is None
+                    or not hmac.compare_digest(cert_fingerprint, expected)):
+                writer.close()
+                return
         if self._active >= self.max_connections:
             writer.close()
             return
@@ -187,7 +205,8 @@ class P2PServer:
                     return
                 if self.allowed_cert_fingerprints is not None:
                     expected = self.allowed_cert_fingerprints.get(peer)
-                    if expected is None or expected != cert_fingerprint:
+                    if (expected is None or cert_fingerprint is None
+                            or not hmac.compare_digest(cert_fingerprint, expected)):
                         return
                 if isinstance(peer, str) and peer:
                     if (self.allowed_node_ids is not None
@@ -248,7 +267,8 @@ class P2PServer:
             for peer_id, writer in list(self._writers.items()):
                 expected = normalized.get(peer_id)
                 actual = self._writer_fingerprints.get(peer_id)
-                if expected is None or actual is None or expected != actual:
+                if (expected is None or actual is None
+                        or not hmac.compare_digest(actual, expected)):
                     self._writers.pop(peer_id, None)
                     self._writer_fingerprints.pop(peer_id, None)
                     writer.close()

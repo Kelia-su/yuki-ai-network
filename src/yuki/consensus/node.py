@@ -32,6 +32,15 @@ class NodeError(RuntimeError):
     pass
 
 
+_HEX_LOWER = frozenset("0123456789abcdef")
+
+
+def _is_valid_fingerprint(value: object) -> bool:
+    return (isinstance(value, str)
+            and len(value) == 64
+            and all(ch in _HEX_LOWER for ch in value))
+
+
 def test_signature(chain_id: int, height: int, round_no: int, phase: str,
                    validator: str, block_hash: str) -> str:
     """Deterministic placeholder signature for the prototype only."""
@@ -115,6 +124,8 @@ class ConsensusNode:
             if self.key_pair is None or not self.validator_public_keys:
                 raise NodeError(
                     "production consensus requires hybrid validator signatures")
+            self.p2p_cert_fingerprints = self._validate_cert_fingerprints(
+                self.p2p_cert_fingerprints, require_all_peers=True)
         self._hybrid = self.key_pair is not None
         if self._hybrid:
             if self.validator_public_keys is None:
@@ -138,6 +149,32 @@ class ConsensusNode:
     @property
     def engine(self) -> BFTEngine:
         return self._engine
+
+    def _validate_cert_fingerprints(
+            self, fingerprints: dict[str, str] | None, *,
+            require_all_peers: bool = True) -> dict[str, str]:
+        if not isinstance(fingerprints, dict):
+            raise NodeError(
+                "production consensus requires certificate fingerprint pins")
+        validators = set(self.chain.params.validators)
+        expected_peers = validators - {self.validator}
+        actual_keys = set(fingerprints.keys())
+        extra = actual_keys - validators
+        if extra:
+            raise NodeError(
+                "p2p_cert_fingerprints contains unknown validator(s)")
+        if require_all_peers:
+            missing = expected_peers - actual_keys
+            if missing:
+                raise NodeError(
+                    "p2p_cert_fingerprints is missing validator fingerprint(s)")
+        validated: dict[str, str] = {}
+        for peer_id, fp in fingerprints.items():
+            if not _is_valid_fingerprint(fp):
+                raise NodeError(
+                    f"invalid certificate fingerprint for validator {peer_id!r}")
+            validated[peer_id] = fp
+        return validated
 
     def _verify_proposal(self, block: Block) -> bool:
         if not self._hybrid:
@@ -218,6 +255,9 @@ class ConsensusNode:
                         self._prevote_sent.add(marker)
                     elif prior["phase"] == "precommit":
                         self._precommit_sent.add(marker)
+        if self.tls_required:
+            self.p2p_cert_fingerprints = self._validate_cert_fingerprints(
+                self.p2p_cert_fingerprints, require_all_peers=False)
         self._server = P2PServer(
             self.host, self.port, node_id=self.node_id, handler=self._handle,
             allowed_node_ids=set(self.chain.params.validators),
@@ -231,11 +271,25 @@ class ConsensusNode:
             self._timeout_task = asyncio.create_task(self._timeout_loop())
 
     async def connect_peers(self, peers: dict[str, tuple[str, int]]) -> None:
+        if self.tls_required:
+            fingerprints = self._validate_cert_fingerprints(
+                self.p2p_cert_fingerprints, require_all_peers=True)
+            for node_id in peers:
+                if node_id == self.node_id:
+                    continue
+                if node_id not in fingerprints:
+                    raise NodeError(
+                        f"missing certificate fingerprint for peer {node_id!r}")
+        else:
+            fingerprints = self.p2p_cert_fingerprints or {}
         self.peers = dict(peers)
         for node_id, (host, port) in self.peers.items():
             if node_id == self.node_id:
                 continue
-            fingerprint = (self.p2p_cert_fingerprints or {}).get(node_id)
+            fingerprint = fingerprints.get(node_id)
+            if self.tls_required and fingerprint is None:
+                raise NodeError(
+                    f"missing certificate fingerprint for peer {node_id!r}")
             client = P2PClient(
                 host, port, node_id=self.node_id,
                 ssl_context=self.p2p_client_ssl_context,
@@ -250,6 +304,9 @@ class ConsensusNode:
 
     async def update_cert_fingerprints(
             self, fingerprints: dict[str, str] | None) -> int:
+        if self.tls_required:
+            fingerprints = self._validate_cert_fingerprints(
+                fingerprints, require_all_peers=False)
         self.p2p_cert_fingerprints = fingerprints
         closed = 0
         for node_id, client in list(self._clients.items()):

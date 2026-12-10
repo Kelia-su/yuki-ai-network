@@ -2,14 +2,20 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import hashlib
+import ssl
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 
 from yuki.consensus.chain import Chain, ChainParams
 from yuki.consensus.node import ConsensusNode, NodeError, test_signature as make_test_signature
-from yuki.consensus.p2p import P2PClient
-from yuki.consensus.signing import TX_CTX
+from yuki.consensus.p2p import P2PClient, certificate_fingerprint
+from yuki.consensus.signing import TX_CTX, Validator, validator_id
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.consensus.types import CommitCertificate, Transaction, Vote
 
@@ -93,6 +99,207 @@ def test_production_node_requires_tls_and_mtls():
     chain = Chain.genesis(p, {digest("alice"): 100}, require_signatures=False)
     with pytest.raises(NodeError):
         ConsensusNode(chain, 0)
+
+
+def _production_tls_contexts() -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.verify_mode = ssl.CERT_REQUIRED
+    server_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    client_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client_ctx.check_hostname = False
+    client_ctx.verify_mode = ssl.CERT_REQUIRED
+    client_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return server_ctx, client_ctx
+
+
+def _production_validator_fixtures():
+    keys = [HybridKeyPair.generate() for _ in range(4)]
+    ids = tuple(validator_id(key.public_key) for key in keys)
+    validators = {vid: Validator(vid, key.public_key)
+                  for vid, key in zip(ids, keys)}
+    p = ChainParams(chain_id=7, validators=ids)
+    return keys, ids, validators, p
+
+
+def test_production_node_rejects_missing_incomplete_extra_and_invalid_fingerprints():
+    keys, ids, validators, p = _production_validator_fixtures()
+    server_ctx, client_ctx = _production_tls_contexts()
+    peer_pins = {ids[i]: digest(f"cert-{i}") for i in range(1, 4)}
+
+    def make_node(fingerprints):
+        chain = Chain.genesis(p, {digest("alice"): 100}, require_signatures=False)
+        return ConsensusNode(
+            chain, 0,
+            key_pair=keys[0],
+            validator_public_keys=validators,
+            p2p_ssl_context=server_ctx,
+            p2p_client_ssl_context=client_ctx,
+            p2p_require_tls_identity=True,
+            p2p_cert_fingerprints=fingerprints,
+            tls_required=True,
+        )
+
+    # Missing or empty fingerprint maps must fail closed.
+    with pytest.raises(NodeError):
+        make_node(None)
+    with pytest.raises(NodeError):
+        make_node({})
+    # Incomplete map (missing one peer validator) must fail.
+    with pytest.raises(NodeError):
+        make_node({ids[1]: peer_pins[ids[1]], ids[2]: peer_pins[ids[2]]})
+    # Extra unknown validator must fail.
+    with pytest.raises(NodeError):
+        make_node({**peer_pins, digest("unknown-validator"): "a" * 64})
+    # Invalid fingerprint formats must fail (uppercase, wrong length, non-hex, non-str).
+    for bad_fp in ("A" * 64, "a" * 63, "a" * 65, "g" * 64, "", None, 12345):
+        with pytest.raises(NodeError):
+            make_node({**peer_pins, ids[1]: bad_fp})
+
+    # Complete map for every OTHER validator (without self) succeeds.
+    node_peers_only = make_node(peer_pins)
+    assert node_peers_only.p2p_cert_fingerprints == peer_pins
+
+    # Full map including self (with valid lowercase hex) also succeeds.
+    all_pins = {**peer_pins, ids[0]: digest("cert-0")}
+    node_with_self = make_node(all_pins)
+    assert node_with_self.p2p_cert_fingerprints == all_pins
+
+
+def test_production_connect_peers_fails_closed_on_incomplete_pins():
+    keys, ids, validators, p = _production_validator_fixtures()
+    server_ctx, client_ctx = _production_tls_contexts()
+    peer_pins = {ids[i]: digest(f"cert-{i}") for i in range(1, 4)}
+    chain = Chain.genesis(p, {digest("alice"): 100}, require_signatures=False)
+    node = ConsensusNode(
+        chain, 0,
+        key_pair=keys[0],
+        validator_public_keys=validators,
+        p2p_ssl_context=server_ctx,
+        p2p_client_ssl_context=client_ctx,
+        p2p_require_tls_identity=True,
+        p2p_cert_fingerprints=dict(peer_pins),
+        tls_required=True,
+    )
+
+    async def scenario():
+        # Clearing the fingerprint map after construction must fail closed.
+        node.p2p_cert_fingerprints = None
+        with pytest.raises(NodeError):
+            await node.connect_peers({ids[1]: ("127.0.0.1", 1)})
+        assert node._clients == {}
+
+        # Dropping one peer fingerprint must fail closed.
+        node.p2p_cert_fingerprints = {ids[1]: peer_pins[ids[1]]}
+        with pytest.raises(NodeError):
+            await node.connect_peers({ids[1]: ("127.0.0.1", 1)})
+        assert node._clients == {}
+
+        # Unknown peer not present in the complete pin map must fail closed.
+        node.p2p_cert_fingerprints = dict(peer_pins)
+        with pytest.raises(NodeError):
+            await node.connect_peers({digest("rogue"): ("127.0.0.1", 1)})
+        assert node._clients == {}
+
+        # Production update_cert_fingerprints must reject None (fail-open).
+        with pytest.raises(NodeError):
+            await node.update_cert_fingerprints(None)
+
+    asyncio.run(scenario())
+
+
+def _issue_validator_cert(tmp_path, name: str, ou: str, ca_key, ca_cert):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, name),
+        x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, ou),
+    ])
+    cert = (x509.CertificateBuilder().subject_name(subject)
+            .issuer_name(ca_cert.subject).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1))
+            .not_valid_after(datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .sign(ca_key, hashes.SHA256()))
+    cert_path = tmp_path / f"{name}.pem"
+    key_path = tmp_path / f"{name}.key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption()))
+    fp = certificate_fingerprint(cert.public_bytes(serialization.Encoding.DER))
+    assert fp is not None
+    return cert_path, key_path, fp
+
+
+def test_production_mtls_nodes_connect_with_complete_pins(tmp_path):
+    keys, ids, validators, p = _production_validator_fixtures()
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "node-mtls-ca")])
+    ca_cert = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
+               .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+               .not_valid_before(datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1))
+               .not_valid_after(datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1))
+               .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+               .sign(ca_key, hashes.SHA256()))
+    ca_path = tmp_path / "ca.pem"
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+
+    cert0, key0, fp0 = _issue_validator_cert(tmp_path, "val0", ids[0], ca_key, ca_cert)
+    cert1, key1, fp1 = _issue_validator_cert(tmp_path, "val1", ids[1], ca_key, ca_cert)
+    all_fps = {ids[0]: fp0, ids[1]: fp1, ids[2]: digest("val2"), ids[3]: digest("val3")}
+
+    def make_contexts(cert_path, key_path):
+        s_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        s_ctx.verify_mode = ssl.CERT_REQUIRED
+        s_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        s_ctx.load_verify_locations(ca_path)
+        s_ctx.load_cert_chain(cert_path, key_path)
+        c_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        c_ctx.check_hostname = False
+        c_ctx.verify_mode = ssl.CERT_REQUIRED
+        c_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        c_ctx.load_verify_locations(ca_path)
+        c_ctx.load_cert_chain(cert_path, key_path)
+        return s_ctx, c_ctx
+
+    s0, c0 = make_contexts(cert0, key0)
+    s1, c1 = make_contexts(cert1, key1)
+    pins0 = {vid: fp for vid, fp in all_fps.items() if vid != ids[0]}
+    pins1 = {vid: fp for vid, fp in all_fps.items() if vid != ids[1]}
+    node0 = ConsensusNode(
+        Chain.genesis(p, {digest("alice"): 100}, require_signatures=False), 0,
+        key_pair=keys[0], validator_public_keys=validators,
+        p2p_ssl_context=s0, p2p_client_ssl_context=c0,
+        p2p_require_tls_identity=True, p2p_cert_fingerprints=pins0,
+        tls_required=True, port=0, round_timeout=0,
+    )
+    node1 = ConsensusNode(
+        Chain.genesis(p, {digest("alice"): 100}, require_signatures=False), 1,
+        key_pair=keys[1], validator_public_keys=validators,
+        p2p_ssl_context=s1, p2p_client_ssl_context=c1,
+        p2p_require_tls_identity=True, p2p_cert_fingerprints=pins1,
+        tls_required=True, port=0, round_timeout=0,
+    )
+
+    async def scenario():
+        try:
+            await node0.start()
+            await node1.start()
+            await node0.connect_peers({node1.node_id: (node1.host, node1.port)})
+            client = node0._clients[node1.node_id]
+            assert client.expected_cert_fingerprint == fp1
+            reply = await client.request({"type": "HELLO", "height": 0})
+            assert reply["type"] == "HELLO_ACK"
+            # Revoking peer 1 removes its outbound client rather than unpinning it.
+            remaining = {vid: fp for vid, fp in pins0.items() if vid != ids[1]}
+            closed = await node0.update_cert_fingerprints(remaining)
+            assert closed >= 1
+            assert node1.node_id not in node0._clients
+        finally:
+            await node0.stop()
+            await node1.stop()
+
+    asyncio.run(scenario())
 
 
 def test_revoked_outbound_client_is_removed_not_unpinned():
@@ -193,11 +400,13 @@ async def transaction_scenario() -> None:
 
 
 async def settlement_scenario() -> None:
-    p = params()
     authority_key = HybridKeyPair.generate()
     authority = digest("settlement-authority")
     worker, treasury, audit, founder = (digest("worker"), digest("treasury"),
                                         digest("audit"), digest("founder"))
+    p = ChainParams(chain_id=7, validators=params().validators,
+                    settlement_authority=authority, treasury_account=treasury,
+                    audit_account=audit, founder_account=founder)
     nodes = [ConsensusNode(Chain.genesis(
         p, {authority: 10000}, account_keys={authority: authority_key.public_key},
         require_signatures=True), i, port=0, tls_required=False)

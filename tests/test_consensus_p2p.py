@@ -362,3 +362,169 @@ def test_hot_certificate_revocation_closes_live_connection(tmp_path):
             await server.stop()
 
     asyncio.run(scenario())
+
+
+def test_pre_frame_tls_rejection_does_not_read_or_consume_slot():
+    valid_id = "e" * 64
+    unknown_id = "f" * 64
+    good_der = b"good-peer-cert-der"
+    revoked_der = b"revoked-peer-cert-der"
+    good_fp = certificate_fingerprint(good_der)
+    assert good_fp is not None
+
+    class TrackingServer(P2PServer):
+        def __init__(self, *args, **kwargs):
+            self.peak_active = 0
+            super().__init__(*args, **kwargs)
+
+        @property
+        def _active(self) -> int:
+            return self._active_count
+
+        @_active.setter
+        def _active(self, value: int) -> None:
+            self._active_count = value
+            if value > self.peak_active:
+                self.peak_active = value
+
+    class ExplodingReader:
+        async def readexactly(self, n: int) -> bytes:
+            raise AssertionError("must not read a frame before TLS validation")
+
+    class FakeSSLObject:
+        def __init__(self, peercert, der):
+            self._peercert = peercert
+            self._der = der
+
+        def getpeercert(self, binary_form: bool = False):
+            return self._der if binary_form else self._peercert
+
+    class FakeWriter:
+        def __init__(self, peercert, ssl_obj):
+            self._info = {"peercert": peercert, "ssl_object": ssl_obj}
+            self.closed = False
+
+        def get_extra_info(self, key: str, default=None):
+            return self._info.get(key, default)
+
+        def close(self) -> None:
+            self.closed = True
+
+        async def wait_closed(self) -> None:
+            pass
+
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.verify_mode = ssl.CERT_REQUIRED
+
+    async def handler(peer, message):
+        return {"type": "PONG"}
+
+    server = TrackingServer(
+        "127.0.0.1", 0, node_id="server", handler=handler,
+        allowed_node_ids={valid_id}, max_connections=1,
+        ssl_context=server_ctx, require_tls_identity=True,
+        allowed_cert_fingerprints={valid_id: good_fp},
+    )
+
+    def cert_dict(ou: str) -> dict:
+        return {"subject": ((("organizationalUnitName", ou),),)}
+
+    async def scenario():
+        cases = [
+            # Revoked / wrong fingerprint for an allowed validator id.
+            FakeWriter(cert_dict(valid_id), FakeSSLObject(cert_dict(valid_id), revoked_der)),
+            # Unknown validator identity not in allowed_node_ids.
+            FakeWriter(cert_dict(unknown_id), FakeSSLObject(cert_dict(unknown_id), good_der)),
+            # Missing client certificate / missing OU.
+            FakeWriter(None, None),
+        ]
+        for writer in cases:
+            await server._handle(ExplodingReader(), writer)  # type: ignore[arg-type]
+            assert writer.closed is True
+            assert server._active == 0
+            assert server.peak_active == 0
+
+    asyncio.run(scenario())
+
+
+def test_revoked_and_unknown_certs_do_not_exhaust_connection_slots(tmp_path):
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "slot-ca")])
+    ca_cert = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
+               .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+               .not_valid_before(datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1))
+               .not_valid_after(datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1))
+               .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+               .sign(ca_key, hashes.SHA256()))
+    ca_path = tmp_path / "slot-ca.pem"
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    valid_id = "1" * 64
+    unknown_id = "2" * 64
+    server_cert, server_key = _make_cert(tmp_path, "slot-server", "server", ca_key, ca_cert)
+    good_cert, good_key = _make_cert(tmp_path, "slot-good", valid_id, ca_key, ca_cert)
+    revoked_cert, revoked_key = _make_cert(tmp_path, "slot-revoked", valid_id, ca_key, ca_cert)
+    unknown_cert, unknown_key = _make_cert(tmp_path, "slot-unknown", unknown_id, ca_key, ca_cert)
+
+    def fp(path):
+        cert = x509.load_pem_x509_certificate(path.read_bytes())
+        return certificate_fingerprint(cert.public_bytes(serialization.Encoding.DER))
+
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(server_cert, server_key)
+    server_ctx.verify_mode = ssl.CERT_REQUIRED
+    server_ctx.load_verify_locations(ca_path)
+
+    def client_ctx(cert, key):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(ca_path)
+        ctx.load_cert_chain(cert, key)
+        return ctx
+
+    async def scenario():
+        async def handler(peer, message):
+            return {"type": "PONG"}
+
+        server = P2PServer(
+            "127.0.0.1", 0, node_id="server", handler=handler,
+            allowed_node_ids={valid_id}, max_connections=1, read_timeout=5.0,
+            ssl_context=server_ctx, require_tls_identity=True,
+            allowed_cert_fingerprints={valid_id: fp(good_cert)},
+        )
+        await server.start()
+        good_client = None
+        silent_writers = []
+        try:
+            # Silent TLS connections with revoked or unknown certs must be
+            # closed immediately without reading a frame or consuming the slot.
+            for bad_cert, bad_key in ((revoked_cert, revoked_key),
+                                      (unknown_cert, unknown_key)):
+                reader, writer = await asyncio.open_connection(
+                    "127.0.0.1", server.bound_port,
+                    ssl=client_ctx(bad_cert, bad_key))
+                silent_writers.append(writer)
+                eof = await asyncio.wait_for(reader.read(1), timeout=1.0)
+                assert eof == b""
+                assert server._active == 0
+
+            # With max_connections=1, the legitimate pinned peer must succeed.
+            good_client = P2PClient(
+                "127.0.0.1", server.bound_port, node_id=valid_id,
+                ssl_context=client_ctx(good_cert, good_key),
+                expected_peer_id="server",
+                expected_cert_fingerprint=fp(server_cert),
+            )
+            assert (await good_client.request({"type": "PING"}))["type"] == "PONG"
+        finally:
+            for writer in silent_writers:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except (ConnectionError, OSError):
+                    pass
+            if good_client is not None:
+                await good_client.close()
+            await server.stop()
+
+    asyncio.run(scenario())

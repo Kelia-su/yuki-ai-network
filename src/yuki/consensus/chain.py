@@ -47,7 +47,11 @@ def validator_set_hash(validators: Iterable[str]) -> str:
 
 
 def params_hash(chain_id: int, validators: Iterable[str],
-                model_root: str = EMPTY_MODEL_ROOT.hex()) -> str:
+                model_root: str = EMPTY_MODEL_ROOT.hex(), *,
+                settlement_authority: str = "",
+                treasury_account: str = "",
+                audit_account: str = "",
+                founder_account: str = "") -> str:
     if isinstance(chain_id, bool) or not isinstance(chain_id, int) or chain_id < 0:
         raise ChainError("chain_id must be a non-negative integer")
     items = list(validators)
@@ -58,16 +62,38 @@ def params_hash(chain_id: int, validators: Iterable[str],
         bytes.fromhex(model_root)
     except ValueError as exc:
         raise ChainError("model_root must be valid hex") from exc
+    settlement = {
+        "settlement_authority": settlement_authority,
+        "treasury_account": treasury_account,
+        "audit_account": audit_account,
+        "founder_account": founder_account,
+    }
     payload = {
         "domain": "yuki-consensus-params/v1",
         "chain_id": chain_id,
         "validators": items,
         "validator_set_hash": validator_set_hash(items),
         "model_root": model_root,
+        "settlement": settlement,
         "consensus": "tendermint-style-bft-prototype/v1",
     }
     return hashlib.sha256(canonical.tagged(
         DOMAIN_PARAMS, canonical.canonical_json(payload))).hexdigest()
+
+
+def _check_settlement_accounts(authority: str, treasury: str,
+                                audit: str, founder: str) -> None:
+    values = (authority, treasury, audit, founder)
+    for label, value in zip(("settlement_authority", "treasury_account",
+                             "audit_account", "founder_account"), values):
+        if not isinstance(value, str) or len(value) != 64 or value != value.lower():
+            raise ChainError(f"{label} must be 64 lowercase hex characters")
+        try:
+            bytes.fromhex(value)
+        except ValueError as exc:
+            raise ChainError(f"{label} must be valid hex") from exc
+    if len(set(values)) != len(values):
+        raise ChainError("settlement accounts must be distinct")
 
 
 @dataclass(frozen=True)
@@ -75,12 +101,27 @@ class ChainParams:
     chain_id: int
     validators: tuple[str, ...]
     model_root: str = EMPTY_MODEL_ROOT.hex()
+    settlement_authority: str = ""
+    treasury_account: str = ""
+    audit_account: str = ""
+    founder_account: str = ""
 
     def __post_init__(self) -> None:
         if not self.validators:
             raise ChainError("validators must not be empty")
         validator_set_hash(self.validators)
-        params_hash(self.chain_id, self.validators, self.model_root)
+        settlement = (self.settlement_authority, self.treasury_account,
+                      self.audit_account, self.founder_account)
+        if any(settlement) and not all(settlement):
+            raise ChainError("settlement accounts must be configured together")
+        if all(settlement):
+            _check_settlement_accounts(*settlement)
+        params_hash(
+            self.chain_id, self.validators, self.model_root,
+            settlement_authority=self.settlement_authority,
+            treasury_account=self.treasury_account,
+            audit_account=self.audit_account,
+            founder_account=self.founder_account)
 
     @property
     def validator_hash(self) -> str:
@@ -88,7 +129,12 @@ class ChainParams:
 
     @property
     def params_hash(self) -> str:
-        return params_hash(self.chain_id, self.validators, self.model_root)
+        return params_hash(
+            self.chain_id, self.validators, self.model_root,
+            settlement_authority=self.settlement_authority,
+            treasury_account=self.treasury_account,
+            audit_account=self.audit_account,
+            founder_account=self.founder_account)
 
 
 class Chain:
@@ -174,6 +220,7 @@ class Chain:
             raise ChainError("block timestamp step is too large")
         if proposer not in self.params.validators:
             raise ChainError("proposer is not a validator")
+        self._validate_settlements(txs)
         ledger = self.ledger.clone()
         try:
             ledger.apply_all(txs)
@@ -228,6 +275,7 @@ class Chain:
             raise ChainError("block params_hash mismatch")
         if block.header.model_root != self.params.model_root:
             raise ChainError("block model_root mismatch")
+        self._validate_settlements(block.transactions)
         ledger = self.ledger.clone()
         try:
             ledger.apply_all(block.transactions)
@@ -248,6 +296,26 @@ class Chain:
         self.ledger = ledger
         self.blocks.append(block)
         self.head = block
+
+    def _validate_settlements(self, transactions: Iterable[Transaction]) -> None:
+        for tx in transactions:
+            if tx.tx_type != "SETTLE":
+                continue
+            params = self.params
+            if not params.settlement_authority:
+                raise ChainError(
+                    "SETTLE is disabled until settlement accounts are configured")
+            if tx.sender != params.settlement_authority:
+                raise ChainError("SETTLE sender is not the settlement authority")
+            payload = tx.payload
+            expected = {
+                "treasury_account": params.treasury_account,
+                "audit_account": params.audit_account,
+                "founder_account": params.founder_account,
+            }
+            for field, value in expected.items():
+                if payload.get(field) != value:
+                    raise ChainError(f"SETTLE {field} is not the canonical account")
 
     def block_by_height(self, height: int) -> Block:
         if isinstance(height, bool) or not isinstance(height, int):
