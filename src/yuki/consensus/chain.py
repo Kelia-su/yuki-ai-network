@@ -20,6 +20,7 @@ from .types import Block, BlockHeader, ConsensusError, Transaction, block_tx_roo
 DOMAIN_PARAMS = b"YUKI/consensus/params/v1"
 DOMAIN_VALIDATORS = b"YUKI/consensus/validators/v1"
 ZERO_HASH = "0" * 64
+MAX_BLOCK_TIME_STEP = 300
 
 
 class ChainError(ConsensusError):
@@ -169,6 +170,8 @@ class Chain:
             raise ChainError("transaction chain_id mismatch")
         if timestamp <= self.head.header.timestamp:
             raise ChainError("block timestamp must increase")
+        if timestamp - self.head.header.timestamp > MAX_BLOCK_TIME_STEP:
+            raise ChainError("block timestamp step is too large")
         if proposer not in self.params.validators:
             raise ChainError("proposer is not a validator")
         ledger = self.ledger.clone()
@@ -217,6 +220,8 @@ class Chain:
             raise ChainError("block previous_hash does not match head")
         if block.header.timestamp <= self.head.header.timestamp:
             raise ChainError("block timestamp must increase")
+        if block.header.timestamp - self.head.header.timestamp > MAX_BLOCK_TIME_STEP:
+            raise ChainError("block timestamp step is too large")
         if block.header.validator_set_hash != self.params.validator_hash:
             raise ChainError("block validator_set_hash mismatch")
         if block.header.params_hash != self.params.params_hash:

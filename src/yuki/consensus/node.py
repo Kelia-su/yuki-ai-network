@@ -168,7 +168,7 @@ class ConsensusNode:
             persisted = self._store.load_state()
             desired = max(self.chain.head.header.height + 1, int(persisted["height"]))
             self._reset_engine(desired, int(persisted["round"]))
-            if persisted.get("engine_json"):
+            if persisted.get("engine_json") and int(persisted["height"]) == desired:
                 saved = json.loads(str(persisted["engine_json"]))
                 if saved.get("locked_block") is not None:
                     self._engine.locked_block = Block.from_dict(
@@ -181,6 +181,8 @@ class ConsensusNode:
                 if saved.get("polka") is not None:
                     self._engine.polka = PolkaCertificate.from_dict(saved["polka"])
             for prior in self._store.load_votes():
+                if (str(prior["validator"]) != self.node_id):
+                    continue
                 if (int(prior["height"]) == self._engine.height
                         and int(prior["round"]) == self._engine.round):
                     marker = (int(prior["height"]), int(prior["round"]))
@@ -249,6 +251,7 @@ class ConsensusNode:
                                 json.dumps(block.to_dict(), sort_keys=True),
                                 json.dumps(cert.to_dict(), sort_keys=True))
                         self._committed_height = block.header.height
+                        self._persist_state()
                         batch_applied += 1
                         applied += 1
             finally:
@@ -415,7 +418,12 @@ class ConsensusNode:
 
     async def _on_round_change(self, height: int, round_no: int,
                                sender: str) -> None:
-        threshold = len(self.chain.params.validators) // 3 + 1
+        threshold = (len(self.chain.params.validators) - 1) // 3 + 1
+        for key in [key for key in self._round_change_votes
+                    if key[0] < self._engine.height
+                    or (key[0] == self._engine.height
+                        and key[1] <= self._engine.round)]:
+            self._round_change_votes.pop(key, None)
         async with self._lock:
             if height != self._engine.height or round_no <= self._engine.round:
                 return
@@ -464,9 +472,9 @@ class ConsensusNode:
                             "propose", self.node_id, block.header.hash_hex())),
                         block.transactions)
             try:
-                self._engine.propose(block, valid_round=valid_round,
-                                     polka=polka,
-                                     allow_reproposal=polka is not None)
+                self._engine.propose(
+                    block, valid_round=valid_round, polka=polka,
+                    allow_reproposal=polka is not None)
             except BFTError:
                 return None
             self._persist_state()
@@ -512,7 +520,7 @@ class ConsensusNode:
                 raw_polka = message.get("polka")
                 polka = (PolkaCertificate.from_dict(raw_polka)
                          if raw_polka is not None else None)
-                self._spawn(self._on_proposal(block, valid_round, polka))
+                self._spawn(self._on_proposal(block, height, round_no, valid_round, polka))
                 return {"type": "ACK"}
             if kind == "ROUND_CHANGE":
                 height = message.get("height")
@@ -582,7 +590,7 @@ class ConsensusNode:
     async def propose(self, *, timestamp: int) -> Block:
         async with self._lock:
             height = self.chain.head.header.height + 1
-            if self._engine.height != height or self._engine.round != 0:
+            if self._engine.height != height:
                 self._reset_engine(height, 0)
             if self._engine.proposer() != self.node_id:
                 raise NodeError("local validator is not the proposer")
@@ -609,10 +617,12 @@ class ConsensusNode:
                               block.header.hash_hex())
         return block
 
-    async def _on_proposal(self, block: Block,
+    async def _on_proposal(self, block: Block, height: int, round_no: int,
                            valid_round: int = -1,
                            polka: PolkaCertificate | None = None) -> None:
         if not self._verify_proposal(block):
+            return
+        if height != block.header.height or round_no != self._engine.round:
             return
         async with self._lock:
             if block.header.height <= self.chain.head.header.height:
@@ -777,6 +787,8 @@ class ConsensusNode:
             except (ChainError, NodeError):
                 return
             self._certificates[block.header.height] = certificate
+            included = {tx.digest() for tx in block.transactions}
+            self.mempool = [tx for tx in self.mempool if tx.digest() not in included]
             if self._store is not None:
                 self._store.save_block(
                     block.header.height, block.header.hash_hex(),

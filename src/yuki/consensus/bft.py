@@ -101,16 +101,24 @@ class BFTEngine:
             raise BFTError("valid_round must be an integer")
         if valid_round < -1:
             raise BFTError("valid_round must be -1 or non-negative")
+        if polka is not None:
+            if polka.chain_id != self.chain_id:
+                raise BFTError("polka chain_id mismatch")
+            if polka.height != self.height:
+                raise BFTError("polka height mismatch")
+            if polka.round != valid_round:
+                raise BFTError("polka round mismatch")
+            if valid_round < 0 or valid_round >= self.round:
+                raise BFTError("valid_round must be in [0, round)")
+            if polka.block_hash != block_hash:
+                raise BFTError("polka block_hash mismatch")
+            if not polka.has_threshold(len(self.validators), self.validators):
+                raise BFTError("proposal polka lacks a 2/3 prevote quorum")
         if self.locked_block is not None and block_hash != self.locked_block.header.hash_hex():
             if valid_round < self.locked_round:
                 raise BFTError("proposal does not carry the locked value")
-            if polka is None or polka.block_hash != block_hash:
+            if polka is None:
                 raise BFTError("proposal changes the locked value without a polka")
-            if polka.height != self.height or polka.round != valid_round:
-                raise BFTError("polka height/round mismatch")
-            if not polka.has_threshold(
-                    len(self.validators), self.validators):
-                raise BFTError("proposal polka lacks a 2/3 prevote quorum")
         self.proposal = block
         self.proposal_hash = block_hash
         self.valid_round = valid_round if valid_round >= 0 else self.valid_round

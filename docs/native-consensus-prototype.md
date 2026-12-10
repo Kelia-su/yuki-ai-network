@@ -143,7 +143,10 @@ are v3. Genesis is v3.
 
 Do not call this a live decentralized network or production-ready consensus.
 The independent final review still blocks production on: content-addressing
-reward ids in the native block body and TLS/peer authentication. Signed
+reward ids in the native block body and TLS/peer authentication. Proposal
+round binding, locked-value reproposal, timestamp-step bounds, self-vote
+recovery filtering, mempool cleanup and f+1 round-change thresholds were fixed
+in the latest hardening pass. Signed
 transactions are now the `Chain` default; app snapshots keep a genesis plus
 bounded recent rollback window. Locking happens at the 2/3 prevote Polka,
 signed vote/lock high-water state is restored on restart, locked values can be
