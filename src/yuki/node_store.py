@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -126,6 +126,8 @@ CREATE TABLE IF NOT EXISTS works (
     window_id TEXT NOT NULL,
     accepted_height INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('audited', 'reverted', 'pending_review')),
+    audit_mode TEXT NOT NULL DEFAULT 'replayed'
+        CHECK (audit_mode IN ('replayed', 'trusted', 'pending')),
     pool TEXT NOT NULL DEFAULT 'training' CHECK (pool IN ('training', 'deployment'))
 );
 
@@ -703,6 +705,17 @@ class NodeStore:
             conn.execute("ALTER TABLE blocks ADD COLUMN reward_refs_json TEXT")
 
     @classmethod
+    def _migrate_to_15(cls, conn: sqlite3.Connection) -> None:
+        """Version 15: distinguish replayed, trusted and pending work."""
+        columns = cls._column_names(conn, "works")
+        if "audit_mode" not in columns:
+            conn.execute(
+                "ALTER TABLE works ADD COLUMN audit_mode TEXT NOT NULL "
+                "DEFAULT 'replayed' CHECK (audit_mode IN "
+                "('replayed', 'trusted', 'pending'))"
+            )
+
+    @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
         steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4,
@@ -710,7 +723,7 @@ class NodeStore:
                  8: cls._migrate_to_8, 9: cls._migrate_to_9,
                  10: cls._migrate_to_10, 11: cls._migrate_to_11,
                  12: cls._migrate_to_12, 13: cls._migrate_to_13,
-                 14: cls._migrate_to_14}
+                 14: cls._migrate_to_14, 15: cls._migrate_to_15}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1

@@ -1438,7 +1438,7 @@ class NativeNode:
                 conn.execute(
                     "INSERT INTO works(work_id, assignment_key, task_id, account, weight, "
                     "result_digest, audit_digest, settlement_day, window_id, accepted_height, "
-                    "status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audited')",
+                    "status, audit_mode) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audited', 'replayed')",
                     (
                         str(task["work_id"]),
                         str(task["assignment_key"]),
@@ -1681,7 +1681,7 @@ class NativeNode:
                 conn.execute(
                     "INSERT INTO works(work_id, assignment_key, task_id, account, weight, "
                     "result_digest, audit_digest, settlement_day, window_id, accepted_height, "
-                    "status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audited')",
+                    "status, audit_mode) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audited', 'replayed')",
                     (
                         str(task["work_id"]),
                         str(task["assignment_key"]),
@@ -1822,13 +1822,15 @@ class NativeNode:
                             "review_reason": reason, "idempotent": True}
                 raise DuplicateWork("this fixed text-work coordinate already has a result")
             status = "audited" if trusted else "pending_review"
+            audit_mode = "trusted" if trusted else "pending"
             conn.execute(
                 "INSERT INTO works(work_id, assignment_key, task_id, account, weight, "
                 "result_digest, audit_digest, settlement_day, window_id, accepted_height, "
-                "status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "status, audit_mode) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (str(task["work_id"]), str(task["assignment_key"]), assignment.task_id,
                  bytes(assignment.account), str(task["weight"]), evidence_digest,
-                 audit_digest, settlement_day, window, int(state["height"]), status))
+                 audit_digest, settlement_day, window, int(state["height"]), status,
+                 audit_mode))
             row = conn.execute(
                 "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)).fetchone()
             return {"work": self._work_dict(row), "review_reason": reason, "idempotent": False}
@@ -1906,8 +1908,8 @@ class NativeNode:
             # for a matching auditor would lose its challenge window while it was
             # still pending.
             conn.execute(
-                "UPDATE works SET status = 'audited', audit_digest = ?, "
-                "accepted_height = ? WHERE work_id = ?",
+                "UPDATE works SET status = 'audited', audit_mode = 'replayed', "
+                "audit_digest = ?, accepted_height = ? WHERE work_id = ?",
                 (verdict.audit_digest, accepted_height, work_id))
             promoted = conn.execute(
                 "SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
@@ -1981,7 +1983,8 @@ class NativeNode:
                 current_works = sorted(
                     str(row["work_id"])
                     for row in conn.execute(
-                        "SELECT work_id FROM works WHERE settlement_day = ? AND window_id = ? AND pool = ?",
+                        "SELECT work_id FROM works WHERE settlement_day = ? AND window_id = ? "
+                        "AND pool = ? AND audit_mode = 'replayed'",
                         (day, window, pool),
                     ).fetchall()
                 )
@@ -2058,7 +2061,8 @@ class NativeNode:
             rows = conn.execute(
                 "SELECT w.*, t.kind AS task_kind FROM works w "
                 "JOIN tasks t ON t.task_id = w.task_id "
-                "WHERE w.settlement_day = ? AND w.window_id = ? AND w.pool = ? AND w.status = 'audited' "
+                "WHERE w.settlement_day = ? AND w.window_id = ? AND w.pool = ? "
+                    "AND w.status = 'audited' AND w.audit_mode = 'replayed' "
                 "ORDER BY w.accepted_height, w.work_id",
                 (day, window, pool),
             ).fetchall()

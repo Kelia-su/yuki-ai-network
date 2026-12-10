@@ -304,7 +304,9 @@ whole appeal window. Default is 0, which seals immediately.
 coordinator's own backend is still replayed normally.  Only a result that raises
 `BackendMismatch` is stored as audited with a `trusted-sample:` digest, after the
 commitment, signature, evidence-shape and checkpoint-digest checks.  It is never
-labelled as a replay pass.
+labelled as a replay pass, and since schema v15 such work carries
+`audit_mode='trusted'`; seal/settlement selects only `audit_mode='replayed'`, so a
+trusted result can never be paid.
 
 This is how the 3070 coordinator accepted a 5060 result in the same settlement
 window.  It is a testnet bridge for heterogeneous hardware, not proof of correct
@@ -328,7 +330,8 @@ for example `YUKI_AUDIT_RATE=0.01` replays about 1% and accepts the other 99% af
   shapes, is finite and is not all-zero;
 * the result checkpoint hash matches the signed evidence.
 
-The unsampled work is stored as `audited` and can settle.  It is not proven to be
+The unsampled work is stored as `audited` with `audit_mode='trusted'` and
+**cannot settle**; seal/settlement selects only `audit_mode='replayed'`.  It is not proven to be
 correct: a challenge still forces the full replay and can revert it.  This mode is for
 testnet experiments under the "only do not submit false data" policy, not a production
 verification claim.

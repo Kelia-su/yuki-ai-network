@@ -23,7 +23,7 @@ from yuki.accounts import registration_message, RotationEnvelope, rotation_posse
 from yuki.crypto.backup import encrypt_backup, Argon2Params
 from yuki.crypto.wallet import Wallet
 from yuki.crypto.hybrid import HybridKeyPair
-from yuki.native_node import NativeNode
+from yuki.native_node import NativeNode, NativeNodeError
 from yuki.text_dispatch import TextCoordinator, make_server, DispatchConflict, read_message, READ_CONTEXT
 from yuki.text_dispatch import validate_endpoint, mining_message, MINING_CONTEXT
 from yuki.text_dispatch import _log_audit_stats, challenge_message, CHALLENGE_CONTEXT
@@ -868,10 +868,13 @@ def test_trust_mode_skips_replay_only_for_unsampled_work(tmp_path, fixture, monk
         assert receipt["status"] == "audited_pass"
         with context.node.store.read() as conn:
             row = conn.execute(
-                "SELECT status, audit_digest FROM works WHERE task_id = ?",
+                "SELECT status, audit_digest, audit_mode FROM works WHERE task_id = ?",
                 (fixture.assignment.task_id,)).fetchone()
         assert row["status"] == "audited"
+        assert row["audit_mode"] == "trusted"
         assert len(row["audit_digest"]) == 64
+        with pytest.raises(NativeNodeError):
+            context.node.seal_training_window(0, "window-0", window_cap=Decimal("10"))
         stats = json.loads(
             (context.coordinator.runtime / "audit-stats.jsonl")
             .read_text("utf-8").splitlines()[-1])
