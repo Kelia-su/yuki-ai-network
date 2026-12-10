@@ -1854,6 +1854,31 @@ class NativeNode:
                     if int(header.get("steps", -1)) != int(group["steps"]):
                         raise NativeNodeError(
                             "replica evidence steps does not match group steps")
+                    assignment_digest = str(header.get("assignment_digest", ""))
+                    if not _HEX64.fullmatch(assignment_digest):
+                        raise NativeNodeError("replica evidence has no valid assignment digest")
+                    bound = conn.execute(
+                        "SELECT * FROM replica_assignments WHERE assignment_digest=?",
+                        (assignment_digest,)).fetchone()
+                    if bound is not None:
+                        if (str(bound["coordinate_digest"]) != coordinate_digest
+                                or bytes(bound["account"]) != bytes(group["assignment_account"])
+                                or int(bound["steps"]) != int(group["steps"])
+                                or int(bound["work_units"]) != int(group["total_weight"])):
+                            raise NativeNodeError(
+                                "assignment digest is bound to a different replica group")
+                    else:
+                        try:
+                            conn.execute(
+                                "INSERT INTO replica_assignments(assignment_digest, "
+                                "coordinate_digest, account, steps, work_units, bound_height) "
+                                "VALUES(?, ?, ?, ?, ?, ?)",
+                                (assignment_digest, coordinate_digest,
+                                 bytes(group["assignment_account"]), int(group["steps"]),
+                                 str(group["total_weight"]), int(group["created_height"])))
+                        except sqlite3.IntegrityError as exc:
+                            raise NativeNodeError(
+                                "assignment digest is already bound to another coordinate") from exc
                 backend = header.get("backend")
                 if not isinstance(backend, dict):
                     raise NativeNodeError("replica evidence has no backend fingerprint")
