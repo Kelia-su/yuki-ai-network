@@ -47,3 +47,17 @@ The mTLS server and certificate checks are covered by `tests/test_replica_server
 - Real operator/worker certificate provisioning.
 - Firewall/port policy and service supervision.
 - External audit.
+## Revoked worker certificate
+
+The same 3070 server was restarted with a CA-signed CRL revoking the 5060
+worker certificate. The 5060 client completed the TCP/TLS handshake then was
+disconnected before HTTP handling:
+
+```text
+http.client.RemoteDisconnected: Remote end closed connection without response
+REMOTE_EXIT 1
+REVOKED_CLIENT_REJECTED
+```
+
+No replica group or reveal was accepted from the revoked certificate.
+This was a real cross-host check, not only a local unit test.
