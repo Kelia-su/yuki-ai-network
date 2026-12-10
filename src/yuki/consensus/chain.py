@@ -52,7 +52,8 @@ def params_hash(chain_id: int, validators: Iterable[str],
                 treasury_account: str = "",
                 audit_account: str = "",
                 founder_account: str = "",
-                settlement_cap: int = 0) -> str:
+                settlement_cap: int = 0,
+                auditor_accounts: tuple[str, ...] = ()) -> str:
     if isinstance(chain_id, bool) or not isinstance(chain_id, int) or chain_id < 0:
         raise ChainError("chain_id must be a non-negative integer")
     items = list(validators)
@@ -77,6 +78,7 @@ def params_hash(chain_id: int, validators: Iterable[str],
         "model_root": model_root,
         "settlement": settlement,
         "settlement_cap": settlement_cap,
+        "auditor_accounts": list(auditor_accounts),
         "consensus": "tendermint-style-bft-prototype/v1",
     }
     return hashlib.sha256(canonical.tagged(
@@ -108,6 +110,7 @@ class ChainParams:
     audit_account: str = ""
     founder_account: str = ""
     settlement_cap: int = 0
+    auditor_accounts: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.validators:
@@ -126,13 +129,30 @@ class ChainParams:
                     "settlement_cap must be a positive integer when settlement is enabled")
         elif self.settlement_cap != 0:
             raise ChainError("settlement_cap requires settlement accounts")
+        if self.auditor_accounts:
+            if not all(settlement):
+                raise ChainError("auditor_accounts require settlement accounts")
+            for account in self.auditor_accounts:
+                if (not isinstance(account, str) or len(account) != 64
+                        or account != account.lower()):
+                    raise ChainError(
+                        "auditor account must be 64 lowercase hex characters")
+                try:
+                    bytes.fromhex(account)
+                except ValueError as exc:
+                    raise ChainError("auditor account must be valid hex") from exc
+            if len(set(self.auditor_accounts)) != len(self.auditor_accounts):
+                raise ChainError("auditor_accounts must be unique")
+            if not set(self.auditor_accounts).isdisjoint(settlement):
+                raise ChainError("auditor_accounts must not overlap settlement accounts")
         params_hash(
             self.chain_id, self.validators, self.model_root,
             settlement_authority=self.settlement_authority,
             treasury_account=self.treasury_account,
             audit_account=self.audit_account,
             founder_account=self.founder_account,
-            settlement_cap=self.settlement_cap)
+            settlement_cap=self.settlement_cap,
+            auditor_accounts=self.auditor_accounts)
 
     @property
     def validator_hash(self) -> str:
@@ -312,6 +332,9 @@ class Chain:
 
     def _validate_settlements(self, transactions: Iterable[Transaction]) -> None:
         for tx in transactions:
+            if tx.tx_type == "AUDIT_SETTLE":
+                self._validate_audit_settlement(tx)
+                continue
             if tx.tx_type != "SETTLE":
                 continue
             params = self.params
@@ -339,6 +362,30 @@ class Chain:
             for field, value in expected.items():
                 if payload.get(field) != value:
                     raise ChainError(f"SETTLE {field} is not the canonical account")
+
+    def _validate_audit_settlement(self, tx: Transaction) -> None:
+        params = self.params
+        if not params.settlement_authority or not params.auditor_accounts:
+            raise ChainError(
+                "AUDIT_SETTLE is disabled until settlement/auditor accounts are configured")
+        if tx.sender != params.settlement_authority:
+            raise ChainError("AUDIT_SETTLE sender is not the settlement authority")
+        payload = tx.payload
+        if set(payload) != {"manifest_digest", "audit_id", "auditor", "amount"}:
+            raise ChainError("AUDIT_SETTLE requires manifest_digest,audit_id,auditor,amount")
+        for field in ("manifest_digest", "audit_id"):
+            value = payload.get(field)
+            if (not isinstance(value, str) or len(value) != 64
+                    or value != value.lower()):
+                raise ChainError(
+                    f"AUDIT_SETTLE {field} must be 64 lowercase hex characters")
+            try:
+                bytes.fromhex(value)
+            except ValueError as exc:
+                raise ChainError(f"AUDIT_SETTLE {field} must be valid hex") from exc
+        auditor = payload.get("auditor")
+        if auditor not in params.auditor_accounts:
+            raise ChainError("AUDIT_SETTLE auditor is not canonical")
 
     def block_by_height(self, height: int) -> Block:
         if isinstance(height, bool) or not isinstance(height, int):

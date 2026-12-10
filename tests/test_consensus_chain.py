@@ -7,6 +7,7 @@ import pytest
 
 from yuki.consensus.chain import Chain, ChainError, ChainParams, params_hash
 from yuki.consensus.native_bridge import (
+    audit_settlement_payloads_from_manifest,
     BridgeError,
     derive_work_id,
     settlement_payload_from_manifest,
@@ -515,3 +516,66 @@ def test_multiworker_manifest_rejects_duplicates_and_invalid_fields():
             worker=w1,
             **pools,
         )
+
+
+def test_multi_auditor_manifest_splits_audit_pool_and_executes():
+    authority = HybridKeyPair.generate()
+    sender = digest("audit-authority")
+    worker = digest("audit-worker")
+    treasury, audit_pool, founder = (digest("audit-treasury"),
+                                     digest("audit-pool"),
+                                     digest("audit-founder"))
+    auditors = (digest("auditor-1"), digest("auditor-2"))
+    manifest = {
+        "manifest_digest": "d" * 64,
+        "entries": [{"work_unit_id": "wu-audit", "account": worker,
+                     "amount": "5"}],
+        "treasury": "0.2",
+        "audit": "0.1",
+        "surcharge": "0.05",
+        "founder": "0.01",
+    }
+    worker_payload = settlement_payloads_from_manifest(
+        manifest, treasury_account=treasury, audit_account=audit_pool,
+        founder_account=founder, include_audit_pool=False)[0]
+    audit_payloads = audit_settlement_payloads_from_manifest(
+        manifest, {auditors[0]: "0.1", auditors[1]: "0.05"})
+    assert worker_payload["audit"] == 0
+    assert [p["amount"] for p in audit_payloads] == [100_000_000_000,
+                                                     50_000_000_000]
+    total = (worker_payload["work"] + worker_payload["treasury"]
+             + worker_payload["founder"]
+             + sum(p["amount"] for p in audit_payloads))
+    p = ChainParams(
+        chain_id=7, validators=params().validators,
+        settlement_authority=sender, treasury_account=treasury,
+        audit_account=audit_pool, founder_account=founder,
+        settlement_cap=total, auditor_accounts=auditors,
+    )
+    chain = Chain.genesis(p, {sender: total},
+                          account_keys={sender: authority.public_key},
+                          require_signatures=True)
+    txs = []
+    for nonce, payload in enumerate([worker_payload, *audit_payloads]):
+        unsigned = Transaction(
+            tx_type="SETTLE" if payload is worker_payload else "AUDIT_SETTLE",
+            chain_id=7, nonce=nonce, sender=sender, payload=payload)
+        txs.append(Transaction(
+            tx_type=unsigned.tx_type, chain_id=7, nonce=nonce, sender=sender,
+            payload=payload,
+            signature=authority.sign(unsigned.signing_digest(),
+                                     ctx=TX_CTX).to_bytes().hex()))
+    chain.apply_block(chain.build_block(tuple(txs), timestamp=1,
+                                        proposer=p.validators[1]))
+    assert chain.ledger.balance(worker) == 5_000_000_000_000
+    assert chain.ledger.balance(treasury) == 200_000_000_000
+    assert chain.ledger.balance(founder) == 10_000_000_000
+    assert chain.ledger.balance(auditors[0]) == 100_000_000_000
+    assert chain.ledger.balance(auditors[1]) == 50_000_000_000
+    assert chain.ledger.settled_total == total
+    assert chain.ledger.settled_audits == {
+        pl["audit_id"] for pl in audit_payloads}
+
+    with pytest.raises(BridgeError):
+        audit_settlement_payloads_from_manifest(
+            manifest, {auditors[0]: "0.1"})

@@ -75,6 +75,7 @@ class Ledger:
                  settlement_cap: int | None = None) -> None:
         self.accounts: dict[str, Account] = {}
         self.settled_works: set[str] = set()
+        self.settled_audits: set[str] = set()
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -93,6 +94,7 @@ class Ledger:
         clone = Ledger(self.accounts, require_signatures=self.require_signatures,
                        settlement_cap=self.settlement_cap)
         clone.settled_works = set(self.settled_works)
+        clone.settled_audits = set(self.settled_audits)
         clone.settled_total = self.settled_total
         return clone
 
@@ -138,6 +140,11 @@ class Ledger:
                 "domain": "yuki-consensus-settled-work/v1",
                 "work_id": work_id,
             }))
+        for audit_id in sorted(self.settled_audits):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-settled-audit/v1",
+                "audit_id": audit_id,
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -149,9 +156,68 @@ class Ledger:
         return self.root().hex()
 
     def apply(self, tx: Transaction) -> None:
-        if tx.tx_type not in ("TRANSFER", "SETTLE"):
+        if tx.tx_type not in ("TRANSFER", "SETTLE", "AUDIT_SETTLE"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "AUDIT_SETTLE":
+            required = {"manifest_digest", "audit_id", "auditor", "amount"}
+            if set(payload) != required:
+                raise LedgerError(
+                    "AUDIT_SETTLE requires manifest_digest,audit_id,auditor,amount")
+            audit_id = payload["audit_id"]
+            manifest_digest = payload["manifest_digest"]
+            for label, digest in (("audit_id", audit_id),
+                                  ("manifest_digest", manifest_digest)):
+                if (not isinstance(digest, str) or len(digest) != 64
+                        or digest != digest.lower()):
+                    raise LedgerError(
+                        f"{label} must be 64 lowercase hex characters")
+                try:
+                    bytes.fromhex(digest)
+                except ValueError as exc:
+                    raise LedgerError(f"{label} must be valid hex") from exc
+            if audit_id in self.settled_audits:
+                raise LedgerError("audit_id was already settled")
+            recipient = _account(payload["auditor"], "auditor")
+            amount = _amount(payload["amount"])
+            sender = _account(tx.sender, "sender")
+            if sender == recipient:
+                raise LedgerError("audit payout to self is not allowed")
+            if self.settlement_cap is None or self.settlement_cap == 0:
+                raise LedgerError("AUDIT_SETTLE is disabled without a settlement cap")
+            if self.settled_total + amount > self.settlement_cap:
+                raise LedgerError("AUDIT_SETTLE exceeds the cumulative settlement cap")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("sender account does not exist")
+            if tx.nonce != account.nonce:
+                raise LedgerError(
+                    f"nonce mismatch: expected {account.nonce}, got {tx.nonce}")
+            if self.require_signatures:
+                if not account.public_key:
+                    raise LedgerError("sender has no bound transaction public key")
+                if not tx.signature:
+                    raise LedgerError("unsigned transaction")
+                try:
+                    public_key = HybridPublicKey.from_bytes(
+                        bytes.fromhex(account.public_key))
+                except (ValueError, TypeError) as exc:
+                    raise LedgerError("invalid bound transaction public key") from exc
+                if not verify_signature(
+                        public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                    raise LedgerError("invalid transaction signature")
+            if account.balance < amount:
+                raise LedgerError("insufficient balance")
+            receiver = self.accounts.get(recipient, Account())
+            if receiver.balance + amount > MAX_BALANCE:
+                raise LedgerError("balance overflow")
+            self.accounts[sender] = Account(
+                account.balance - amount, account.nonce + 1, account.public_key)
+            self.accounts[recipient] = Account(
+                receiver.balance + amount, receiver.nonce, receiver.public_key)
+            self.settled_audits.add(audit_id)
+            self.settled_total += amount
+            return
         if tx.tx_type == "TRANSFER":
             if "to" not in payload or "amount" not in payload:
                 raise LedgerError("TRANSFER requires to and amount")

@@ -14,6 +14,7 @@ from .. import canonical
 
 UNIT = 10 ** 12
 DOMAIN_SETTLE_WORK_ID = b"YUKI/consensus/settle-work-id/v1"
+DOMAIN_AUDIT_ID = b"YUKI/consensus/audit-id/v1"
 _HEX_LOWER = frozenset("0123456789abcdef")
 
 
@@ -91,6 +92,7 @@ def settlement_payloads_from_manifest(
     treasury_account: str,
     audit_account: str,
     founder_account: str,
+    include_audit_pool: bool = True,
 ) -> list[dict]:
     """Build one SETTLE payload per positive worker allocation in a manifest."""
     if not isinstance(manifest, dict):
@@ -175,13 +177,74 @@ def settlement_payloads_from_manifest(
             "treasury_account": treasury_addr,
             "treasury": treasury_units if index == 0 else 0,
             "audit_account": audit_addr,
-            "audit": audit_units if index == 0 else 0,
+            "audit": (audit_units if index == 0 and include_audit_pool else 0),
             "founder_account": founder_addr,
             "founder": founder_units if index == 0 else 0,
         })
 
     if not payloads:
         raise BridgeError("manifest must contain at least one positive worker entry")
+    return payloads
+
+
+def derive_audit_id(manifest_digest: str, auditor: str) -> str:
+    digest = _hex64(manifest_digest, "manifest digest")
+    account = _hex64(auditor, "auditor account")
+    return hashlib.sha256(canonical.tagged(
+        DOMAIN_AUDIT_ID,
+        canonical.canonical_json({
+            "manifest_digest": digest,
+            "auditor": account,
+        }),
+    )).hexdigest()
+
+
+def audit_settlement_payloads_from_manifest(
+    manifest: dict,
+    auditor_allocations: Mapping[str, str | int],
+) -> list[dict]:
+    """Split the manifest audit pool into canonical auditor payouts."""
+    if not isinstance(manifest, dict):
+        raise BridgeError("manifest must be an object")
+    raw_digest = manifest.get("digest")
+    raw_manifest_digest = manifest.get("manifest_digest")
+    if (raw_digest is not None and raw_manifest_digest is not None
+            and raw_digest != raw_manifest_digest):
+        raise BridgeError("manifest digest and manifest_digest do not match")
+    manifest_digest = _hex64(
+        raw_digest if raw_digest is not None else raw_manifest_digest,
+        "manifest digest",
+    )
+    if not isinstance(auditor_allocations, Mapping) or not auditor_allocations:
+        raise BridgeError("auditor_allocations must be a non-empty mapping")
+    total_units = (
+        _amount(manifest.get("audit"), "audit", allow_zero=True)
+        + _amount(manifest.get("surcharge"), "surcharge", allow_zero=True)
+    )
+    payloads = []
+    allocated = 0
+    seen_ids = set()
+    seen_accounts = set()
+    for auditor, value in auditor_allocations.items():
+        account = _hex64(auditor, "auditor account")
+        if account in seen_accounts:
+            raise BridgeError("duplicate auditor account")
+        seen_accounts.add(account)
+        amount = _units(value, "auditor allocation")
+        allocated += amount
+        audit_id = derive_audit_id(manifest_digest, account)
+        if audit_id in seen_ids:
+            raise BridgeError("duplicate audit_id")
+        seen_ids.add(audit_id)
+        payloads.append({
+            "manifest_digest": manifest_digest,
+            "audit_id": audit_id,
+            "auditor": account,
+            "amount": amount,
+        })
+    if allocated != total_units:
+        raise BridgeError(
+            f"auditor allocations ({allocated}) do not match audit pool ({total_units})")
     return payloads
 
 
