@@ -28,7 +28,7 @@ def vote(engine: BFTEngine, index: int, block_hash: str,
 
 def setup():
     p = params()
-    chain = Chain.genesis(p, {digest("alice"): 100})
+    chain = Chain.genesis(p, {digest("alice"): 100}, require_signatures=False)
     # height 1 proposer is val1 because (1 + 0) % 4 == 1.
     block = chain.produce_block((), timestamp=1, proposer=p.validators[1])
     engine = BFTEngine(chain_id=7, validators=p.validators)
@@ -78,7 +78,7 @@ def test_cross_round_votes_are_rejected():
 
 def test_proposal_must_come_from_round_proposer():
     p = params()
-    chain = Chain.genesis(p, {digest("alice"): 100})
+    chain = Chain.genesis(p, {digest("alice"): 100}, require_signatures=False)
     wrong = chain.produce_block((), timestamp=1, proposer=p.validators[0])
     engine = BFTEngine(chain_id=7, validators=p.validators)
     engine.start_round(height=1, round=0)

@@ -60,12 +60,12 @@ def test_ledger_root_is_deterministic_and_source_independent():
 
 def test_genesis_and_block_application_are_deterministic():
     alice, bob = digest("alice"), digest("bob")
-    chain = Chain.genesis(params(), {alice: 100})
+    chain = Chain.genesis(params(), {alice: 100}, require_signatures=False)
     block = chain.produce_block(
         (tx(7, alice, bob, 25),), timestamp=1, proposer=params().validators[0])
     assert block.header.height == 1
     assert chain.ledger.balance(bob) == 25
-    other = Chain.genesis(params(), {alice: 100})
+    other = Chain.genesis(params(), {alice: 100}, require_signatures=False)
     other.apply_block(block)
     assert other.head.header.hash_hex() == chain.head.header.hash_hex()
     assert other.ledger.root_hex() == chain.ledger.root_hex()
@@ -73,7 +73,7 @@ def test_genesis_and_block_application_are_deterministic():
 
 def test_chain_rejects_wrong_previous_hash_and_timestamp():
     alice = digest("alice")
-    chain = Chain.genesis(params(), {alice: 100})
+    chain = Chain.genesis(params(), {alice: 100}, require_signatures=False)
     chain.produce_block(
         (tx(7, alice, digest("bob"), 1),), timestamp=1,
         proposer=params().validators[0])
@@ -82,7 +82,7 @@ def test_chain_rejects_wrong_previous_hash_and_timestamp():
     with pytest.raises(ChainError):
         chain.produce_block((), timestamp=2, proposer=digest("not-validator"))
     # A block from another genesis cannot be applied.
-    other = Chain.genesis(params(), {alice: 100})
+    other = Chain.genesis(params(), {alice: 100}, require_signatures=False)
     foreign = other.produce_block((), timestamp=1,
                                   proposer=params().validators[0])
     with pytest.raises(ChainError):
@@ -91,7 +91,7 @@ def test_chain_rejects_wrong_previous_hash_and_timestamp():
 
 def test_chain_rejects_transaction_from_other_chain():
     alice = digest("alice")
-    chain = Chain.genesis(params(), {alice: 100})
+    chain = Chain.genesis(params(), {alice: 100}, require_signatures=False)
     with pytest.raises(ChainError):
         chain.produce_block(
             (tx(8, alice, digest("bob"), 1),), timestamp=1,
@@ -101,7 +101,7 @@ def test_chain_rejects_transaction_from_other_chain():
 def test_chain_rejects_non_validator_proposer_and_wrong_version():
     alice = digest("alice")
     p = params()
-    chain = Chain.genesis(p, {alice: 100})
+    chain = Chain.genesis(p, {alice: 100}, require_signatures=False)
     block = chain.build_block((), timestamp=1, proposer=p.validators[1])
     from dataclasses import replace
     bad_proposer = Block(

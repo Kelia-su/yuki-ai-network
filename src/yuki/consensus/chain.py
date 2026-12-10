@@ -96,7 +96,7 @@ class Chain:
     def __init__(self, params: ChainParams, genesis: Block,
                  balances: Mapping[str, int] | None = None,
                  account_keys: Mapping[str, HybridPublicKey] | None = None,
-                 require_signatures: bool = False) -> None:
+                 require_signatures: bool = True) -> None:
         if genesis.header.height != 0:
             raise ChainError("genesis height must be 0")
         if genesis.header.chain_id != params.chain_id:
@@ -135,7 +135,7 @@ class Chain:
     def genesis(cls, params: ChainParams,
                 balances: Mapping[str, int], *, timestamp: int = 0,
                 account_keys: Mapping[str, HybridPublicKey] | None = None,
-                require_signatures: bool = False) -> "Chain":
+                require_signatures: bool = True) -> "Chain":
         ledger = Ledger(require_signatures=require_signatures)
         for account, amount in balances.items():
             ledger.credit(account, amount,

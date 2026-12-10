@@ -38,7 +38,7 @@ async def scenario(tmp_path) -> None:
     balances = {digest("alice"): 100}
     stores = [str(tmp_path / f"node{i}.db") for i in range(4)]
     nodes = [
-        ConsensusNode(Chain.genesis(p, balances), i, port=0,
+        ConsensusNode(Chain.genesis(p, balances, require_signatures=False), i, port=0,
                       store_path=stores[i])
         for i in range(4)
     ]
@@ -51,7 +51,7 @@ async def scenario(tmp_path) -> None:
             await node.stop()
 
     restarted = [
-        ConsensusNode(Chain.genesis(p, balances), i, port=0,
+        ConsensusNode(Chain.genesis(p, balances, require_signatures=False), i, port=0,
                       store_path=stores[i])
         for i in range(4)
     ]

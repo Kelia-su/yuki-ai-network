@@ -58,6 +58,7 @@ from .settlement import (
 GENESIS_PREVIOUS = "0" * 64
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 NATIVE_BLOCK_VERSION = 3
+SNAPSHOT_RETENTION = 256
 NATIVE_BLOCK_VERSION_V2 = 2
 DOMAIN_NATIVE_BLOCK_V2 = b"YUKI/native/v2/block"
 DOMAIN_NATIVE_BLOCK_SIGN_V2 = b"YUKI/native/v2/block-sign"
@@ -684,6 +685,11 @@ class NativeNode:
             "INSERT OR REPLACE INTO app_snapshots(height, ledger_root, app_hash, snapshot_json) "
             "VALUES(?, ?, ?, ?)",
             (block.height, block.ledger_root, block.app_hash, snapshot_json),
+        )
+        # Bound snapshot growth: keep genesis plus the recent rollback window.
+        conn.execute(
+            "DELETE FROM app_snapshots WHERE height > 0 AND height < ?",
+            (max(1, block.height - SNAPSHOT_RETENTION),),
         )
         return block
 

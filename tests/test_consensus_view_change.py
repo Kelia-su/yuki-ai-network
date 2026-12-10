@@ -31,7 +31,7 @@ def vote(engine: BFTEngine, index: int, block_hash: str, phase: str,
 
 def setup_locked():
     p = params()
-    chain_a = Chain.genesis(p, {digest("alice"): 100})
+    chain_a = Chain.genesis(p, {digest("alice"): 100}, require_signatures=False)
     block_a = chain_a.produce_block((), timestamp=1, proposer=p.validators[1])
     engine = BFTEngine(chain_id=7, validators=p.validators)
     engine.start_round(height=1, round=0)
@@ -59,7 +59,7 @@ def test_polka_is_retained_and_locked_value_can_be_reproposed():
 
 def test_changing_locked_value_requires_valid_round_polka():
     engine, _block_a, _polka, p = setup_locked()
-    chain_b = Chain.genesis(p, {digest("alice"): 100})
+    chain_b = Chain.genesis(p, {digest("alice"): 100}, require_signatures=False)
     block_b = chain_b.produce_block((), timestamp=2, proposer=p.validators[3])
     engine.start_round(height=1, round=2)
     with pytest.raises(BFTError):
@@ -76,7 +76,7 @@ def test_changing_locked_value_requires_valid_round_polka():
 
 def test_polka_round_must_match_valid_round():
     engine, _block_a, _polka, p = setup_locked()
-    chain_b = Chain.genesis(p, {digest("alice"): 100})
+    chain_b = Chain.genesis(p, {digest("alice"): 100}, require_signatures=False)
     block_b = chain_b.produce_block((), timestamp=2, proposer=p.validators[3])
     votes = tuple(vote(engine, i, block_b.header.hash_hex(), "prevote", round_no=1)
                   for i in range(3))

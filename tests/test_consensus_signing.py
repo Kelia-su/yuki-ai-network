@@ -34,7 +34,7 @@ async def scenario() -> None:
     params = ChainParams(chain_id=7, validators=ids)
     alice, bob = digest("alice"), digest("bob")
     nodes = [
-        ConsensusNode(Chain.genesis(params, {alice: 100}), i,
+        ConsensusNode(Chain.genesis(params, {alice: 100}, require_signatures=False), i,
                       key_pair=keys[i], validator_public_keys=validators)
         for i in range(4)
     ]
