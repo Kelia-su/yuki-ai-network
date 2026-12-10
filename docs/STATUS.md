@@ -10,13 +10,13 @@ question does not belong in the second.
 
 
 
-Current baseline: commit `355f555`. The working tree is clean and
+Current baseline: commit `PLACEHOLDER`. The working tree is clean and
 
 `pyflakes src scripts tests` reports nothing.
 
 
 
-Current suite (2026-12-10): **798 passed in 372 seconds**, single-host CPU,
+Current suite (2026-12-10): **800 passed in 329 seconds**, single-host CPU,
 
 temporary files on local D:. CI runs the same command on every push; the last code-bearing
 

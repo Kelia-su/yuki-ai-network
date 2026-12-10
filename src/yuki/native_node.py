@@ -1479,6 +1479,7 @@ class NativeNode:
         assignment_account: bytes,
         allow_unregistered_workers: bool = False,
         require_commitment: bool = True,
+        _pool_selected: bool = False,
     ) -> dict:
         """Create a replica group without creating work or rewards.
 
@@ -1499,6 +1500,10 @@ class NativeNode:
             os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1"
         ):
             raise NativeNodeError("insecure replica test mode is disabled")
+        if not _pool_selected and os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1":
+            raise NativeNodeError(
+                "manual replica roster requires YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE=1; "
+                "use create_replica_group_from_pool in production")
         if isinstance(total_weight, str):
             if not re.fullmatch(r"[0-9]{1,19}", total_weight):
                 raise NativeNodeError("total_weight must be a positive integer <= 2**63 - 1")
@@ -1598,6 +1603,46 @@ class NativeNode:
                      str(quotient + (index < remainder)), worker_key, worker_account))
             return {"coordinate_digest": coordinate_digest, "steps": steps,
                     "slots": len(normalized), "status": "collecting"}
+
+    def create_replica_group_from_pool(
+        self,
+        coordinate_digest: str,
+        *,
+        steps: int,
+        settlement_day: int,
+        window_id: str,
+        slots: list[dict] | None = None,
+        worker_pool: list[dict],
+        replica_count: int,
+        selection_seed: bytes,
+        total_weight: str | int,
+        assignment_account: bytes,
+        allow_unregistered_workers: bool = False,
+        require_commitment: bool = True,
+    ) -> dict:
+        """Select replicas from a registered pool, then create the group."""
+        from .replica_selection import select_replica_workers
+
+        if slots is not None:
+            raise NativeNodeError("pool selection does not accept a manual slot list")
+        selected = select_replica_workers(worker_pool, replica_count, selection_seed)
+        built = []
+        for worker in selected:
+            if not isinstance(worker, dict):
+                raise NativeNodeError("worker_pool entries must be objects")
+            built.append({
+                "account": worker["account"],
+                "worker_public_key": worker["worker_public_key"],
+                "backend_hash": worker["backend_hash"],
+                "commitment": worker["commitment"],
+            })
+        return self.create_replica_group(
+            coordinate_digest, steps=steps, settlement_day=settlement_day,
+            window_id=window_id, slots=built, total_weight=total_weight,
+            assignment_account=assignment_account,
+            allow_unregistered_workers=allow_unregistered_workers,
+            require_commitment=require_commitment, _pool_selected=True,
+        )
 
     def replica_share_plan(self, coordinate_digest: str) -> dict:
         """Return persisted decimal weights and current slot statuses in slot order."""

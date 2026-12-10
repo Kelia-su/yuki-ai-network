@@ -1046,3 +1046,24 @@ def test_evaluate_rejects_backend_hash_mismatch(tmp_path, share_node):
                        checkpoint_sha256="c" * 64, result_digest=digest)
     with pytest.raises(NativeNodeError, match="backend does not match"):
         share_node.evaluate_replica_group(coordinate, [honest, honest])
+
+
+def test_manual_roster_requires_test_mode(monkeypatch, share_node):
+    monkeypatch.delenv("YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE", raising=False)
+    with pytest.raises(NativeNodeError, match="manual replica roster"):
+        share_node.create_replica_group("a" * 64, assignment_account=b"\x11" * 32,
+                                        steps=1, settlement_day=0, window_id="manual",
+                                        slots=_share_slots(2), total_weight=10)
+
+
+def test_pool_selection_creates_group(monkeypatch, share_node):
+    monkeypatch.setenv("YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE", "1")
+    pool = _share_slots(3)
+    result = share_node.create_replica_group_from_pool(
+        "a" * 64, steps=1, settlement_day=0, window_id="pool",
+        worker_pool=pool, replica_count=2, selection_seed=b"pool-seed",
+        total_weight=10, assignment_account=b"\x11" * 32,
+        allow_unregistered_workers=True, require_commitment=False)
+    assert result["slots"] == 2
+    with share_node.store.read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM replica_slots").fetchone()[0] == 2
