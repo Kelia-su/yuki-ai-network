@@ -34,6 +34,7 @@ def _account(value: object) -> bytes:
 @dataclass(frozen=True)
 class ReplicaAssignment:
     work_key: str
+    coordinate_digest: str
     requester: bytes
     account: bytes
     steps: int
@@ -47,6 +48,7 @@ class ReplicaAssignment:
 
     def __post_init__(self) -> None:
         _digest(self.work_key, "work_key")
+        _digest(self.coordinate_digest, "coordinate_digest")
         _account(self.requester)
         _account(self.account)
         if type(self.steps) is not int or self.steps < 1:
@@ -64,6 +66,7 @@ class ReplicaAssignment:
         return {
             "domain": DOMAIN,
             "work_key": self.work_key,
+            "coordinate_digest": self.coordinate_digest,
             "requester": self.requester.hex(),
             "account": self.account.hex(),
             "steps": self.steps,
@@ -94,6 +97,7 @@ class ReplicaAssignment:
             raise ValueError("wrong assignment domain")
         return cls(
             work_key=str(body["work_key"]),
+            coordinate_digest=str(body["coordinate_digest"]),
             requester=bytes.fromhex(str(body["requester"])),
             account=bytes.fromhex(str(body["account"])),
             steps=body["steps"],
@@ -115,7 +119,7 @@ def verify_assignment(
     network: str,
     suite: str,
 ) -> None:
-    if bytes.fromhex(assignment.requester.hex()) != address_commitment(
+    if assignment.requester != address_commitment(
         public_key, network=network, suite=suite
     ):
         raise ValueError("assignment requester does not match signing key")

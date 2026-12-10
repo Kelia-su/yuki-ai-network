@@ -36,6 +36,7 @@ def assignment_setup(tmp_path):
 def _assignment(account: bytes, requester: bytes, **changes) -> ReplicaAssignment:
     values = dict(
         work_key=_digest("work"),
+        coordinate_digest=_digest("coordinate"),
         requester=requester,
         account=account,
         steps=32,
@@ -105,3 +106,39 @@ def test_wrong_requester_key_is_rejected(assignment_setup):
         node.issue_signed_assignment(
             assignment.body(), assignment.sign(requester_key),
             other.public_key.to_bytes())
+
+
+def test_group_is_created_from_signed_assignment(assignment_setup):
+    node, requester_key, requester, account = assignment_setup
+    assignment = _assignment(account, requester)
+    node.issue_signed_assignment(
+        assignment.body(), assignment.sign(requester_key), requester_key.public_key.to_bytes())
+    workers = [HybridKeyPair.generate() for _ in range(2)]
+    worker_accounts = [_register(node, key) for key in workers]
+    for worker, worker_account in zip(workers, worker_accounts):
+        node.enroll_replica_worker(
+            worker_account, worker_public_key=worker.public_key.to_bytes(),
+            backend_hash=_digest("backend"))
+    payouts = [_register(node, HybridKeyPair.generate()) for _ in range(2)]
+    metadata = {
+        worker_account.hex(): {
+            "payout_account": payout,
+            "commitment": _digest("commitment-" + str(index)),
+        }
+        for index, (worker_account, payout) in enumerate(zip(worker_accounts, payouts))
+    }
+    result = node.create_replica_group_from_assignment(
+        assignment.assignment_id, worker_metadata=metadata, replica_count=2,
+        selection_seed=b"assignment-seed", require_commitment=True)
+    assert result["slots"] == 2
+    with node.store.read() as conn:
+        group = conn.execute("SELECT * FROM replica_groups").fetchone()
+        assert group["coordinate_digest"] == assignment.coordinate_digest
+        assert int(group["steps"]) == assignment.steps
+        assert int(group["total_weight"]) == assignment.work_units
+        assert bytes(group["assignment_account"]) == assignment.account
+        assert conn.execute("SELECT status FROM replica_assignment_envelopes").fetchone()[0] == "active"
+    with pytest.raises(NativeNodeError, match="already exists"):
+        node.create_replica_group_from_assignment(
+            assignment.assignment_id, worker_metadata=metadata, replica_count=2,
+            selection_seed=b"assignment-seed", require_commitment=True)

@@ -1507,7 +1507,8 @@ class NativeNode:
                     "work_units, config_digest, corpus_sha256, baseline_digest, layout_digest, "
                     "expires_height, nonce, signature, status, created_height) "
                     "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)",
-                    (assignment.assignment_id, assignment.work_key, assignment.assignment_id,
+                    (assignment.assignment_id, assignment.work_key,
+                     assignment.coordinate_digest,
                      assignment.requester, assignment.account, assignment.steps,
                      str(assignment.work_units), assignment.config_digest,
                      assignment.corpus_sha256, assignment.baseline_digest,
@@ -1697,6 +1698,78 @@ class NativeNode:
                 (account, worker_public_key, backend_hash, int(state["height"])))
             return {"account": account.hex(), "backend_hash": backend_hash,
                     "active": True, "enrolled_height": int(state["height"])}
+
+    def create_replica_group_from_assignment(
+        self,
+        assignment_id: str,
+        *,
+        worker_metadata: dict[str, dict],
+        replica_count: int,
+        selection_seed: bytes,
+        allow_unregistered_workers: bool = False,
+        require_commitment: bool = True,
+    ) -> dict:
+        """Create a group from a stored signed assignment envelope."""
+        with self.store.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM replica_assignment_envelopes WHERE assignment_id=?",
+                (assignment_id,)).fetchone()
+            if row is None:
+                raise NativeNodeError("unknown replica assignment")
+            if str(row["status"]) not in ("issued", "active"):
+                raise NativeNodeError("replica assignment is not consumable")
+            state, registry = self._load(conn)
+            if int(row["expires_height"]) <= int(state["height"]):
+                raise NativeNodeError("replica assignment has expired")
+            if conn.execute(
+                    "SELECT 1 FROM replica_groups WHERE coordinate_digest=?",
+                    (str(row["coordinate_digest"]),)).fetchone() is not None:
+                raise NativeNodeError("replica group already exists for this assignment")
+            try:
+                assignment = ReplicaAssignment(
+                    work_key=str(row["work_key"]),
+                    coordinate_digest=str(row["coordinate_digest"]),
+                    requester=bytes(row["requester"]),
+                    account=bytes(row["account"]),
+                    steps=int(row["steps"]),
+                    work_units=int(row["work_units"]),
+                    config_digest=str(row["config_digest"]),
+                    corpus_sha256=str(row["corpus_sha256"]),
+                    baseline_digest=str(row["baseline_digest"]),
+                    layout_digest=str(row["layout_digest"]),
+                    expires_height=int(row["expires_height"]),
+                    nonce=int(row["nonce"]),
+                )
+                if assignment.assignment_id != assignment_id:
+                    raise ValueError("assignment digest does not match row")
+                if (not registry.exists(assignment.requester)
+                        or registry.is_revoked(assignment.requester)):
+                    raise ValueError("assignment requester is not active")
+                verify_assignment(
+                    assignment, bytes(row["signature"]),
+                    registry.account(assignment.requester).public_key,
+                    network=self.network, suite=SIGNATURE_SUITE)
+            except Exception as exc:  # noqa: BLE001
+                raise NativeNodeError(f"assignment verification failed: {exc}") from exc
+            result = self.create_replica_group_from_registry(
+                assignment.coordinate_digest,
+                steps=assignment.steps,
+                settlement_day=int(state["current_day"]),
+                window_id=assignment.coordinate_digest,
+                replica_count=replica_count,
+                selection_seed=selection_seed,
+                total_weight=assignment.work_units,
+                assignment_account=assignment.account,
+                worker_metadata=worker_metadata,
+                assignment_work_units=assignment.work_units,
+                allow_unregistered_workers=allow_unregistered_workers,
+                require_commitment=require_commitment,
+            )
+            with self.store.transaction() as write_conn:
+                write_conn.execute(
+                    "UPDATE replica_assignment_envelopes SET status='active' "
+                    "WHERE assignment_id=? AND status='issued'", (assignment_id,))
+            return result
 
     def create_replica_group_from_pool(
         self,
