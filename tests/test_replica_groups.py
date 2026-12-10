@@ -1,0 +1,103 @@
+from __future__ import annotations
+import hashlib, pathlib
+import pytest
+from yuki import text_lm, text_work
+from yuki.crypto.hybrid import HybridKeyPair
+from yuki.native_node import NativeNode, NativeNodeError
+
+
+def _evidence(tmp_path):
+    corpus_path = tmp_path / "corpus.txt"
+    corpus_path.write_text("Alice followed the rabbit into the long tunnel. " * 8,
+                           encoding="utf-8")
+    cfg = text_lm.TrainingConfig(context=8, n_layer=1, n_head=1, d_model=8, d_ff=16,
+                                 batch=2, eval_batch=2, precision="float64", seed=11)
+    corpus = text_lm.load_corpus(corpus_path)
+    baseline = tmp_path / "baseline.pt"
+    text_lm.train(corpus, cfg, steps=1, checkpoint_path=baseline, report_path=None,
+                  device="cpu")
+    loaded = text_lm.load_checkpoint(baseline, expected_config=cfg,
+                                     expected_corpus_sha256=corpus.sha256)
+    assignment = text_work.TextWorkAssignment(
+        task_id="replica-group", account=b"\x11" * 32, config=cfg,
+        corpus_sha256=corpus.sha256,
+        baseline_file_sha256=text_lm.checkpoint_sha256(baseline),
+        baseline_weights_digest=str(loaded.payload["weights_digest"]),
+        start_step=1, end_step=2)
+    worker = text_work.run_worker_segment(
+        assignment, baseline_path=baseline, corpus_path=corpus_path,
+        work_dir=tmp_path / "worker")
+    header, delta = text_work.parse_evidence(pathlib.Path(worker.evidence_path).read_bytes())
+    honest = text_work.encode_evidence(
+        assignment, delta=delta,
+        result_checkpoint_sha256=str(header["result_checkpoint_sha256"]),
+        losses=[float(v) for v in header["losses"]])
+    name = sorted(delta)[0]
+    bad = {k: v.copy() for k, v in delta.items()}
+    bad[name] = bad[name] + 6.4e-4
+    tampered = text_work.encode_evidence(
+        assignment, delta=bad,
+        result_checkpoint_sha256=str(header["result_checkpoint_sha256"]),
+        losses=[float(v) for v in header["losses"]])
+    return assignment, honest, tampered
+
+
+def _group(tmp_path, assignment, evidence, *, second=None):
+    node = NativeNode(tmp_path / "node.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    second = second or evidence
+    slots = [
+        {"account": b"\x21" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
+        {"account": b"\x22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64},
+    ]
+    node.create_replica_group(assignment.coordinate_digest, steps=assignment.steps,
+                              settlement_day=0, window_id="replica-window", slots=slots)
+    for index, payload in enumerate((evidence, second)):
+        node.record_replica_reveal(
+            assignment.coordinate_digest, index,
+            evidence_digest=hashlib.sha256(payload).hexdigest(),
+            checkpoint_sha256=hashlib.sha256(b"checkpoint-" + payload).hexdigest(),
+            result_digest=hashlib.sha256(payload).hexdigest())
+    return node
+
+
+def test_replica_group_accepts_agreeing_evidence(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        result = node.evaluate_replica_group(assignment.coordinate_digest,
+                                             [honest, honest])
+        assert result["status"] == "accepted"
+        assert result["audit_mode"] == "replicated"
+        with node.store.read() as conn:
+            assert conn.execute("SELECT status FROM replica_groups").fetchone()["status"] == "accepted"
+    finally:
+        node.store.close()
+
+
+def test_replica_group_disputes_tampered_evidence(tmp_path):
+    assignment, honest, tampered = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest, second=tampered)
+    try:
+        result = node.evaluate_replica_group(assignment.coordinate_digest,
+                                             [honest, tampered])
+        assert result["status"] == "disputed"
+        assert result["audit_mode"] == "pending"
+    finally:
+        node.store.close()
+
+
+def test_replica_group_requires_all_reveals(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = NativeNode(tmp_path / "node.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    try:
+        node.create_replica_group(
+            assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
+            window_id="incomplete",
+            slots=[{"account": b"\x21" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
+                   {"account": b"\x22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64}])
+        with pytest.raises(NativeNodeError):
+            node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
+    finally:
+        node.store.close()

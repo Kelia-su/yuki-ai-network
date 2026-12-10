@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -127,8 +127,33 @@ CREATE TABLE IF NOT EXISTS works (
     accepted_height INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('audited', 'reverted', 'pending_review')),
     audit_mode TEXT NOT NULL DEFAULT 'replayed'
-        CHECK (audit_mode IN ('replayed', 'trusted', 'pending')),
+        CHECK (audit_mode IN ('replayed', 'replicated', 'trusted', 'pending')),
     pool TEXT NOT NULL DEFAULT 'training' CHECK (pool IN ('training', 'deployment'))
+);
+
+CREATE TABLE IF NOT EXISTS replica_groups (
+    coordinate_digest TEXT PRIMARY KEY,
+    steps INTEGER NOT NULL,
+    slot_count INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('collecting', 'revealing', 'accepted', 'disputed', 'arbitrated')),
+    verdict_json TEXT,
+    created_height INTEGER NOT NULL,
+    settlement_day INTEGER NOT NULL,
+    window_id TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS replica_slots (
+    coordinate_digest TEXT NOT NULL REFERENCES replica_groups(coordinate_digest),
+    slot INTEGER NOT NULL,
+    account BLOB NOT NULL,
+    backend_hash TEXT NOT NULL,
+    commitment TEXT NOT NULL,
+    evidence_digest TEXT NOT NULL,
+    checkpoint_sha256 TEXT NOT NULL,
+    result_digest TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('committed', 'revealed', 'accepted', 'outlier', 'missed')),
+    PRIMARY KEY (coordinate_digest, slot),
+    UNIQUE (coordinate_digest, account)
 );
 
 CREATE TABLE IF NOT EXISTS settlement_windows (
@@ -716,6 +741,64 @@ class NodeStore:
             )
 
     @classmethod
+    def _migrate_to_16(cls, conn: sqlite3.Connection) -> None:
+        """Version 16: replica groups and replicated audit mode."""
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'works'"
+        ).fetchone()
+        works_sql = "" if row is None else (row["sql"] or "")
+        if "'replicated'" not in works_sql:
+            conn.execute(
+                "CREATE TABLE works_rebuild ("
+                "work_id TEXT PRIMARY KEY, "
+                "assignment_key TEXT NOT NULL UNIQUE, "
+                "task_id TEXT NOT NULL REFERENCES tasks(task_id), "
+                "account BLOB NOT NULL, weight TEXT NOT NULL, "
+                "result_digest TEXT NOT NULL, audit_digest TEXT NOT NULL, "
+                "settlement_day INTEGER NOT NULL, window_id TEXT NOT NULL, "
+                "accepted_height INTEGER NOT NULL, "
+                "status TEXT NOT NULL CHECK (status IN "
+                "('audited', 'reverted', 'pending_review')), "
+                "audit_mode TEXT NOT NULL DEFAULT 'replayed' "
+                "CHECK (audit_mode IN ('replayed', 'replicated', 'trusted', 'pending')), "
+                "pool TEXT NOT NULL DEFAULT 'training' "
+                "CHECK (pool IN ('training', 'deployment')))"
+            )
+            conn.execute(
+                "INSERT INTO works_rebuild SELECT work_id, assignment_key, task_id, "
+                "account, weight, result_digest, audit_digest, settlement_day, window_id, "
+                "accepted_height, status, audit_mode, pool FROM works"
+            )
+            conn.execute("DROP TABLE works")
+            conn.execute("ALTER TABLE works_rebuild RENAME TO works")
+            conn.execute("CREATE INDEX IF NOT EXISTS ix_works_task ON works(task_id)")
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS replica_groups (
+                coordinate_digest TEXT PRIMARY KEY,
+                steps INTEGER NOT NULL,
+                slot_count INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('collecting', 'revealing', 'accepted', 'disputed', 'arbitrated')),
+                verdict_json TEXT,
+                created_height INTEGER NOT NULL,
+                settlement_day INTEGER NOT NULL,
+                window_id TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS replica_slots (
+                coordinate_digest TEXT NOT NULL REFERENCES replica_groups(coordinate_digest),
+                slot INTEGER NOT NULL,
+                account BLOB NOT NULL,
+                backend_hash TEXT NOT NULL,
+                commitment TEXT NOT NULL,
+                evidence_digest TEXT NOT NULL,
+                checkpoint_sha256 TEXT NOT NULL,
+                result_digest TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('committed', 'revealed', 'accepted', 'outlier', 'missed')),
+                PRIMARY KEY (coordinate_digest, slot),
+                UNIQUE (coordinate_digest, account)
+            );
+        """)
+
+    @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
         steps = {2: cls._migrate_to_2, 3: cls._migrate_to_3, 4: cls._migrate_to_4,
@@ -723,7 +806,8 @@ class NodeStore:
                  8: cls._migrate_to_8, 9: cls._migrate_to_9,
                  10: cls._migrate_to_10, 11: cls._migrate_to_11,
                  12: cls._migrate_to_12, 13: cls._migrate_to_13,
-                 14: cls._migrate_to_14, 15: cls._migrate_to_15}
+                 14: cls._migrate_to_14, 15: cls._migrate_to_15,
+                     16: cls._migrate_to_16}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1

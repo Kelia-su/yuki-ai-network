@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Iterable
 
-from . import CHAIN_ID, canonical, issuance, native_state, units
+from . import CHAIN_ID, canonical, issuance, native_state, replication, units
 from .anchors import EMPTY_MODEL_ROOT
 from .audit_economy import AUDIT_CU_RATE, audit_cu, split_audit_payment
 from .accounts import AccountRegistry, BadNonce, TransferEnvelope
@@ -1460,6 +1460,176 @@ class NativeNode:
                 "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)
             ).fetchone()
             return self._work_dict(row)
+
+    def create_replica_group(
+        self,
+        coordinate_digest: str,
+        *,
+        steps: int,
+        settlement_day: int,
+        window_id: str,
+        slots: list[dict],
+    ) -> dict:
+        """Create a heterogeneous replica group (no reward is created here)."""
+        if not _HEX64.fullmatch(str(coordinate_digest)):
+            raise NativeNodeError("coordinate_digest must be 64 lowercase hex")
+        if isinstance(steps, bool) or not isinstance(steps, int) or not 1 <= steps <= 64:
+            raise NativeNodeError("replica steps must be in [1, 64]")
+        if not isinstance(settlement_day, int) or isinstance(settlement_day, bool) or settlement_day < 0:
+            raise NativeNodeError("settlement_day must be a non-negative integer")
+        if not isinstance(window_id, str) or not window_id or len(window_id) > 128:
+            raise NativeNodeError("window_id is required")
+        if not isinstance(slots, list) or not 2 <= len(slots) <= 8:
+            raise NativeNodeError("a replica group needs 2..8 slots")
+        accounts = set()
+        normalized = []
+        for index, slot in enumerate(slots):
+            if not isinstance(slot, dict):
+                raise NativeNodeError("replica slot must be an object")
+            account = slot.get("account")
+            backend = slot.get("backend_hash")
+            commitment = slot.get("commitment")
+            if not isinstance(account, bytes) or len(account) != 32:
+                raise NativeNodeError(f"slot {index} account must be 32 bytes")
+            if not isinstance(backend, str) or not _HEX64.fullmatch(backend):
+                raise NativeNodeError(f"slot {index} backend_hash must be 64 hex")
+            if not isinstance(commitment, str) or not _HEX64.fullmatch(commitment):
+                raise NativeNodeError(f"slot {index} commitment must be 64 hex")
+            if account in accounts:
+                raise NativeNodeError("replica accounts must be distinct")
+            accounts.add(account)
+            normalized.append((index, account, backend, commitment))
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            if settlement_day > int(state["current_day"]):
+                raise NativeNodeError("settlement day is in the future of the test clock")
+            if conn.execute("SELECT 1 FROM replica_groups WHERE coordinate_digest=?",
+                            (coordinate_digest,)).fetchone():
+                raise NativeNodeError("replica group already exists")
+            if conn.execute(
+                    "SELECT 1 FROM sealed_windows WHERE day=? AND window_id=?",
+                    (settlement_day, window_id)).fetchone():
+                raise NativeNodeError("settlement window is sealed")
+            conn.execute(
+                "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, "
+                "status, verdict_json, created_height, settlement_day, window_id) "
+                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?)",
+                (coordinate_digest, steps, len(normalized), int(state["height"]),
+                 settlement_day, window_id))
+            for index, account, backend, commitment in normalized:
+                conn.execute(
+                    "INSERT INTO replica_slots(coordinate_digest, slot, account, "
+                    "backend_hash, commitment, evidence_digest, checkpoint_sha256, "
+                    "result_digest, status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'committed')",
+                    (coordinate_digest, index, account, backend, commitment, "", "", ""))
+            return {"coordinate_digest": coordinate_digest, "steps": steps,
+                    "slots": len(normalized), "status": "collecting"}
+
+    def record_replica_reveal(
+        self,
+        coordinate_digest: str,
+        slot: int,
+        *,
+        evidence_digest: str,
+        checkpoint_sha256: str,
+        result_digest: str,
+    ) -> dict:
+        """Record digests after revealing a committed replica result."""
+        for label, value in (
+                ("evidence_digest", evidence_digest),
+                ("checkpoint_sha256", checkpoint_sha256),
+                ("result_digest", result_digest)):
+            if not isinstance(value, str) or not _HEX64.fullmatch(value):
+                raise NativeNodeError(f"{label} must be 64 lowercase hex")
+        with self.store.transaction() as conn:
+            group = conn.execute(
+                "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            if str(group["status"]) not in ("collecting", "revealing"):
+                raise NativeNodeError("replica group is not collecting reveals")
+            slot_row = conn.execute(
+                "SELECT * FROM replica_slots WHERE coordinate_digest=? AND slot=?",
+                (coordinate_digest, slot)).fetchone()
+            if slot_row is None:
+                raise NativeNodeError("unknown replica slot")
+            if str(slot_row["status"]) == "revealed":
+                if (str(slot_row["evidence_digest"]) == evidence_digest
+                        and str(slot_row["checkpoint_sha256"]) == checkpoint_sha256
+                        and str(slot_row["result_digest"]) == result_digest):
+                    return {"coordinate_digest": coordinate_digest, "slot": slot,
+                            "status": "revealed", "idempotent": True}
+                raise NativeNodeError("replica slot already revealed different bytes")
+            conn.execute(
+                "UPDATE replica_slots SET evidence_digest=?, checkpoint_sha256=?, "
+                "result_digest=?, status='revealed' WHERE coordinate_digest=? AND slot=?",
+                (evidence_digest, checkpoint_sha256, result_digest,
+                 coordinate_digest, slot))
+            revealed = conn.execute(
+                "SELECT COUNT(*) AS n FROM replica_slots WHERE coordinate_digest=? "
+                "AND status='revealed'", (coordinate_digest,)).fetchone()["n"]
+            if int(revealed) == int(group["slot_count"]):
+                conn.execute("UPDATE replica_groups SET status='revealing' "
+                             "WHERE coordinate_digest=?", (coordinate_digest,))
+            return {"coordinate_digest": coordinate_digest, "slot": slot,
+                    "status": "revealed", "idempotent": False}
+
+    def evaluate_replica_group(self, coordinate_digest: str,
+                               evidences: list[bytes], *, spot_check_rate: float = 0.0,
+                               seed: bytes = b"") -> dict:
+        """Compare replica evidence; no work or reward is written by this step."""
+        if not isinstance(evidences, list) or not all(isinstance(e, bytes) for e in evidences):
+            raise NativeNodeError("evidences must be a list of bytes")
+        if not 0.0 <= spot_check_rate <= 1.0:
+            raise NativeNodeError("spot_check_rate must be in [0, 1]")
+        with self.store.transaction() as conn:
+            group = conn.execute(
+                "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            if str(group["status"]) not in ("revealing", "accepted", "disputed"):
+                raise NativeNodeError("replica group is not ready for comparison")
+            slots = conn.execute(
+                "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
+                (coordinate_digest,)).fetchall()
+            if any(str(slot["status"]) != "revealed" for slot in slots):
+                raise NativeNodeError("all replica slots must be revealed")
+            if len(evidences) != len(slots):
+                raise NativeNodeError("evidence count does not match replica slots")
+            try:
+                verdict = replication.compare_replicas(
+                    evidences, atol=replication.tolerance_for_steps(
+                        int(group["steps"]))["atol"])
+            except replication.ReplicationError as exc:
+                raise NativeNodeError(f"replica comparison failed: {exc}") from exc
+            accepted = bool(verdict.agree)
+            if accepted and spot_check_rate > 0:
+                from .replica_protocol import spot_check_selected
+                if spot_check_selected(coordinate_digest, spot_check_rate, seed):
+                    accepted = False
+                    verdict_dict = verdict.to_dict()
+                    verdict_dict["spot_check"] = True
+                    status = "disputed"
+                else:
+                    verdict_dict = verdict.to_dict()
+                    status = "accepted"
+            else:
+                verdict_dict = verdict.to_dict()
+                status = "accepted" if accepted else "disputed"
+            conn.execute(
+                "UPDATE replica_groups SET status=?, verdict_json=? WHERE coordinate_digest=?",
+                (status, json.dumps(verdict_dict, sort_keys=True), coordinate_digest))
+            for index, slot in enumerate(slots):
+                slot_status = ("accepted" if accepted else
+                               "outlier" if verdict.outlier == index else "revealed")
+                conn.execute(
+                    "UPDATE replica_slots SET status=? WHERE coordinate_digest=? AND slot=?",
+                    (slot_status, coordinate_digest, int(slot["slot"])))
+            return {"coordinate_digest": coordinate_digest, "status": status,
+                    "audit_mode": "replicated" if status == "accepted" else "pending",
+                    "verdict": verdict_dict}
 
     @staticmethod
     def _work_dict(row: sqlite3.Row) -> dict:
