@@ -17,8 +17,8 @@ calibration, OCSP, automated PKI, and multi-region orchestration.
 
 ## Evidence bundle
 
-- Commit under review: `44bef28` (or the later CRL commit).
-- Full suite: 800 tests before the CRL change.
+- Commit under review: `834c481`.
+- Full suite: 813 tests.
 - Replica tests: `tests/test_replica_groups.py`, `test_replica_http.py`,
   `test_replica_server.py`, `test_replica_selection.py`.
 - Config tests: `tests/test_production_config.py`.
@@ -51,15 +51,16 @@ calibration, OCSP, automated PKI, and multi-region orchestration.
 
 ## Known limitations to state in the report
 
-- No OCSP, no automated CRL reload.
+- No OCSP; CRL is the sole revocation signal.
 - No independent external audit yet; this package is input to one.
 - No production BFT execution.
-- Sybil resistance is policy + minimum sampling, not a cryptographic guarantee.
-- Real dual-host mTLS run used the explicit insecure test mode for synthetic
-  commitments; the secure commitment path is covered by unit tests but should
-  be included in the reviewer's deployment test.
-- `create_replica_group` manual rosters require the insecure test-mode gate;
-  production must use `create_replica_group_from_pool`.
+- Sybil resistance is policy + enrollment + minimum sampling, not a
+  cryptographic guarantee.
+- Internal audit found five P1s; P1-2 (caller seed) is fixed, P1-3 is partial,
+  P1-4/P1-5 are partially bound, P1-1 enrollment still lacks Sybil resistance.
+  These are not external-audit replacements.
+- Manual rosters require the insecure test-mode gate; production should use
+  `create_replica_group_from_registry` over persistent worker enrollment.
 
 ## Reproduction commands
 

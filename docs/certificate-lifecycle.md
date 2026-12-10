@@ -74,6 +74,6 @@ Run `scripts/check_production_config.py` before starting the adapter.
 ## Remaining gaps
 
 - OCSP is not implemented.
-- No automated CRL reload.
+- No automated CRL publication or scheduling.
 - No automated certificate issuance/rotation.
 - No HSM integration.

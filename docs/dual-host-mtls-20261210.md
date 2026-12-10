@@ -37,8 +37,11 @@ treasury 0.1
 - `X:\Yuki\trials\dual_mtls\host_e2e.py`
 - `X:\Yuki\trials\dual_mtls\remote_worker.py`
 
-The test used the explicit insecure test mode for synthetic commitments; the
-secure commitment path is covered separately by `test_commit_required_group_accepts_valid_evidence_nonce`.
+An earlier run used the explicit insecure test mode for synthetic commitments.
+A later secure run used real commitment/evidence, assignment work_units 32768,
+and no insecure mode; it produced replicated works 16384/16384 and the same
+4.7/4.7 seal. The secure path is also covered by
+`test_commit_required_group_accepts_valid_evidence_nonce`.
 The mTLS server and certificate checks are covered by `tests/test_replica_server.py`.
 
 ## Remaining deployment work

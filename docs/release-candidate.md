@@ -4,7 +4,7 @@ Status: **release candidate, not a production mainnet**.
 
 ## Verified in this candidate
 
-- 798-test full suite.
+- 813-test full suite.
 - Real RTX 3070 + RTX 5060 evidence: replicated compare, worker signature,
   assignment-account/backend binding, finality, replicated works, seal.
 - mTLS replica transport with client certificate OU authorization and CRL
@@ -23,6 +23,7 @@ YUKI_REPLICA_SPOT_CHECK_RATE=0.001   # or higher
 YUKI_REPLICA_TLS_CERT=/path/server.crt
 YUKI_REPLICA_TLS_KEY=/path/server.key
 YUKI_REPLICA_TLS_CLIENT_CA=/path/client-ca.crt
+YUKI_REPLICA_TLS_CRL=/path/client.crl.pem
 ```
 
 `YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE` must be absent.
@@ -56,16 +57,15 @@ lifecycle management.
 `src/yuki/replica_selection.py` provides deterministic selection from a
 registered worker pool using a public seed. It rejects duplicate identities and
 insufficient pools. Operators should use it instead of hand-picking all slots.
-It is a policy primitive; `create_replica_group` still accepts slot rosters, so
-deployment must enforce the roster policy operationally.
+`create_replica_group_from_registry` selects from persistent worker enrollment;
+the caller supplies commitment/payout metadata for selected workers, not the
+roster. Manual rosters remain an explicit insecure-test-mode path.
 
 ## Not done
 
 - OCSP/CRL and automated certificate rotation.
 - Independent external security audit.
-- Multi-host end-to-end deployment with the mTLS server.
-- Enforcement that callers use the selection policy rather than hand-picked
-  rosters.
+- Production multi-host orchestration (service supervision, firewall, PKI).
 - Full bond economics calibrated to risk.
 - Sybil resistance beyond policy + minimum spot-check.
 - A production-native BFT execution path.
