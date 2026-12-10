@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ssl
 import json
 from .. import canonical
 from dataclasses import dataclass, field, replace
@@ -99,6 +100,20 @@ class ConsensusNode:
             if not self.p2p_require_tls_identity:
                 raise NodeError(
                     "production consensus requires mTLS certificate identity")
+            for label, context in (("server", self.p2p_ssl_context),
+                                   ("client", self.p2p_client_ssl_context)):
+                if not isinstance(context, ssl.SSLContext):
+                    raise NodeError(
+                        f"{label} TLS context must be an ssl.SSLContext")
+                if context.verify_mode != ssl.CERT_REQUIRED:
+                    raise NodeError(
+                        f"{label} TLS context must require certificates")
+                if context.minimum_version < ssl.TLSVersion.TLSv1_2:
+                    raise NodeError(
+                        f"{label} TLS context must require TLS 1.2+")
+            if self.key_pair is None or not self.validator_public_keys:
+                raise NodeError(
+                    "production consensus requires hybrid validator signatures")
         self._hybrid = self.key_pair is not None
         if self._hybrid:
             if self.validator_public_keys is None:
@@ -219,8 +234,12 @@ class ConsensusNode:
         for node_id, (host, port) in self.peers.items():
             if node_id == self.node_id:
                 continue
-            client = P2PClient(host, port, node_id=self.node_id,
-                               ssl_context=self.p2p_client_ssl_context)
+            fingerprint = (self.p2p_cert_fingerprints or {}).get(node_id)
+            client = P2PClient(
+                host, port, node_id=self.node_id,
+                ssl_context=self.p2p_client_ssl_context,
+                expected_peer_id=node_id,
+                expected_cert_fingerprint=fingerprint)
             self._clients[node_id] = client
             try:
                 await client.request({"type": "HELLO", "height": self.chain.head.header.height})

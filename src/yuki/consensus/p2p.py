@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import ssl
 import uuid
@@ -251,12 +252,17 @@ class P2PClient:
 
     def __init__(self, host: str, port: int, *, node_id: str,
                  timeout: float = 5.0,
-                 ssl_context: ssl.SSLContext | None = None) -> None:
+                 ssl_context: ssl.SSLContext | None = None,
+                 expected_peer_id: str | None = None,
+                 expected_cert_fingerprint: str | None = None) -> None:
         self.host = host
         self.port = port
         self.node_id = node_id
         self.timeout = timeout
         self.ssl_context = ssl_context
+        self.expected_peer_id = expected_peer_id
+        self.expected_cert_fingerprint = (
+            expected_cert_fingerprint.lower() if expected_cert_fingerprint else None)
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
@@ -267,6 +273,23 @@ class P2PClient:
         self._reader, self._writer = await asyncio.wait_for(
             asyncio.open_connection(
                 self.host, self.port, ssl=self.ssl_context), timeout=self.timeout)
+        if self.ssl_context is not None and (
+                self.expected_peer_id is not None
+                or self.expected_cert_fingerprint is not None):
+            ssl_object = self._writer.get_extra_info("ssl_object")
+            cert = ssl_object.getpeercert() if ssl_object is not None else None
+            der = ssl_object.getpeercert(binary_form=True) if ssl_object is not None else None
+            identity = validator_identity_from_cert(cert)
+            fingerprint = certificate_fingerprint(der)
+            if (self.expected_peer_id is not None
+                    and identity != self.expected_peer_id):
+                await self._reset_locked()
+                raise P2PError("server certificate identity mismatch")
+            if (self.expected_cert_fingerprint is not None
+                    and (fingerprint is None or not hmac.compare_digest(
+                        fingerprint, self.expected_cert_fingerprint))):
+                await self._reset_locked()
+                raise P2PError("server certificate fingerprint mismatch")
 
     async def request(self, message: Message) -> Message:
         async with self._lock:
