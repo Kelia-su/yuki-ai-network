@@ -50,6 +50,7 @@ from .crypto.hybrid import (
 )
 from .node_store import NodeStore
 from . import replica_protocol
+from .replica_assignment import ReplicaAssignment, verify_assignment
 from .replica_protocol import make_commitment
 from .settlement import (
     APPEAL_WINDOW_DAYS,
@@ -1466,6 +1467,58 @@ class NativeNode:
                 "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)
             ).fetchone()
             return self._work_dict(row)
+
+    def issue_signed_assignment(self, body: dict, signature: bytes,
+                                requester_public_key: bytes) -> dict:
+        """Verify and persist a signed replica assignment envelope."""
+        try:
+            assignment = ReplicaAssignment.from_body(body)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise NativeNodeError(f"invalid replica assignment: {exc}") from exc
+        if not isinstance(signature, bytes) or not isinstance(requester_public_key, bytes):
+            raise NativeNodeError("assignment signature/key must be bytes")
+        try:
+            verify_assignment(
+                assignment, signature, HybridPublicKey.from_bytes(requester_public_key),
+                network=self.network, suite=SIGNATURE_SUITE)
+        except Exception as exc:  # noqa: BLE001 - auth failure is a refusal
+            raise NativeNodeError(f"assignment signature rejected: {exc}") from exc
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            height = int(state["height"])
+            if assignment.expires_height <= height:
+                raise NativeNodeError("replica assignment has expired")
+            if not registry.exists(assignment.requester):
+                raise NativeNodeError("assignment requester is not registered")
+            if registry.is_revoked(assignment.requester):
+                raise NativeNodeError("assignment requester is revoked")
+            if registry.account(assignment.requester).public_key.to_bytes() != requester_public_key:
+                raise NativeNodeError("assignment requester key does not match the active key")
+            if not registry.exists(assignment.account):
+                raise NativeNodeError("assignment account is not registered")
+            if conn.execute(
+                    "SELECT 1 FROM replica_assignment_envelopes WHERE work_key=?",
+                    (assignment.work_key,)).fetchone() is not None:
+                raise NativeNodeError("assignment work_key is already issued")
+            try:
+                conn.execute(
+                    "INSERT INTO replica_assignment_envelopes("
+                    "assignment_id, work_key, coordinate_digest, requester, account, steps, "
+                    "work_units, config_digest, corpus_sha256, baseline_digest, layout_digest, "
+                    "expires_height, nonce, signature, status, created_height) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)",
+                    (assignment.assignment_id, assignment.work_key, assignment.assignment_id,
+                     assignment.requester, assignment.account, assignment.steps,
+                     str(assignment.work_units), assignment.config_digest,
+                     assignment.corpus_sha256, assignment.baseline_digest,
+                     assignment.layout_digest, assignment.expires_height, assignment.nonce,
+                     signature, height))
+            except sqlite3.IntegrityError as exc:
+                raise NativeNodeError("assignment_id or work_key already exists") from exc
+            return {"assignment_id": assignment.assignment_id,
+                    "coordinate_digest": assignment.assignment_id,
+                    "work_key": assignment.work_key, "status": "issued",
+                    "steps": assignment.steps, "work_units": assignment.work_units}
 
     def create_replica_group(
         self,

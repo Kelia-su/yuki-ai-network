@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -182,6 +182,27 @@ CREATE TABLE IF NOT EXISTS replica_assignments (
     steps INTEGER NOT NULL,
     work_units TEXT NOT NULL,
     bound_height INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS replica_assignment_envelopes (
+    assignment_id TEXT PRIMARY KEY,
+    work_key TEXT NOT NULL UNIQUE,
+    coordinate_digest TEXT NOT NULL UNIQUE,
+    requester BLOB NOT NULL,
+    account BLOB NOT NULL,
+    steps INTEGER NOT NULL,
+    work_units TEXT NOT NULL,
+    config_digest TEXT NOT NULL,
+    corpus_sha256 TEXT NOT NULL,
+    baseline_digest TEXT NOT NULL,
+    layout_digest TEXT NOT NULL,
+    expires_height INTEGER NOT NULL,
+    nonce INTEGER NOT NULL,
+    signature BLOB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'issued'
+        CHECK (status IN ('issued', 'active', 'settled', 'expired')),
+    created_height INTEGER NOT NULL,
+    settled_height INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS replica_challenges (
@@ -968,6 +989,32 @@ class NodeStore:
             );
         """)
 
+    @staticmethod
+    def _migrate_to_27(conn: sqlite3.Connection) -> None:
+        """Version 27: signed replica assignment envelopes."""
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS replica_assignment_envelopes (
+                assignment_id TEXT PRIMARY KEY,
+                work_key TEXT NOT NULL UNIQUE,
+                coordinate_digest TEXT NOT NULL UNIQUE,
+                requester BLOB NOT NULL,
+                account BLOB NOT NULL,
+                steps INTEGER NOT NULL,
+                work_units TEXT NOT NULL,
+                config_digest TEXT NOT NULL,
+                corpus_sha256 TEXT NOT NULL,
+                baseline_digest TEXT NOT NULL,
+                layout_digest TEXT NOT NULL,
+                expires_height INTEGER NOT NULL,
+                nonce INTEGER NOT NULL,
+                signature BLOB NOT NULL,
+                status TEXT NOT NULL DEFAULT 'issued'
+                    CHECK (status IN ('issued', 'active', 'settled', 'expired')),
+                created_height INTEGER NOT NULL,
+                settled_height INTEGER
+            );
+        """)
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -981,7 +1028,8 @@ class NodeStore:
                  18: cls._migrate_to_18, 19: cls._migrate_to_19,
                  20: cls._migrate_to_20, 21: cls._migrate_to_21,
                  22: cls._migrate_to_22, 23: cls._migrate_to_23,
-                 24: cls._migrate_to_24, 25: cls._migrate_to_25, 26: cls._migrate_to_26}
+                 24: cls._migrate_to_24, 25: cls._migrate_to_25, 26: cls._migrate_to_26,
+                 27: cls._migrate_to_27}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -1048,6 +1096,7 @@ class NodeStore:
             self._migrate_to_24(conn)
             self._migrate_to_25(conn)
             self._migrate_to_26(conn)
+            self._migrate_to_27(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
