@@ -144,10 +144,10 @@ Genesis is v4.
 
 Do not call this a live decentralized network or production-ready consensus.
 The independent final review still blocks production on TLS/peer authentication
-and the remaining prototype/native integration boundaries. Proposal
-round binding, locked-value reproposal, timestamp-step bounds, self-vote
-recovery filtering, mempool cleanup and f+1 round-change thresholds were fixed
-in the latest hardening pass. Signed
+and the remaining prototype/native integration boundaries. Proposal round binding, locked-value reproposal, timestamp-step bounds,
+self-vote recovery filtering, mempool cleanup, f+1 round-change thresholds and
+v4 reward-ref validation were fixed in the latest hardening pass. TLS is
+supported but not enforced; mTLS identity binding is still pending. Signed
 transactions are now the `Chain` default; app snapshots keep a genesis plus
 bounded recent rollback window. Locking happens at the 2/3 prevote Polka,
 signed vote/lock high-water state is restored on restart, locked values can be

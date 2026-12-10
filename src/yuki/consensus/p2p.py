@@ -85,7 +85,8 @@ class P2PServer:
         if self._server is not None:
             raise P2PError("server already started")
         self._server = await asyncio.start_server(
-            self._handle, self.host, self.port, ssl=self.ssl_context)
+            self._handle, self.host, self.port, ssl=self.ssl_context,
+            ssl_handshake_timeout=10.0 if self.ssl_context else None)
         sockets = self._server.sockets or []
         if sockets:
             self.port = int(sockets[0].getsockname()[1])
@@ -131,6 +132,10 @@ class P2PServer:
                 message = await asyncio.wait_for(
                     read_frame(reader), timeout=self.read_timeout)
                 peer = message.get("node_id")
+                if self.allowed_node_ids is not None and (
+                        not isinstance(peer, str)
+                        or peer not in self.allowed_node_ids):
+                    return
                 if isinstance(peer, str) and peer:
                     if (self.allowed_node_ids is not None
                             and peer not in self.allowed_node_ids):

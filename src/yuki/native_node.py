@@ -207,8 +207,17 @@ class NativeBlock:
                 self.ledger_root, self.model_root, self.params_hash)
             if self.app_hash != expected:
                 raise BlockValidationError("v3 app_hash does not match commitments")
+            if self.version >= NATIVE_BLOCK_VERSION:
+                if any(not isinstance(item, str) or not _HEX64.fullmatch(item)
+                       for item in self.reward_refs):
+                    raise BlockValidationError(
+                        "v4 reward_refs must be 64 lowercase hex")
+                if len(set(self.reward_refs)) != len(self.reward_refs):
+                    raise BlockValidationError("v4 reward_refs contain duplicates")
+            elif self.reward_refs:
+                raise BlockValidationError("pre-v4 block must not carry reward_refs")
         elif any((self.ledger_root, self.model_root,
-                  self.params_hash, self.app_hash)):
+                  self.params_hash, self.app_hash, self.reward_refs)):
             raise BlockValidationError("v2 block must not carry v3 commitments")
         if len(set(self.txids)) != len(self.txids):
             raise BlockValidationError("block contains duplicate transaction ids")
@@ -592,6 +601,7 @@ class NativeNode:
             raise BlockValidationError("canonical chain is empty")
         previous_hash = GENESIS_PREVIOUS
         seen_v3 = False
+        seen_v4 = False
         for expected, row in enumerate(rows):
             if int(row["height"]) != expected:
                 raise BlockValidationError("canonical block heights are not contiguous")
@@ -634,7 +644,9 @@ class NativeNode:
                     raise BlockValidationError(
                         f"block {expected} v3 params_hash mismatch")
                 seen_v3 = True
-            elif seen_v3:
+                if block.version >= NATIVE_BLOCK_VERSION:
+                    seen_v4 = True
+            elif seen_v4 or seen_v3:
                 raise BlockValidationError(
                     f"block {expected} downgrades a v3 chain to v2")
             if block.previous_hash != previous_hash:
@@ -2524,6 +2536,7 @@ class NativeNode:
                 "AND frozen_height IS NOT NULL AND frozen_height <= ? ORDER BY id",
                 (height - CONFIRMATIONS,),
             ).fetchall() if bytes(row["account"]) not in banned]
+            due.sort(key=lambda row: str(row["work_id"]))
             for reward in due:
                 registry.mint(
                     bytes(reward["account"]),
