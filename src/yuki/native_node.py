@@ -49,6 +49,7 @@ from .crypto.hybrid import (
     verify,
 )
 from .node_store import NodeStore
+from . import replica_protocol
 from .replica_protocol import make_commitment
 from .settlement import (
     APPEAL_WINDOW_DAYS,
@@ -1688,6 +1689,11 @@ class NativeNode:
                     raise NativeNodeError("replica evidence belongs to another assignment account")
                 if header.get("coordinate_digest") != coordinate_digest:
                     raise NativeNodeError("replica evidence belongs to another coordinate")
+                backend = header.get("backend")
+                if not isinstance(backend, dict):
+                    raise NativeNodeError("replica evidence has no backend fingerprint")
+                if hashlib.sha256(canonical.canonical_json(backend)).hexdigest() != str(slot_row["backend_hash"]):
+                    raise NativeNodeError("replica evidence backend does not match the slot")
                 if header.get("result_checkpoint_sha256") != checkpoint_sha256:
                     raise NativeNodeError("replica evidence checkpoint does not match the signed checkpoint")
                 expected = make_commitment(bytes(slot_row["account"]).hex(),
@@ -1749,7 +1755,7 @@ class NativeNode:
                 raise NativeNodeError("replica group has no assignment account (legacy group)")
             if group["finalized_height"] is not None:
                 raise NativeNodeError("replica group is already finalized")
-            if str(group["status"]) not in ("revealing", "accepted", "disputed"):
+            if str(group["status"]) != "revealing":
                 raise NativeNodeError("replica group is not ready for comparison")
             slots = conn.execute(
                 "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
@@ -1763,13 +1769,27 @@ class NativeNode:
                 if hashlib.sha256(evidence).hexdigest() != str(slot["evidence_digest"]):
                     raise NativeNodeError("evidence bytes do not match the signed digest")
                 try:
-                    header, _ = text_work.parse_evidence(evidence)
+                    header, delta = text_work.parse_evidence(evidence)
                 except Exception as exc:
                     raise NativeNodeError(f"replica evidence is malformed: {exc}") from exc
                 if header.get("account") != bytes(group["assignment_account"]).hex():
                     raise NativeNodeError("replica evidence belongs to another assignment account")
                 if str(header.get("coordinate_digest")) != coordinate_digest:
                     raise NativeNodeError("replica evidence belongs to another coordinate")
+                backend = header.get("backend")
+                if not isinstance(backend, dict):
+                    raise NativeNodeError("replica evidence has no backend fingerprint")
+                backend_hash = hashlib.sha256(
+                    canonical.canonical_json(backend)).hexdigest()
+                if backend_hash != str(slot["backend_hash"]):
+                    raise NativeNodeError("replica evidence backend does not match the slot")
+                values = [float(value) for name in sorted(delta)
+                          for value in delta[name].reshape(-1)]
+                plausibility = replica_protocol.plausibility_check(
+                    values, loss_trace=header.get("losses"))
+                if not plausibility.ok:
+                    raise NativeNodeError(
+                        f"replica evidence failed plausibility: {plausibility.reason}")
             try:
                 verdict = replication.compare_replicas(
                     evidences, atol=replication.tolerance_for_steps(

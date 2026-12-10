@@ -13,6 +13,11 @@ from yuki.node_store import NodeStore
 
 
 @lru_cache(maxsize=None)
+def _backend_hash():
+    return hashlib.sha256(canonical.canonical_json(
+        text_lm.backend_fingerprint("cpu"))).hexdigest()
+
+
 def _worker(account):
     return HybridKeyPair.from_seeds(
         hashlib.sha256(b"ed" + account).digest(),
@@ -53,7 +58,7 @@ def share_node(tmp_path):
 
 def _share_slots(count):
     return [{"worker_public_key": _worker(bytes([i + 1]) * 32).public_key.to_bytes(),
-             "account": bytes([i + 1]) * 32, "backend_hash": "a" * 64,
+             "account": bytes([i + 1]) * 32, "backend_hash": _backend_hash(),
              "commitment": "b" * 64} for i in range(count)]
 
 
@@ -153,9 +158,9 @@ def _group(tmp_path, assignment, evidence, *, second=None):
     second = second or evidence
     slots = [
         {"worker_public_key": _worker(b"\x21" * 32).public_key.to_bytes(),
-         "account": b"\x21" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
+         "account": b"\x21" * 32, "backend_hash": _backend_hash(), "commitment": "b" * 64},
         {"worker_public_key": _worker(b"\x22" * 32).public_key.to_bytes(),
-         "account": b"\x22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64},
+         "account": b"\x22" * 32, "backend_hash": _backend_hash(), "commitment": "d" * 64},
     ]
     node.create_replica_group(assignment.coordinate_digest, assignment_account=b"\x11" * 32, steps=assignment.steps,
                               allow_unregistered_workers=True,
@@ -251,15 +256,20 @@ def test_materialization_requires_referee_or_sampling(tmp_path, rate, arbitrate,
         node.store.close()
 
 
-def test_sampling_eligibility_tracks_latest_evaluation(tmp_path):
+def test_evaluation_cannot_be_redrawn_after_acceptance(tmp_path):
     assignment, honest, _ = _evidence(tmp_path)
     node = _group(tmp_path, assignment, honest)
     try:
-        for rate, eligible in ((1e-9, 1), (0.0, 0), (1e-9, 1), (1.0, 0)):
+        node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest],
+                                    spot_check_rate=1e-9)
+        with node.store.read() as conn:
+            assert conn.execute("SELECT spot_checked FROM replica_groups").fetchone()[0] == 1
+        with pytest.raises(NativeNodeError, match="not ready for comparison"):
             node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest],
-                                         spot_check_rate=rate)
-            with node.store.read() as conn:
-                assert conn.execute("SELECT spot_checked FROM replica_groups").fetchone()[0] == eligible
+                                        spot_check_rate=0.0)
+        with node.store.read() as conn:
+            assert conn.execute("SELECT status, spot_checked FROM replica_groups").fetchone()[:] == (
+                "accepted", 1)
     finally:
         node.store.close()
 
@@ -274,9 +284,9 @@ def test_replica_group_requires_all_reveals(tmp_path):
             allow_unregistered_workers=True, settlement_day=0,
             window_id="incomplete", total_weight=10,
             slots=[{"worker_public_key": _worker(b"\x21" * 32).public_key.to_bytes(),
-                    "account": b"\x21" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
+                    "account": b"\x21" * 32, "backend_hash": _backend_hash(), "commitment": "b" * 64},
                    {"worker_public_key": _worker(b"\x22" * 32).public_key.to_bytes(),
-                    "account": b"\x22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64}], require_commitment=False)
+                    "account": b"\x22" * 32, "backend_hash": _backend_hash(), "commitment": "d" * 64}], require_commitment=False)
         with pytest.raises(NativeNodeError):
             node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
     finally:
@@ -293,10 +303,10 @@ def test_replica_reveal_rejects_a_commitment_mismatch(tmp_path):
             allow_unregistered_workers=True, settlement_day=0,
             window_id="commit-check", total_weight=10,
             slots=[{"worker_public_key": _worker(b"\x21" * 32).public_key.to_bytes(),
-                    "account": b"\x21" * 32, "backend_hash": "a" * 64,
+                    "account": b"\x21" * 32, "backend_hash": _backend_hash(),
                     "commitment": "b" * 64},
                    {"worker_public_key": _worker(b"\x22" * 32).public_key.to_bytes(),
-                    "account": b"\x22" * 32, "backend_hash": "c" * 64,
+                    "account": b"\x22" * 32, "backend_hash": _backend_hash(),
                     "commitment": "d" * 64}], require_commitment=False)
         with pytest.raises(NativeNodeError):
             _signed_reveal(node,
@@ -311,7 +321,7 @@ def test_replica_reveal_rejects_a_commitment_mismatch(tmp_path):
 def _three_slot_group(node, assignment, evidences):
     slots = [
         {"worker_public_key": _worker(bytes([0x31 + i]) * 32).public_key.to_bytes(),
-         "account": bytes([0x31 + i]) * 32, "backend_hash": str(i + 1) * 64,
+         "account": bytes([0x31 + i]) * 32, "backend_hash": _backend_hash(),
          "commitment": str(i + 5) * 64}
         for i in range(3)
     ]
@@ -365,8 +375,9 @@ def test_repeated_group_evaluation_does_not_create_work_or_reward(tmp_path):
     node = _group(tmp_path, assignment, honest)
     try:
         first = node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
-        second = node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
-        assert first["status"] == second["status"] == "accepted"
+        assert first["status"] == "accepted"
+        with pytest.raises(NativeNodeError, match="not ready for comparison"):
+            node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
         with node.store.read() as conn:
             assert conn.execute("SELECT COUNT(*) AS n FROM works").fetchone()["n"] == 0
             assert conn.execute("SELECT COUNT(*) AS n FROM rewards").fetchone()["n"] == 0
@@ -384,10 +395,10 @@ def test_referee_writeback_marks_slots_without_creating_work(tmp_path):
             allow_unregistered_workers=True, settlement_day=0,
             window_id="referee-writeback", total_weight=10,
             slots=[{"worker_public_key": _worker(b"\x41" * 32).public_key.to_bytes(),
-                    "account": b"\x41" * 32, "backend_hash": "a" * 64,
+                    "account": b"\x41" * 32, "backend_hash": _backend_hash(),
                     "commitment": "b" * 64},
                    {"worker_public_key": _worker(b"\x42" * 32).public_key.to_bytes(),
-                    "account": b"\x42" * 32, "backend_hash": "c" * 64,
+                    "account": b"\x42" * 32, "backend_hash": _backend_hash(),
                     "commitment": "d" * 64}], require_commitment=False)
         result = node.record_replica_arbitration(assignment.coordinate_digest,
                                                  {0: True, 1: True})
@@ -412,10 +423,10 @@ def test_referee_writeback_can_reject_a_bad_replica(tmp_path):
             allow_unregistered_workers=True, settlement_day=0,
             window_id="referee-reject", total_weight=10,
             slots=[{"worker_public_key": _worker(b"\x51" * 32).public_key.to_bytes(),
-                    "account": b"\x51" * 32, "backend_hash": "a" * 64,
+                    "account": b"\x51" * 32, "backend_hash": _backend_hash(),
                     "commitment": "b" * 64},
                    {"worker_public_key": _worker(b"\x52" * 32).public_key.to_bytes(),
-                    "account": b"\x52" * 32, "backend_hash": "c" * 64,
+                    "account": b"\x52" * 32, "backend_hash": _backend_hash(),
                     "commitment": "d" * 64}], require_commitment=False)
         result = node.record_replica_arbitration(assignment.coordinate_digest,
                                                  {0: True, 1: False})
@@ -453,9 +464,9 @@ def test_replica_finality_materializes_shared_works_and_seals(tmp_path):
                 key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP)))
         slots = [
             {"worker_public_key": _worker(group_accounts[0]).public_key.to_bytes(),
-             "account": group_accounts[0], "backend_hash": "a" * 64, "commitment": "b" * 64},
+             "account": group_accounts[0], "backend_hash": _backend_hash(), "commitment": "b" * 64},
             {"worker_public_key": _worker(group_accounts[1]).public_key.to_bytes(),
-             "account": group_accounts[1], "backend_hash": "c" * 64, "commitment": "d" * 64},
+             "account": group_accounts[1], "backend_hash": _backend_hash(), "commitment": "d" * 64},
         ]
         node.create_replica_group(assignment.coordinate_digest, assignment_account=b"\x11" * 32, steps=assignment.steps,
                                   allow_unregistered_workers=True,
@@ -1007,3 +1018,22 @@ def test_finalize_rechecks_revoked_worker(share_node):
                                day=int(state["current_day"]))
     with pytest.raises(NativeNodeError, match="revoked"):
         share_node.finalize_replica_group("a" * 64)
+
+
+def test_evaluate_rejects_backend_hash_mismatch(tmp_path, share_node):
+    assignment, honest, _ = _evidence(tmp_path)
+    coordinate = assignment.coordinate_digest
+    slots = _share_slots(2)
+    for slot in slots:
+        slot["backend_hash"] = "f" * 64
+    share_node.create_replica_group(coordinate, assignment_account=b"\x11" * 32,
+                                    steps=assignment.steps, settlement_day=0,
+                                    window_id="backend-mismatch", slots=slots,
+                                    total_weight=10, allow_unregistered_workers=True,
+                                    require_commitment=False)
+    digest = hashlib.sha256(honest).hexdigest()
+    for slot in range(2):
+        _signed_reveal(share_node, coordinate, slot, evidence_digest=digest,
+                       checkpoint_sha256="c" * 64, result_digest=digest)
+    with pytest.raises(NativeNodeError, match="backend does not match"):
+        share_node.evaluate_replica_group(coordinate, [honest, honest])

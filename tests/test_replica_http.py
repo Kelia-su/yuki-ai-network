@@ -22,6 +22,13 @@ def _signature(node, coordinate, slot, digests):
         "payout_account": _slots()[slot]["account_hex"], **digests}), ctx=canonical.MLDSA_CTX_REPLICA).to_bytes().hex()
 
 
+def _backend_hash():
+    import hashlib
+    from yuki import canonical, text_lm
+    return hashlib.sha256(canonical.canonical_json(
+        text_lm.backend_fingerprint("cpu"))).hexdigest()
+
+
 def _node(tmp_path):
     return NativeNode(tmp_path / "node.db", network="yuki-testnet",
                       producer_key=HybridKeyPair.generate())
@@ -29,8 +36,8 @@ def _node(tmp_path):
 
 def _slots():
     return [
-        {"worker_public_key_hex": _worker(0).public_key.to_bytes().hex(), "account_hex": "11" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
-        {"worker_public_key_hex": _worker(1).public_key.to_bytes().hex(), "account_hex": "22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64},
+        {"worker_public_key_hex": _worker(0).public_key.to_bytes().hex(), "account_hex": "11" * 32, "backend_hash": _backend_hash(), "commitment": "b" * 64},
+        {"worker_public_key_hex": _worker(1).public_key.to_bytes().hex(), "account_hex": "22" * 32, "backend_hash": _backend_hash(), "commitment": "d" * 64},
     ]
 
 
