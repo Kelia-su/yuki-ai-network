@@ -1620,7 +1620,8 @@ class NativeNode:
             slots = conn.execute(
                 "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
                 (coordinate_digest,)).fetchall()
-            if any(str(slot["status"]) != "revealed" for slot in slots):
+            if any(str(slot["status"]) not in ("revealed", "accepted", "outlier")
+                   for slot in slots):
                 raise NativeNodeError("all replica slots must be revealed")
             if len(evidences) != len(slots):
                 raise NativeNodeError("evidence count does not match replica slots")

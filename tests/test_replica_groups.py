@@ -123,3 +123,66 @@ def test_replica_reveal_rejects_a_commitment_mismatch(tmp_path):
                 evidence=honest, reveal_nonce="00" * 32)
     finally:
         node.store.close()
+
+
+def _three_slot_group(node, assignment, evidences):
+    slots = [
+        {"account": bytes([0x31 + i]) * 32, "backend_hash": str(i + 1) * 64,
+         "commitment": str(i + 5) * 64}
+        for i in range(3)
+    ]
+    node.create_replica_group(assignment.coordinate_digest, steps=assignment.steps,
+                              settlement_day=0, window_id="three-replicas", slots=slots)
+    for index, evidence in enumerate(evidences):
+        node.record_replica_reveal(
+            assignment.coordinate_digest, index,
+            evidence_digest=hashlib.sha256(evidence).hexdigest(),
+            checkpoint_sha256=hashlib.sha256(b"cp-" + evidence).hexdigest(),
+            result_digest=hashlib.sha256(b"res-" + evidence).hexdigest())
+    return node
+
+
+def test_three_replicas_dispute_a_single_outlier(tmp_path):
+    assignment, honest, tampered = _evidence(tmp_path)
+    node = NativeNode(tmp_path / "node.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    try:
+        _three_slot_group(node, assignment, [honest, honest, tampered])
+        result = node.evaluate_replica_group(
+            assignment.coordinate_digest, [honest, honest, tampered])
+        assert result["status"] == "disputed"
+        assert result["verdict"]["outlier"] == 2
+        with node.store.read() as conn:
+            assert conn.execute("SELECT COUNT(*) AS n FROM works").fetchone()["n"] == 0
+    finally:
+        node.store.close()
+
+
+def test_two_colluding_replicas_are_not_a_majority(tmp_path):
+    assignment, honest, tampered = _evidence(tmp_path)
+    node = NativeNode(tmp_path / "node.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    try:
+        _three_slot_group(node, assignment, [tampered, tampered, honest])
+        result = node.evaluate_replica_group(
+            assignment.coordinate_digest, [tampered, tampered, honest])
+        assert result["status"] == "disputed"
+        assert result["audit_mode"] == "pending"
+        with node.store.read() as conn:
+            assert conn.execute("SELECT COUNT(*) AS n FROM works").fetchone()["n"] == 0
+    finally:
+        node.store.close()
+
+
+def test_repeated_group_evaluation_does_not_create_work_or_reward(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        first = node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
+        second = node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
+        assert first["status"] == second["status"] == "accepted"
+        with node.store.read() as conn:
+            assert conn.execute("SELECT COUNT(*) AS n FROM works").fetchone()["n"] == 0
+            assert conn.execute("SELECT COUNT(*) AS n FROM rewards").fetchone()["n"] == 0
+    finally:
+        node.store.close()
