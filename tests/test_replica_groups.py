@@ -71,6 +71,8 @@ def test_replica_group_accepts_agreeing_evidence(tmp_path):
         assert result["audit_mode"] == "replicated"
         with node.store.read() as conn:
             assert conn.execute("SELECT status FROM replica_groups").fetchone()["status"] == "accepted"
+        with pytest.raises(NativeNodeError):
+            node.seal_training_window(0, "replica-window", window_cap=10)
     finally:
         node.store.close()
 
