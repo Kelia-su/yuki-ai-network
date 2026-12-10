@@ -1067,3 +1067,28 @@ def test_pool_selection_creates_group(monkeypatch, share_node):
     assert result["slots"] == 2
     with share_node.store.read() as conn:
         assert conn.execute("SELECT COUNT(*) FROM replica_slots").fetchone()[0] == 2
+
+
+def test_registry_selection_ignores_caller_roster(share_node):
+    keys = [HybridKeyPair.generate() for _ in range(3)]
+    accounts = [_register_worker(share_node, key) for key in keys]
+    payouts = [_register_worker(share_node, HybridKeyPair.generate()) for _ in accounts]
+    metadata = {
+        account.hex(): {"backend_hash": _backend_hash(), "commitment": "b" * 64,
+                        "payout_account": payout}
+        for account, payout in zip(accounts, payouts)
+    }
+    result = share_node.create_replica_group_from_registry(
+        "a" * 64, steps=1, settlement_day=0, window_id="registry-pool",
+        replica_count=2, selection_seed=b"registry-seed", total_weight=10,
+        assignment_account=b"\x11" * 32, worker_metadata=metadata,
+        require_commitment=True)
+    assert result["slots"] == 2
+    with share_node.store.read() as conn:
+        selected = {
+            bytes(row["account"])
+            for row in conn.execute(
+                "SELECT account FROM replica_slots WHERE coordinate_digest=?", ("a" * 64,))
+        }
+    assert selected.issubset(set(payouts))
+    assert len(selected) == 2

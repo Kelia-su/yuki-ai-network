@@ -1644,6 +1644,59 @@ class NativeNode:
             require_commitment=require_commitment, _pool_selected=True,
         )
 
+    def create_replica_group_from_registry(
+        self,
+        coordinate_digest: str,
+        *,
+        steps: int,
+        settlement_day: int,
+        window_id: str,
+        replica_count: int,
+        selection_seed: bytes,
+        total_weight: str | int,
+        assignment_account: bytes,
+        worker_metadata: dict[str, dict],
+        allow_unregistered_workers: bool = False,
+        require_commitment: bool = True,
+    ) -> dict:
+        """Select replicas from the active account registry.
+
+        Callers provide only per-account commitment/backend metadata; they do not
+        choose the selected roster. The public seed fixes the selection.
+        """
+        from .replica_selection import select_replica_workers
+
+        with self.store.read() as conn:
+            state, registry = self._load(conn)
+            addresses = registry.addresses()
+            candidates = []
+            for address in addresses:
+                meta = worker_metadata.get(bytes(address).hex())
+                if meta is None:
+                    continue
+                if registry.is_revoked(bytes(address)):
+                    continue
+                payout = meta.get("payout_account")
+                if not isinstance(payout, bytes) or len(payout) != 32:
+                    raise NativeNodeError(
+                        "worker metadata must include a 32-byte payout_account")
+                candidates.append({
+                    "account": payout,
+                    "worker_public_key": registry.account(bytes(address)).public_key.to_bytes(),
+                    "backend_hash": meta["backend_hash"],
+                    "commitment": meta["commitment"],
+                })
+        if len(candidates) < replica_count:
+            raise NativeNodeError("not enough registered replica workers with metadata")
+        selected = select_replica_workers(candidates, replica_count, selection_seed)
+        return self.create_replica_group(
+            coordinate_digest, steps=steps, settlement_day=settlement_day,
+            window_id=window_id, slots=selected, total_weight=total_weight,
+            assignment_account=assignment_account,
+            allow_unregistered_workers=allow_unregistered_workers,
+            require_commitment=require_commitment, _pool_selected=True,
+        )
+
     def replica_share_plan(self, coordinate_digest: str) -> dict:
         """Return persisted decimal weights and current slot statuses in slot order."""
         with self.store.read() as conn:
