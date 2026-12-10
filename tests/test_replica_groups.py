@@ -835,7 +835,8 @@ def test_group_defaults_to_require_evidence_and_nonce(share_node):
     slots = _share_slots(2)
     share_node.create_replica_group("a" * 64, assignment_account=b"\x11" * 32, steps=1, settlement_day=0,
                                     window_id="secure-default", slots=slots,
-                                    total_weight=10, allow_unregistered_workers=True,
+                                    total_weight=10, assignment_work_units=10,
+                                    allow_unregistered_workers=True,
                                     require_commitment=True)
     digests = dict(evidence_digest="b" * 64, checkpoint_sha256="c" * 64,
                    result_digest="d" * 64)
@@ -857,7 +858,8 @@ def test_commit_required_group_accepts_valid_evidence_nonce(tmp_path, share_node
             bytes(slot["account"]).hex(), coordinate, values, nonce)
     share_node.create_replica_group(coordinate, assignment_account=b"\x11" * 32, steps=assignment.steps,
                                     settlement_day=0, window_id="commit-valid",
-                                    slots=slots, total_weight=10,
+                                    slots=slots, total_weight=assignment.work_units,
+                                    assignment_work_units=assignment.work_units,
                                     require_commitment=True)
     digests = dict(evidence_digest=hashlib.sha256(honest).hexdigest(),
                    checkpoint_sha256=str(header["result_checkpoint_sha256"]),
@@ -957,7 +959,8 @@ def test_reveal_binds_evidence_header_and_bytes(tmp_path, share_node, changed):
     share_node.create_replica_group(
         assignment.coordinate_digest, assignment_account=assignment.account,
         steps=assignment.steps, settlement_day=0, window_id="header", slots=slots,
-        total_weight=10, allow_unregistered_workers=True)
+        total_weight=assignment.work_units, assignment_work_units=assignment.work_units,
+        allow_unregistered_workers=True)
     errors = {"account": "assignment account", "coordinate_digest": "another coordinate",
               "result_checkpoint_sha256": "checkpoint", "digest": "signed digest"}
     with pytest.raises(NativeNodeError, match=errors[changed]):
@@ -1081,8 +1084,8 @@ def test_registry_selection_ignores_caller_roster(share_node):
     result = share_node.create_replica_group_from_registry(
         "a" * 64, steps=1, settlement_day=0, window_id="registry-pool",
         replica_count=2, selection_seed=b"registry-seed", total_weight=10,
-        assignment_account=b"\x11" * 32, worker_metadata=metadata,
-        require_commitment=True)
+        assignment_work_units=10, assignment_account=b"\x11" * 32,
+        worker_metadata=metadata, require_commitment=True)
     assert result["slots"] == 2
     with share_node.store.read() as conn:
         selected = {

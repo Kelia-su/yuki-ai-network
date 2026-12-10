@@ -102,7 +102,8 @@ def test_http_assignment_account_is_required_and_validated(tmp_path):
     node = _node(tmp_path)
     api = ReplicaOperatorAPI(node)
     group = {"coordinate_digest": "a" * 64, "steps": 1, "settlement_day": 0,
-             "window_id": "assignment", "total_weight": 10, "slots": _slots(),
+             "window_id": "assignment", "total_weight": 10,
+             "assignment_work_units": 10, "slots": _slots(),
              "allow_unregistered_workers": True}
     try:
         assert api.dispatch("POST", "/replica/group", group)[0] == 400
@@ -148,7 +149,8 @@ def test_http_registry_default_override_and_account_fields(tmp_path):
     api = ReplicaOperatorAPI(node)
     try:
         group = {"coordinate_digest": "a" * 64, "steps": 1, "settlement_day": 0, "assignment_account_hex": "11" * 32,
-                 "window_id": "registry", "total_weight": 10, "slots": _slots()}
+                 "window_id": "registry", "total_weight": 10,
+                 "assignment_work_units": 10, "slots": _slots()}
         status, body = api.dispatch("POST", "/replica/group", group)
         assert status == 400 and "not registered" in body["error"]
         for invalid in (None, 0, 1, "true", [], {}):

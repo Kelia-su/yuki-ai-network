@@ -1476,7 +1476,9 @@ class NativeNode:
         window_id: str,
         slots: list[dict],
         total_weight: str | int,
-        assignment_account: bytes,
+        assignment_work_units: int | None = None,
+        assignment_account: bytes = b"",
+
         allow_unregistered_workers: bool = False,
         require_commitment: bool = True,
         _pool_selected: bool = False,
@@ -1514,6 +1516,14 @@ class NativeNode:
             raise NativeNodeError("total_weight must be a positive integer <= 2**63 - 1")
         if not 1 <= weight <= MAX_REPLICA_WEIGHT:
             raise NativeNodeError("total_weight must be a positive integer <= 2**63 - 1")
+        if assignment_work_units is not None:
+            if (type(assignment_work_units) is not int or assignment_work_units < 1
+                    or assignment_work_units != weight):
+                raise NativeNodeError(
+                    "assignment_work_units must equal total_weight")
+        elif require_commitment:
+            raise NativeNodeError(
+                "assignment_work_units is required when require_commitment is true")
         if not _HEX64.fullmatch(str(coordinate_digest)):
             raise NativeNodeError("coordinate_digest must be 64 lowercase hex")
         if isinstance(steps, bool) or not isinstance(steps, int) or not 1 <= steps <= 64:
@@ -1617,6 +1627,7 @@ class NativeNode:
         selection_seed: bytes,
         total_weight: str | int,
         assignment_account: bytes,
+        assignment_work_units: int | None = None,
         allow_unregistered_workers: bool = False,
         require_commitment: bool = True,
     ) -> dict:
@@ -1640,6 +1651,7 @@ class NativeNode:
             coordinate_digest, steps=steps, settlement_day=settlement_day,
             window_id=window_id, slots=built, total_weight=total_weight,
             assignment_account=assignment_account,
+            assignment_work_units=assignment_work_units,
             allow_unregistered_workers=allow_unregistered_workers,
             require_commitment=require_commitment, _pool_selected=True,
         )
@@ -1656,6 +1668,7 @@ class NativeNode:
         total_weight: str | int,
         assignment_account: bytes,
         worker_metadata: dict[str, dict],
+        assignment_work_units: int | None = None,
         allow_unregistered_workers: bool = False,
         require_commitment: bool = True,
     ) -> dict:
@@ -1693,6 +1706,7 @@ class NativeNode:
             coordinate_digest, steps=steps, settlement_day=settlement_day,
             window_id=window_id, slots=selected, total_weight=total_weight,
             assignment_account=assignment_account,
+            assignment_work_units=assignment_work_units,
             allow_unregistered_workers=allow_unregistered_workers,
             require_commitment=require_commitment, _pool_selected=True,
         )
@@ -1787,6 +1801,13 @@ class NativeNode:
                     raise NativeNodeError("replica evidence belongs to another assignment account")
                 if header.get("coordinate_digest") != coordinate_digest:
                     raise NativeNodeError("replica evidence belongs to another coordinate")
+                if bool(group["require_commitment"]):
+                    if int(header.get("work_units", -1)) != int(group["total_weight"]):
+                        raise NativeNodeError(
+                            "replica evidence work_units does not match total_weight")
+                    if int(header.get("steps", -1)) != int(group["steps"]):
+                        raise NativeNodeError(
+                            "replica evidence steps does not match group steps")
                 backend = header.get("backend")
                 if not isinstance(backend, dict):
                     raise NativeNodeError("replica evidence has no backend fingerprint")
@@ -1878,6 +1899,13 @@ class NativeNode:
                     raise NativeNodeError("replica evidence belongs to another assignment account")
                 if str(header.get("coordinate_digest")) != coordinate_digest:
                     raise NativeNodeError("replica evidence belongs to another coordinate")
+                if bool(group["require_commitment"]):
+                    if int(header.get("work_units", -1)) != int(group["total_weight"]):
+                        raise NativeNodeError(
+                            "replica evidence work_units does not match total_weight")
+                    if int(header.get("steps", -1)) != int(group["steps"]):
+                        raise NativeNodeError(
+                            "replica evidence steps does not match group steps")
                 backend = header.get("backend")
                 if not isinstance(backend, dict):
                     raise NativeNodeError("replica evidence has no backend fingerprint")

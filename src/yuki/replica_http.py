@@ -95,6 +95,7 @@ class ReplicaOperatorAPI:
                         coordinate, steps=body["steps"],
                         settlement_day=body["settlement_day"], window_id=body["window_id"],
                         total_weight=body["total_weight"], slots=normalized,
+                        assignment_work_units=body.get("assignment_work_units"),
                         assignment_account=bytes.fromhex(_digest(
                             body["assignment_account_hex"], "assignment_account_hex")),
                         allow_unregistered_workers=allow_unregistered,
