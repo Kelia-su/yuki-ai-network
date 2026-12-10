@@ -17,11 +17,12 @@ calibration, OCSP, automated PKI, and multi-region orchestration.
 
 ## Evidence bundle
 
-- Commit under review: `834c481`.
-- Full suite: 813 tests.
+- Commit under review: `e48698b`.
+- Full suite: 818 tests.
 - Replica tests: `tests/test_replica_groups.py`, `test_replica_http.py`,
   `test_replica_server.py`, `test_replica_selection.py`.
 - Config tests: `tests/test_production_config.py`.
+- Signed assignment tests: `tests/test_replica_assignment.py`.
 - Real 3070/5060 measurements:
   `docs/cross-backend-measurement-20261210.md`.
 - Real 3070/5060 replicated settlement:

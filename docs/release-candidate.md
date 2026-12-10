@@ -4,7 +4,7 @@ Status: **release candidate, not a production mainnet**.
 
 ## Verified in this candidate
 
-- 813-test full suite.
+- 818-test full suite.
 - Real RTX 3070 + RTX 5060 evidence: replicated compare, worker signature,
   assignment-account/backend binding, finality, replicated works, seal.
 - mTLS replica transport with client certificate OU authorization and CRL
