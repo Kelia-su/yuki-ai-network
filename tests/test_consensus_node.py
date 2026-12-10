@@ -95,6 +95,34 @@ def test_production_node_requires_tls_and_mtls():
         ConsensusNode(chain, 0)
 
 
+def test_revoked_outbound_client_is_removed_not_unpinned():
+    p = params()
+    node = ConsensusNode(
+        Chain.genesis(p, {digest("alice"): 100}, require_signatures=False),
+        0, tls_required=False)
+
+    class FakeClient:
+        closed = False
+        expected = "old-fingerprint"
+
+        async def close(self):
+            self.closed = True
+
+        async def update_expected_fingerprint(self, fingerprint):
+            self.expected = fingerprint
+
+    client = FakeClient()
+    node._clients["peer-b"] = client
+
+    async def scenario():
+        await node.update_cert_fingerprints({})
+        assert "peer-b" not in node._clients
+        assert client.closed is True
+        assert client.expected == "old-fingerprint"
+
+    asyncio.run(scenario())
+
+
 def test_peer_block_sync():
     asyncio.run(sync_scenario())
 

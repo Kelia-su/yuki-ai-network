@@ -253,9 +253,16 @@ class ConsensusNode:
         self.p2p_cert_fingerprints = fingerprints
         closed = 0
         for node_id, client in list(self._clients.items()):
-            await client.update_expected_fingerprint(
-                (fingerprints or {}).get(node_id))
-            if fingerprints is None or node_id not in fingerprints:
+            if fingerprints is not None and node_id not in fingerprints:
+                # Revoked peer: remove it entirely. Clearing the expected
+                # fingerprint would make the next reconnect fail open.
+                self._clients.pop(node_id, None)
+                await client.close()
+                closed += 1
+                continue
+            expected = None if fingerprints is None else fingerprints[node_id]
+            await client.update_expected_fingerprint(expected)
+            if fingerprints is None:
                 closed += 1
         if self._server is None:
             return closed
