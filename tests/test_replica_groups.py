@@ -4,6 +4,74 @@ import pytest
 from yuki import text_lm, text_work
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode, NativeNodeError
+from yuki.node_store import NodeStore
+
+
+@pytest.fixture
+def share_node(tmp_path):
+    node = NativeNode(tmp_path / "shares.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    yield node
+    node.store.close()
+
+
+def _share_slots(count):
+    return [{"account": bytes([i + 1]) * 32, "backend_hash": "a" * 64,
+             "commitment": "b" * 64} for i in range(count)]
+
+
+@pytest.mark.parametrize("weight,count,expected", [
+    (10, 3, ["4", "3", "3"]),
+    ("10", 3, ["4", "3", "3"]),
+    ("00010", 3, ["4", "3", "3"]),
+    (2, 4, ["1", "1", "0", "0"]),
+    (1, 2, ["1", "0"]),
+    ((1 << 63) - 1, 2, [str(1 << 62), str((1 << 62) - 1)]),
+    (str((1 << 63) - 1), 2, [str(1 << 62), str((1 << 62) - 1)]),
+])
+def test_replica_share_plan_splits_and_persists(share_node, weight, count, expected):
+    digest = "f" * 64
+    slots = _share_slots(count)
+    share_node.create_replica_group(
+        digest, steps=1, settlement_day=0, window_id="shares",
+        slots=slots, total_weight=weight)
+    plan = share_node.replica_share_plan(digest)
+    assert plan == {"total_weight": str(int(weight)), "slots": [
+        {"slot": i, "account": slot["account"].hex(),
+         "share_weight": expected[i], "status": "committed"}
+        for i, slot in enumerate(slots)]}
+    assert sum(int(slot["share_weight"]) for slot in plan["slots"]) == int(plan["total_weight"])
+    assert share_node.replica_share_plan(digest) == plan
+    # Reopening the database must preserve the plan, including zero shares.
+    share_node.store.close()
+    share_node.store = NodeStore(share_node.store.path, network="yuki-testnet")
+    assert share_node.replica_share_plan(digest) == plan
+    share_node.record_replica_arbitration(digest, {i: i != 0 for i in range(count)})
+    updated = share_node.replica_share_plan(digest)
+    assert [slot["status"] for slot in updated["slots"]] == ["outlier"] + ["accepted"] * (count - 1)
+    assert [slot["share_weight"] for slot in updated["slots"]] == expected
+    with share_node.store.read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM works").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM rewards").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("weight", [
+    0, -1, "0", "-1", True, False, 1.0, 0.5, "1.0", "1e3", "", " 1", "+1",
+    "\u0661", None, 1 << 63, str(1 << 63), 10**100, "9" * 5000,
+])
+def test_replica_group_rejects_invalid_weights(share_node, weight):
+    with pytest.raises(NativeNodeError, match="total_weight"):
+        share_node.create_replica_group(
+            "f" * 64, steps=1, settlement_day=0, window_id="shares",
+            slots=_share_slots(3), total_weight=weight)
+    with share_node.store.read() as conn:
+        for table in ("replica_groups", "replica_slots", "works", "rewards"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+def test_replica_share_plan_rejects_unknown_group(share_node):
+    with pytest.raises(NativeNodeError, match="unknown replica group"):
+        share_node.replica_share_plan("f" * 64)
 
 
 def _evidence(tmp_path):
@@ -51,7 +119,8 @@ def _group(tmp_path, assignment, evidence, *, second=None):
         {"account": b"\x22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64},
     ]
     node.create_replica_group(assignment.coordinate_digest, steps=assignment.steps,
-                              settlement_day=0, window_id="replica-window", slots=slots)
+                              settlement_day=0, window_id="replica-window", slots=slots,
+                              total_weight=10)
     for index, payload in enumerate((evidence, second)):
         node.record_replica_reveal(
             assignment.coordinate_digest, index,
@@ -69,6 +138,10 @@ def test_replica_group_accepts_agreeing_evidence(tmp_path):
                                              [honest, honest])
         assert result["status"] == "accepted"
         assert result["audit_mode"] == "replicated"
+        plan = node.replica_share_plan(assignment.coordinate_digest)
+        assert plan["total_weight"] == "10"
+        assert [slot["share_weight"] for slot in plan["slots"]] == ["5", "5"]
+        assert [slot["status"] for slot in plan["slots"]] == ["accepted", "accepted"]
         with node.store.read() as conn:
             assert conn.execute("SELECT status FROM replica_groups").fetchone()["status"] == "accepted"
         with pytest.raises(NativeNodeError):
@@ -96,7 +169,7 @@ def test_replica_group_requires_all_reveals(tmp_path):
     try:
         node.create_replica_group(
             assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
-            window_id="incomplete",
+            window_id="incomplete", total_weight=10,
             slots=[{"account": b"\x21" * 32, "backend_hash": "a" * 64, "commitment": "b" * 64},
                    {"account": b"\x22" * 32, "backend_hash": "c" * 64, "commitment": "d" * 64}])
         with pytest.raises(NativeNodeError):
@@ -112,7 +185,7 @@ def test_replica_reveal_rejects_a_commitment_mismatch(tmp_path):
     try:
         node.create_replica_group(
             assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
-            window_id="commit-check",
+            window_id="commit-check", total_weight=10,
             slots=[{"account": b"\x21" * 32, "backend_hash": "a" * 64,
                     "commitment": "b" * 64},
                    {"account": b"\x22" * 32, "backend_hash": "c" * 64,
@@ -134,7 +207,8 @@ def _three_slot_group(node, assignment, evidences):
         for i in range(3)
     ]
     node.create_replica_group(assignment.coordinate_digest, steps=assignment.steps,
-                              settlement_day=0, window_id="three-replicas", slots=slots)
+                              settlement_day=0, window_id="three-replicas", slots=slots,
+                              total_weight=10)
     for index, evidence in enumerate(evidences):
         node.record_replica_reveal(
             assignment.coordinate_digest, index,
@@ -197,7 +271,7 @@ def test_referee_writeback_marks_slots_without_creating_work(tmp_path):
     try:
         node.create_replica_group(
             assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
-            window_id="referee-writeback",
+            window_id="referee-writeback", total_weight=10,
             slots=[{"account": b"\x41" * 32, "backend_hash": "a" * 64,
                     "commitment": "b" * 64},
                    {"account": b"\x42" * 32, "backend_hash": "c" * 64,
@@ -222,7 +296,7 @@ def test_referee_writeback_can_reject_a_bad_replica(tmp_path):
     try:
         node.create_replica_group(
             assignment.coordinate_digest, steps=assignment.steps, settlement_day=0,
-            window_id="referee-reject",
+            window_id="referee-reject", total_weight=10,
             slots=[{"account": b"\x51" * 32, "backend_hash": "a" * 64,
                     "commitment": "b" * 64},
                    {"account": b"\x52" * 32, "backend_hash": "c" * 64,

@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -139,7 +139,8 @@ CREATE TABLE IF NOT EXISTS replica_groups (
     verdict_json TEXT,
     created_height INTEGER NOT NULL,
     settlement_day INTEGER NOT NULL,
-    window_id TEXT NOT NULL
+    window_id TEXT NOT NULL,
+    total_weight TEXT NOT NULL DEFAULT '0'
 );
 
 CREATE TABLE IF NOT EXISTS replica_slots (
@@ -152,6 +153,7 @@ CREATE TABLE IF NOT EXISTS replica_slots (
     checkpoint_sha256 TEXT NOT NULL,
     result_digest TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('committed', 'revealed', 'accepted', 'outlier', 'missed')),
+    share_weight TEXT NOT NULL DEFAULT '0',
     PRIMARY KEY (coordinate_digest, slot),
     UNIQUE (coordinate_digest, account)
 );
@@ -798,6 +800,36 @@ class NodeStore:
             );
         """)
 
+    @staticmethod
+    def _migrate_to_17(conn: sqlite3.Connection) -> None:
+        """Version 17: assignment totals and deterministic replica share weights.
+
+        Legacy groups and slots retain zero weights. Rebuild a partially upgraded
+        table if its weight column lacks the required type, default or nullability.
+        """
+        for table, weight in (("replica_groups", "total_weight"),
+                              ("replica_slots", "share_weight")):
+            columns = {row["name"]: row for row in
+                       conn.execute(f"PRAGMA table_info({table})")}
+            if weight not in columns:
+                conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {weight} TEXT NOT NULL DEFAULT '0'")
+                continue
+            column = columns[weight]
+            if (column["type"].upper() == "TEXT" and column["notnull"]
+                    and column["dflt_value"] == "'0'"):
+                continue
+            declaration = SCHEMA.split(f"CREATE TABLE IF NOT EXISTS {table} (", 1)[1]
+            declaration = declaration.split(";", 1)[0]
+            conn.execute(f"CREATE TABLE {table}_rebuild (" + declaration)
+            names = ", ".join(columns)
+            values = ", ".join(
+                f"COALESCE(CAST({name} AS TEXT), '0')" if name == weight else name
+                for name in columns)
+            conn.execute(f"INSERT INTO {table}_rebuild ({names}) SELECT {values} FROM {table}")
+            conn.execute(f"DROP TABLE {table}")
+            conn.execute(f"ALTER TABLE {table}_rebuild RENAME TO {table}")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -807,7 +839,7 @@ class NodeStore:
                  10: cls._migrate_to_10, 11: cls._migrate_to_11,
                  12: cls._migrate_to_12, 13: cls._migrate_to_13,
                  14: cls._migrate_to_14, 15: cls._migrate_to_15,
-                     16: cls._migrate_to_16}
+                 16: cls._migrate_to_16, 17: cls._migrate_to_17}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -863,6 +895,8 @@ class NodeStore:
                     (str(version),),
                 )
                 return
+            # Unversioned files may already contain legacy replica tables.
+            self._migrate_to_17(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),

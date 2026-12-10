@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from yuki.node_store import SCHEMA_VERSION, NodeStore, NodeStoreError
+from yuki.node_store import SCHEMA, SCHEMA_VERSION, NodeStore, NodeStoreError
 
 
 def _store(tmp_path, name="node.db") -> NodeStore:
@@ -25,6 +25,10 @@ def test_fresh_database_has_current_version_and_pool_columns(tmp_path):
         assert int(version) == SCHEMA_VERSION
         assert "pool" in _columns(conn, "sealed_windows")
         assert "pool" in _columns(conn, "treasury_payouts")
+        for table, column in (("replica_groups", "total_weight"),
+                              ("replica_slots", "share_weight")):
+            info = {row[1]: row for row in conn.execute(f"PRAGMA table_info({table})")}
+            assert info[column][2:5] == ("TEXT", 1, "'0'")
     finally:
         conn.close()
 
@@ -68,6 +72,68 @@ def test_migration_is_idempotent(tmp_path):
     NodeStore(path, network="yuki-testnet").close()
     for _ in range(3):
         NodeStore(path, network="yuki-testnet").close()
+
+
+@pytest.mark.parametrize("version", [None, 15, 16])
+@pytest.mark.parametrize("shape", ["missing", "nullable", "integer", "current"])
+def test_replica_weights_migrate_preserving_rows(tmp_path, version, shape):
+    path = tmp_path / "replicas.db"
+    NodeStore(path, network="yuki-testnet").close()
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP TABLE replica_slots")
+        conn.execute("DROP TABLE replica_groups")
+        for table, weight in (("replica_groups", "total_weight"),
+                              ("replica_slots", "share_weight")):
+            ddl = "CREATE TABLE " + table + " (" + SCHEMA.split(
+                f"CREATE TABLE IF NOT EXISTS {table} (", 1)[1].split(";", 1)[0]
+            if shape == "missing":
+                ddl = ddl.replace(",\n    total_weight TEXT NOT NULL DEFAULT '0'", "")
+                ddl = ddl.replace("    share_weight TEXT NOT NULL DEFAULT '0',\n", "")
+            elif shape == "nullable":
+                ddl = ddl.replace(f"{weight} TEXT NOT NULL DEFAULT '0'", f"{weight} TEXT")
+            elif shape == "integer":
+                ddl = ddl.replace(f"{weight} TEXT NOT NULL DEFAULT '0'", f"{weight} INTEGER DEFAULT 0")
+            conn.execute(ddl)
+        conn.execute(
+            "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, status, "
+            "verdict_json, created_height, settlement_day, window_id) "
+            "VALUES(?, 1, 2, 'accepted', '{}', 7, 0, 'legacy')", ("a" * 64,))
+        for i in range(2):
+            conn.execute(
+                "INSERT INTO replica_slots(coordinate_digest, slot, account, backend_hash, "
+                "commitment, evidence_digest, checkpoint_sha256, result_digest, status) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'accepted')",
+                ("a" * 64, i, bytes([i + 1]) * 32, "b" * 64, "c" * 64,
+                 "d" * 64, "e" * 64, "f" * 64))
+        if shape == "current":
+            conn.execute("UPDATE replica_groups SET total_weight='10'")
+            conn.execute("UPDATE replica_slots SET share_weight='5'")
+        if version is None:
+            conn.execute("DELETE FROM meta WHERE key='schema_version'")
+        else:
+            conn.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(version),))
+    for _ in range(2):
+        store = NodeStore(path, network="yuki-testnet")
+        try:
+            with store.read() as conn:
+                assert int(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == 17
+                group = conn.execute("SELECT * FROM replica_groups").fetchone()
+                assert group["total_weight"] == ("10" if shape == "current" else "0")
+                assert (group["status"], group["verdict_json"], group["created_height"]) == ("accepted", "{}", 7)
+                slots = conn.execute("SELECT * FROM replica_slots ORDER BY slot").fetchall()
+                assert len(slots) == 2
+                for i, slot in enumerate(slots):
+                    assert slot["share_weight"] == ("5" if shape == "current" else "0")
+                    assert slot["account"] == bytes([i + 1]) * 32
+                    assert slot["status"] == "accepted"
+                    assert slot["evidence_digest"] == "d" * 64
+                for table, weight in (("replica_groups", "total_weight"),
+                                      ("replica_slots", "share_weight")):
+                    info = {row["name"]: row for row in conn.execute(f"PRAGMA table_info({table})")}
+                    assert (info[weight]["type"], info[weight]["notnull"], info[weight]["dflt_value"]) == ("TEXT", 1, "'0'")
+                assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        finally:
+            store.close()
 
 
 def test_newer_database_is_refused(tmp_path):

@@ -58,6 +58,7 @@ from .settlement import (
 
 GENESIS_PREVIOUS = "0" * 64
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+MAX_REPLICA_WEIGHT = (1 << 63) - 1
 NATIVE_BLOCK_VERSION = 4
 NATIVE_BLOCK_VERSION_V3 = 3
 SNAPSHOT_RETENTION = 256
@@ -1470,8 +1471,24 @@ class NativeNode:
         settlement_day: int,
         window_id: str,
         slots: list[dict],
+        total_weight: str | int,
     ) -> dict:
-        """Create a heterogeneous replica group (no reward is created here)."""
+        """Create a replica group without creating work or rewards.
+
+        total_weight is an integer in [1, 2**63 - 1], or an ASCII decimal
+        string of 1..19 digits. Earlier slots receive the remainder; zero shares are allowed
+        when total_weight is smaller than the slot count.
+        """
+        if isinstance(total_weight, str):
+            if not re.fullmatch(r"[0-9]{1,19}", total_weight):
+                raise NativeNodeError("total_weight must be a positive integer <= 2**63 - 1")
+            weight = int(total_weight)
+        elif isinstance(total_weight, int) and not isinstance(total_weight, bool):
+            weight = total_weight
+        else:
+            raise NativeNodeError("total_weight must be a positive integer <= 2**63 - 1")
+        if not 1 <= weight <= MAX_REPLICA_WEIGHT:
+            raise NativeNodeError("total_weight must be a positive integer <= 2**63 - 1")
         if not _HEX64.fullmatch(str(coordinate_digest)):
             raise NativeNodeError("coordinate_digest must be 64 lowercase hex")
         if isinstance(steps, bool) or not isinstance(steps, int) or not 1 <= steps <= 64:
@@ -1482,6 +1499,7 @@ class NativeNode:
             raise NativeNodeError("window_id is required")
         if not isinstance(slots, list) or not 2 <= len(slots) <= 8:
             raise NativeNodeError("a replica group needs 2..8 slots")
+        quotient, remainder = divmod(weight, len(slots))
         accounts = set()
         normalized = []
         for index, slot in enumerate(slots):
@@ -1513,18 +1531,37 @@ class NativeNode:
                 raise NativeNodeError("settlement window is sealed")
             conn.execute(
                 "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, "
-                "status, verdict_json, created_height, settlement_day, window_id) "
-                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?)",
+                "status, verdict_json, created_height, settlement_day, window_id, total_weight) "
+                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?)",
                 (coordinate_digest, steps, len(normalized), int(state["height"]),
-                 settlement_day, window_id))
+                 settlement_day, window_id, str(weight)))
             for index, account, backend, commitment in normalized:
                 conn.execute(
                     "INSERT INTO replica_slots(coordinate_digest, slot, account, "
                     "backend_hash, commitment, evidence_digest, checkpoint_sha256, "
-                    "result_digest, status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'committed')",
-                    (coordinate_digest, index, account, backend, commitment, "", "", ""))
+                    "result_digest, status, share_weight) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'committed', ?)",
+                    (coordinate_digest, index, account, backend, commitment, "", "", "",
+                     str(quotient + (index < remainder))))
             return {"coordinate_digest": coordinate_digest, "steps": steps,
                     "slots": len(normalized), "status": "collecting"}
+
+    def replica_share_plan(self, coordinate_digest: str) -> dict:
+        """Return persisted decimal weights and current slot statuses in slot order."""
+        with self.store.read() as conn:
+            group = conn.execute(
+                "SELECT total_weight FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            slots = conn.execute(
+                "SELECT slot, account, share_weight, status FROM replica_slots "
+                "WHERE coordinate_digest=? ORDER BY slot", (coordinate_digest,)).fetchall()
+            return {"total_weight": str(group["total_weight"]),
+                    "slots": [{"slot": int(slot["slot"]),
+                               "account": bytes(slot["account"]).hex(),
+                               "share_weight": str(slot["share_weight"]),
+                               "status": str(slot["status"])} for slot in slots]}
 
     def record_replica_reveal(
         self,

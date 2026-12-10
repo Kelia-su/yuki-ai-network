@@ -89,6 +89,20 @@ is the one that does not require any pair of cards to be numerically compatible.
 
 ## What is implemented
 
+Schema v17 stores a replica assignment's `total_weight` and each slot's
+`share_weight` as decimal strings. `NativeNode.create_replica_group` requires
+`total_weight` as an integer from 1 through 2^63-1, or an ASCII decimal string
+of 1..19 digits in that range. For W weight and n slots, `q, r = divmod(W, n)`;
+slot i receives `q + 1` when `i < r`, otherwise `q`. Zero-weight slots are allowed:
+10 across three slots gives 4,3,3; 2 across four gives 1,1,0,0. The shares sum to W.
+
+`NativeNode.replica_share_plan(coordinate_digest)` returns `total_weight` and a
+`slots` list containing `slot`, hex `account`, `share_weight`, and current `status`,
+ordered by slot. An unknown group is rejected. Existing database rows default to
+zero weights. Evaluation and arbitration update statuses without reallocating
+shares. These weights do not create works or rewards; settlement continues to
+select only `audit_mode='replayed'`.
+
 `src/yuki/replication.py` compares evidence files from replicas of one assignment:
 
 * refuses replicas that belong to different assignments, or whose tensor sets and
