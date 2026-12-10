@@ -9,6 +9,8 @@ import pytest
 from yuki.consensus.chain import Chain, ChainParams
 from yuki.consensus.node import ConsensusNode, NodeError, test_signature as make_test_signature
 from yuki.consensus.p2p import P2PClient
+from yuki.consensus.signing import TX_CTX
+from yuki.crypto.hybrid import HybridKeyPair
 from yuki.consensus.types import CommitCertificate, Transaction, Vote
 
 
@@ -160,6 +162,50 @@ async def transaction_scenario() -> None:
     finally:
         for node in nodes:
             await node.stop()
+
+
+async def settlement_scenario() -> None:
+    p = params()
+    authority_key = HybridKeyPair.generate()
+    authority = digest("settlement-authority")
+    worker, treasury, audit, founder = (digest("worker"), digest("treasury"),
+                                        digest("audit"), digest("founder"))
+    nodes = [ConsensusNode(Chain.genesis(
+        p, {authority: 10000}, account_keys={authority: authority_key.public_key},
+        require_signatures=True), i, port=0, tls_required=False)
+        for i in range(4)]
+    payload = {"work_id": "work-bft", "worker": worker, "work": 9800,
+               "treasury_account": treasury, "treasury": 100,
+               "audit_account": audit, "audit": 90,
+               "founder_account": founder, "founder": 10}
+    unsigned = Transaction(tx_type="SETTLE", chain_id=7, nonce=0,
+                           sender=authority, payload=payload)
+    signed = Transaction(
+        tx_type="SETTLE", chain_id=7, nonce=0, sender=authority, payload=payload,
+        signature=authority_key.sign(
+            unsigned.signing_digest(), ctx=TX_CTX).to_bytes().hex())
+    try:
+        for node in nodes:
+            await node.start()
+        endpoints = {node.node_id: (node.host, node.port) for node in nodes}
+        for node in nodes:
+            await node.connect_peers(endpoints)
+        nodes[1].submit_transaction(signed)
+        await nodes[1].propose(timestamp=1)
+        await wait_height(nodes, 1)
+        for node in nodes:
+            assert node.chain.ledger.balance(worker) == 9800
+            assert node.chain.ledger.balance(treasury) == 100
+            assert node.chain.ledger.balance(audit) == 90
+            assert node.chain.ledger.balance(founder) == 10
+            assert node.chain.ledger.balance(authority) == 0
+    finally:
+        for node in nodes:
+            await node.stop()
+
+
+def test_four_nodes_settle_work_treasury_audit_founder():
+    asyncio.run(settlement_scenario())
 
 
 def test_four_nodes_settle_a_transfer():
