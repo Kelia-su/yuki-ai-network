@@ -18,6 +18,22 @@ READ_TIMEOUT = 30.0
 
 Message = dict[str, Any]
 Handler = Callable[[str, Message], Awaitable[Message | None]]
+IdentityExtractor = Callable[[dict], str | None]
+
+
+def validator_identity_from_cert(peercert: dict | None) -> str | None:
+    """Extract the validator id from the certificate OU field.
+
+    Certificates are issued with ``OU=<validator id>``; the TLS handshake has
+    already verified the chain when the server uses CERT_REQUIRED.
+    """
+    if not isinstance(peercert, dict):
+        return None
+    for rdn in peercert.get("subject", ()):  # type: ignore[union-attr]
+        for key, value in rdn:
+            if key == "organizationalUnitName" and isinstance(value, str):
+                return value
+    return None
 
 
 class P2PError(RuntimeError):
@@ -65,7 +81,9 @@ class P2PServer:
                  handler: Handler, allowed_node_ids: set[str] | None = None,
                  max_connections: int = 64,
                  read_timeout: float = READ_TIMEOUT,
-                 ssl_context: ssl.SSLContext | None = None) -> None:
+                 ssl_context: ssl.SSLContext | None = None,
+                 require_tls_identity: bool = False,
+                 identity_extractor: IdentityExtractor = validator_identity_from_cert) -> None:
         self.host = host
         self.port = port
         self.node_id = node_id
@@ -75,6 +93,8 @@ class P2PServer:
         self.max_connections = max(1, int(max_connections))
         self.read_timeout = float(read_timeout)
         self.ssl_context = ssl_context
+        self.require_tls_identity = bool(require_tls_identity)
+        self.identity_extractor = identity_extractor
         self._active = 0
         self._server: asyncio.AbstractServer | None = None
         self._writers: dict[str, asyncio.StreamWriter] = {}
@@ -120,6 +140,11 @@ class P2PServer:
                       writer: asyncio.StreamWriter) -> None:
         peer_id = "unknown"
         registered_id = None
+        cert_identity = self.identity_extractor(
+            writer.get_extra_info("peercert")) if self.ssl_context else None
+        if self.require_tls_identity and cert_identity is None:
+            writer.close()
+            return
         if self._active >= self.max_connections:
             writer.close()
             return
@@ -135,6 +160,8 @@ class P2PServer:
                 if self.allowed_node_ids is not None and (
                         not isinstance(peer, str)
                         or peer not in self.allowed_node_ids):
+                    return
+                if cert_identity is not None and peer != cert_identity:
                     return
                 if isinstance(peer, str) and peer:
                     if (self.allowed_node_ids is not None

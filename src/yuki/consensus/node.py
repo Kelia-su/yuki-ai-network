@@ -64,6 +64,7 @@ class ConsensusNode:
     round_timeout: float = 5.0
     p2p_ssl_context: object | None = None
     p2p_client_ssl_context: object | None = None
+    p2p_require_tls_identity: bool = False
     host: str = "127.0.0.1"
     port: int = 0
     max_sync_blocks: int = 32
@@ -195,7 +196,8 @@ class ConsensusNode:
         self._server = P2PServer(
             self.host, self.port, node_id=self.node_id, handler=self._handle,
             allowed_node_ids=set(self.chain.params.validators),
-            ssl_context=self.p2p_ssl_context)
+            ssl_context=self.p2p_ssl_context,
+            require_tls_identity=self.p2p_require_tls_identity)
         await self._server.start()
         self.port = self._server.bound_port
         self._persist_state()

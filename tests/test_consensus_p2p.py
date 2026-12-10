@@ -160,3 +160,81 @@ def test_malformed_frame_is_rejected():
             await read_frame(reader)
 
     asyncio.run(scenario())
+
+
+def _make_cert(tmp_path, name, ou, ca_key, ca_cert):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, name),
+        x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, ou),
+    ])
+    cert = (x509.CertificateBuilder().subject_name(subject)
+            .issuer_name(ca_cert.subject).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1))
+            .not_valid_after(datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .sign(ca_key, hashes.SHA256()))
+    cert_path = tmp_path / f"{name}.pem"
+    key_path = tmp_path / f"{name}.key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption()))
+    return cert_path, key_path
+
+
+def test_mtls_certificate_identity_must_match_node_id(tmp_path):
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test-ca")])
+    ca_cert = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
+               .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+               .not_valid_before(datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1))
+               .not_valid_after(datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1))
+               .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+               .sign(ca_key, hashes.SHA256()))
+    ca_path = tmp_path / "ca.pem"
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    valid_id = "a" * 64
+    other_id = "b" * 64
+    server_cert, server_key = _make_cert(tmp_path, "server", "server", ca_key, ca_cert)
+    client_cert, client_key = _make_cert(tmp_path, "client", valid_id, ca_key, ca_cert)
+    rogue_cert, rogue_key = _make_cert(tmp_path, "rogue", other_id, ca_key, ca_cert)
+
+    def contexts(cert, key):
+        client_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        client_ctx.check_hostname = False
+        client_ctx.verify_mode = ssl.CERT_REQUIRED
+        client_ctx.load_verify_locations(ca_path)
+        client_ctx.load_cert_chain(cert, key)
+        return client_ctx
+
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(server_cert, server_key)
+    server_ctx.verify_mode = ssl.CERT_REQUIRED
+    server_ctx.load_verify_locations(ca_path)
+    good_ctx = contexts(client_cert, client_key)
+    rogue_ctx = contexts(rogue_cert, rogue_key)
+
+    async def scenario():
+        async def handler(peer, message):
+            return {"type": "PONG", "peer": peer}
+        server = P2PServer("127.0.0.1", 0, node_id="server", handler=handler,
+                           allowed_node_ids={valid_id}, ssl_context=server_ctx,
+                           require_tls_identity=True)
+        await server.start()
+        port = server.bound_port
+        good = P2PClient("127.0.0.1", port, node_id=valid_id,
+                         ssl_context=good_ctx)
+        rogue = P2PClient("127.0.0.1", port, node_id=valid_id,
+                          ssl_context=rogue_ctx)
+        try:
+            assert (await good.request({"type": "PING"}))["type"] == "PONG"
+            with pytest.raises(P2PError):
+                await rogue.request({"type": "PING"})
+        finally:
+            await good.close()
+            await rogue.close()
+            await server.stop()
+
+    asyncio.run(scenario())
