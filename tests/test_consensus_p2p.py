@@ -299,3 +299,66 @@ def test_certificate_fingerprint_pinning_rotation_and_revocation(tmp_path):
         assert (await try_client(fingerprint(new_cert), new_cert, new_key))["type"] == "PONG"
 
     asyncio.run(scenario())
+
+
+def test_hot_certificate_revocation_closes_live_connection(tmp_path):
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "revoke-ca")])
+    ca_cert = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
+               .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+               .not_valid_before(datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1))
+               .not_valid_after(datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1))
+               .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+               .sign(ca_key, hashes.SHA256()))
+    ca_path = tmp_path / "revoke-ca.pem"
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    vid = "d" * 64
+    server_cert, server_key = _make_cert(tmp_path, "revoke-server", "server", ca_key, ca_cert)
+    old_cert, old_key = _make_cert(tmp_path, "revoke-old", vid, ca_key, ca_cert)
+    new_cert, new_key = _make_cert(tmp_path, "revoke-new", vid, ca_key, ca_cert)
+
+    def fp(path):
+        cert = x509.load_pem_x509_certificate(path.read_bytes())
+        return certificate_fingerprint(cert.public_bytes(serialization.Encoding.DER))
+
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(server_cert, server_key)
+    server_ctx.verify_mode = ssl.CERT_REQUIRED
+    server_ctx.load_verify_locations(ca_path)
+    def cctx(cert, key):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(ca_path)
+        ctx.load_cert_chain(cert, key)
+        return ctx
+
+    async def scenario():
+        async def handler(peer, message):
+            return {"type": "PONG"}
+        server = P2PServer("127.0.0.1", 0, node_id="server", handler=handler,
+                           allowed_node_ids={vid}, ssl_context=server_ctx,
+                           require_tls_identity=True,
+                           allowed_cert_fingerprints={vid: fp(old_cert)})
+        await server.start()
+        old_client = P2PClient("127.0.0.1", server.bound_port, node_id=vid,
+                               ssl_context=cctx(old_cert, old_key),
+                               expected_peer_id="server")
+        new_client = None
+        try:
+            assert (await old_client.request({"type": "PING"}))["type"] == "PONG"
+            closed = await server.update_cert_fingerprints({vid: fp(new_cert)})
+            assert closed == 1
+            with pytest.raises(P2PError):
+                await old_client.request({"type": "PING"})
+            new_client = P2PClient("127.0.0.1", server.bound_port, node_id=vid,
+                                   ssl_context=cctx(new_cert, new_key),
+                                   expected_peer_id="server")
+            assert (await new_client.request({"type": "PING"}))["type"] == "PONG"
+        finally:
+            await old_client.close()
+            if new_client is not None:
+                await new_client.close()
+            await server.stop()
+
+    asyncio.run(scenario())
