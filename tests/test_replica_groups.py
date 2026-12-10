@@ -398,3 +398,46 @@ def test_upheld_group_challenge_blocks_finality(tmp_path):
             node.materialize_replica_works(assignment.coordinate_digest)
     finally:
         node.store.close()
+
+
+def test_challenge_window_anchors_to_acceptance_height(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        node.produce_block(); node.produce_block()
+        assert node.record_replica_arbitration(
+            assignment.coordinate_digest, {0: True, 1: True})["status"] == "arbitrated"
+        challenger = b"\x73" * 32
+        assert node.challenge_replica_group(
+            assignment.coordinate_digest, challenger,
+            reason="late acceptance")["status"] == "pending"
+        with pytest.raises(NativeNodeError, match="pending challenge"):
+            node.finalize_replica_group(assignment.coordinate_digest)
+        assert node.resolve_replica_challenge(
+            assignment.coordinate_digest, challenger, upheld=False)["status"] == "rejected"
+        with pytest.raises(NativeNodeError, match="challenge window"):
+            node.finalize_replica_group(assignment.coordinate_digest)
+        node.produce_block(); node.produce_block()
+        assert node.finalize_replica_group(
+            assignment.coordinate_digest)["finalized_height"] == 4
+    finally:
+        node.store.close()
+
+
+def test_materialize_rejects_sealed_window(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        node.record_replica_arbitration(assignment.coordinate_digest, {0: True, 1: True})
+        node.produce_block(); node.produce_block()
+        node.finalize_replica_group(assignment.coordinate_digest)
+        with node.store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO sealed_windows(day, window_id, pool, cap, manifest_version, "
+                "manifest_digest, sealed_digest, manifest_json, sealed_height, status) "
+                "VALUES(0, 'replica-window', 'training', '10', 1, ?, ?, '{}', 2, 'sealed')",
+                ("a" * 64, "b" * 64))
+        with pytest.raises(NativeNodeError, match="already sealed"):
+            node.materialize_replica_works(assignment.coordinate_digest)
+    finally:
+        node.store.close()

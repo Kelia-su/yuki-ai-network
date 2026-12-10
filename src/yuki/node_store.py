@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -141,7 +141,8 @@ CREATE TABLE IF NOT EXISTS replica_groups (
     settlement_day INTEGER NOT NULL,
     window_id TEXT NOT NULL,
     total_weight TEXT NOT NULL DEFAULT '0',
-    finalized_height INTEGER
+    finalized_height INTEGER,
+    accepted_height INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS replica_slots (
@@ -864,6 +865,14 @@ class NodeStore:
             );
         """)
 
+    @staticmethod
+    def _migrate_to_20(conn: sqlite3.Connection) -> None:
+        """Version 20: anchor challenge/finality to acceptance, not creation."""
+        columns = {row["name"] for row in conn.execute(
+            "PRAGMA table_info(replica_groups)")}
+        if "accepted_height" not in columns:
+            conn.execute("ALTER TABLE replica_groups ADD COLUMN accepted_height INTEGER")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -874,7 +883,8 @@ class NodeStore:
                  12: cls._migrate_to_12, 13: cls._migrate_to_13,
                  14: cls._migrate_to_14, 15: cls._migrate_to_15,
                  16: cls._migrate_to_16, 17: cls._migrate_to_17,
-                 18: cls._migrate_to_18, 19: cls._migrate_to_19}
+                 18: cls._migrate_to_18, 19: cls._migrate_to_19,
+                 20: cls._migrate_to_20}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -934,6 +944,7 @@ class NodeStore:
             self._migrate_to_17(conn)
             self._migrate_to_18(conn)
             self._migrate_to_19(conn)
+            self._migrate_to_20(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),

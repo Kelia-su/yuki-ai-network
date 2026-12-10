@@ -1668,6 +1668,8 @@ class NativeNode:
                         int(group["steps"]))["atol"])
             except replication.ReplicationError as exc:
                 raise NativeNodeError(f"replica comparison failed: {exc}") from exc
+            state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
+            height = 0 if state is None else int(state["height"])
             accepted = bool(verdict.agree)
             if accepted and spot_check_rate > 0:
                 from .replica_protocol import spot_check_selected
@@ -1685,6 +1687,10 @@ class NativeNode:
             conn.execute(
                 "UPDATE replica_groups SET status=?, verdict_json=? WHERE coordinate_digest=?",
                 (status, json.dumps(verdict_dict, sort_keys=True), coordinate_digest))
+            if status == "accepted":
+                conn.execute(
+                    "UPDATE replica_groups SET accepted_height=COALESCE(accepted_height, ?) "
+                    "WHERE coordinate_digest=?", (height, coordinate_digest))
             for index, slot in enumerate(slots):
                 slot_status = ("accepted" if accepted else
                                "outlier" if verdict.outlier == index else "revealed")
@@ -1728,6 +1734,12 @@ class NativeNode:
             conn.execute(
                 "UPDATE replica_groups SET status=?, verdict_json=? WHERE coordinate_digest=?",
                 (status, json.dumps(verdict, sort_keys=True), coordinate_digest))
+            if accepted:
+                state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
+                height = 0 if state is None else int(state["height"])
+                conn.execute(
+                    "UPDATE replica_groups SET accepted_height=COALESCE(accepted_height, ?) "
+                    "WHERE coordinate_digest=?", (height, coordinate_digest))
             return {"coordinate_digest": coordinate_digest, "status": status,
                     "audit_mode": "replicated" if accepted else "pending",
                     "accepted": accepted}
@@ -1754,7 +1766,10 @@ class NativeNode:
                 raise NativeNodeError("replica group is already finalized")
             state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
             height = 0 if state is None else int(state["height"])
-            if height >= int(group["created_height"]) + self.REPLICA_FINALITY_BLOCKS:
+            accepted_height = group["accepted_height"]
+            anchor = int(accepted_height if accepted_height is not None
+                         else group["created_height"])
+            if height >= anchor + self.REPLICA_FINALITY_BLOCKS:
                 raise NativeNodeError("replica challenge window is closed")
             try:
                 conn.execute(
@@ -1819,12 +1834,17 @@ class NativeNode:
                 return {"coordinate_digest": coordinate_digest, "status": status,
                         "finalized_height": int(group["finalized_height"]),
                         "idempotent": True}
-            pending = conn.execute(
-                "SELECT 1 FROM replica_challenges WHERE coordinate_digest=? "
-                "AND status='pending' LIMIT 1", (coordinate_digest,)).fetchone()
-            if pending is not None:
-                raise NativeNodeError("replica group has a pending challenge")
-            if height < int(group["created_height"]) + self.REPLICA_FINALITY_BLOCKS:
+            challenge = conn.execute(
+                "SELECT status FROM replica_challenges WHERE coordinate_digest=? "
+                "AND status IN ('pending', 'upheld') LIMIT 1",
+                (coordinate_digest,)).fetchone()
+            if challenge is not None:
+                raise NativeNodeError(
+                    f"replica group has a {challenge['status']} challenge")
+            accepted_height = group["accepted_height"]
+            anchor = int(accepted_height if accepted_height is not None
+                         else group["created_height"])
+            if height < anchor + self.REPLICA_FINALITY_BLOCKS:
                 raise NativeNodeError("replica group is still in its challenge window")
             conn.execute(
                 "UPDATE replica_groups SET finalized_height=? WHERE coordinate_digest=?",
@@ -1842,6 +1862,19 @@ class NativeNode:
                 raise NativeNodeError("unknown replica group")
             if group["finalized_height"] is None:
                 raise NativeNodeError("replica group is not finalized")
+            if str(group["status"]) not in ("accepted", "arbitrated"):
+                raise NativeNodeError("replica group is not accepted")
+            challenge = conn.execute(
+                "SELECT 1 FROM replica_challenges WHERE coordinate_digest=? "
+                "AND status IN ('pending', 'upheld') LIMIT 1",
+                (coordinate_digest,)).fetchone()
+            if challenge is not None:
+                raise NativeNodeError("replica group has an unresolved challenge")
+            sealed = conn.execute(
+                "SELECT 1 FROM sealed_windows WHERE day=? AND window_id=?",
+                (int(group["settlement_day"]), str(group["window_id"]))).fetchone()
+            if sealed is not None:
+                raise NativeNodeError("settlement window is already sealed")
             slots = conn.execute(
                 "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
                 (coordinate_digest,)).fetchall()
@@ -1855,6 +1888,8 @@ class NativeNode:
                 share = int(slot["share_weight"])
                 if share <= 0:
                     continue
+                if not _HEX64.fullmatch(str(slot["result_digest"])):
+                    raise NativeNodeError("replica slot has malformed result digest")
                 suffix = hashlib.sha256(
                     f"replica:{coordinate_digest}:{int(slot['slot'])}".encode()).hexdigest()
                 task_id = "replica-" + coordinate_digest[:24] + f"-{int(slot['slot'])}"
