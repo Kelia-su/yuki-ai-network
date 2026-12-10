@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from .. import canonical
 from dataclasses import dataclass, field, replace
 
 from .bft import BFTEngine, BFTError
@@ -17,7 +18,8 @@ from .chain import Chain, ChainError
 from .p2p import P2PClient, P2PError, P2PServer
 from .store import ConsensusStore
 from .signing import (
-    PROPOSAL_CTX, ROUND_CTX, VOTE_CTX, Validator, sign, validator_id,
+    PROPOSAL_CTX, PROPOSAL_ENVELOPE_CTX, ROUND_CTX, VOTE_CTX,
+    Validator, sign, validator_id,
 )
 from .types import (
     Block, CommitCertificate, ConsensusError, PolkaCertificate, Transaction, Vote,
@@ -299,6 +301,55 @@ class ConsensusNode:
             self._store.close()
             self._store = None
 
+    def _proposal_envelope_message(self, height: int, round_no: int,
+                                   valid_round: int, block_hash: str) -> bytes:
+        return canonical.tagged(PROPOSAL_ENVELOPE_CTX, canonical.canonical_json({
+            "chain_id": self.chain.params.chain_id,
+            "height": height,
+            "round": round_no,
+            "valid_round": valid_round,
+            "block_hash": block_hash,
+            "sender": self.node_id,
+        }))
+
+    def _proposal_envelope_signature(self, height: int, round_no: int,
+                                     valid_round: int, block_hash: str) -> str:
+        if self._hybrid:
+            return sign(
+                self.key_pair,
+                self._proposal_envelope_message(
+                    height, round_no, valid_round, block_hash),
+                ctx=PROPOSAL_ENVELOPE_CTX)
+        return test_signature(
+            self.chain.params.chain_id, height, round_no,
+            "proposal-envelope", self.node_id,
+            block_hash + ":" + str(valid_round))
+
+    def _verify_proposal_envelope(self, sender: str, height: int, round_no: int,
+                                  valid_round: int, block_hash: str,
+                                  signature: str) -> bool:
+        if sender not in self.chain.params.validators:
+            return False
+        if sender != self._engine.proposer(height, round_no):
+            return False
+        if self._hybrid:
+            validator = self.validator_public_keys.get(sender)
+            if validator is None:
+                return False
+            return validator.verify(
+                canonical.tagged(PROPOSAL_ENVELOPE_CTX, canonical.canonical_json({
+                    "chain_id": self.chain.params.chain_id,
+                    "height": height,
+                    "round": round_no,
+                    "valid_round": valid_round,
+                    "block_hash": block_hash,
+                    "sender": sender,
+                })),
+                signature, ctx=PROPOSAL_ENVELOPE_CTX)
+        return signature == test_signature(
+            self.chain.params.chain_id, height, round_no,
+            "proposal-envelope", sender, block_hash + ":" + str(valid_round))
+
     def _round_change_message(self, height: int, round_no: int) -> bytes:
         from .. import canonical
         return canonical.tagged(ROUND_CTX, canonical.canonical_json({
@@ -419,8 +470,15 @@ class ConsensusNode:
             except BFTError:
                 return None
             self._persist_state()
+        envelope = self._proposal_envelope_signature(
+            block.header.height, self._engine.round, valid_round,
+            block.header.hash_hex())
         message = {"type": "PROPOSAL", "block": block.to_dict(),
-                   "valid_round": valid_round}
+                   "height": block.header.height,
+                   "round": self._engine.round,
+                   "valid_round": valid_round,
+                   "sender": self.node_id,
+                   "envelope_signature": envelope}
         if polka is not None:
             message["polka"] = polka.to_dict()
         await self._broadcast(message)
@@ -436,6 +494,21 @@ class ConsensusNode:
             if kind == "PROPOSAL":
                 block = Block.from_dict(message.get("block", {}))
                 valid_round = message.get("valid_round", -1)
+                height = message.get("height")
+                round_no = message.get("round")
+                sender = message.get("sender")
+                envelope = message.get("envelope_signature")
+                if (isinstance(height, bool) or not isinstance(height, int)
+                        or isinstance(round_no, bool) or not isinstance(round_no, int)
+                        or isinstance(valid_round, bool)
+                        or not isinstance(valid_round, int)
+                        or block.header.height != height
+                        or not isinstance(sender, str)
+                        or not isinstance(envelope, str)
+                        or not self._verify_proposal_envelope(
+                            sender, height, round_no, valid_round,
+                            block.header.hash_hex(), envelope)):
+                    return {"type": "ERROR", "error": "invalid proposal envelope"}
                 raw_polka = message.get("polka")
                 polka = (PolkaCertificate.from_dict(raw_polka)
                          if raw_polka is not None else None)
@@ -526,8 +599,12 @@ class ConsensusNode:
                               block.transactions)
             self._engine.propose(block)
             self._persist_state()
+        envelope = self._proposal_envelope_signature(
+            block.header.height, 0, -1, block.header.hash_hex())
         await self._broadcast({"type": "PROPOSAL", "block": block.to_dict(),
-                               "valid_round": -1})
+                               "height": block.header.height, "round": 0,
+                               "valid_round": -1, "sender": self.node_id,
+                               "envelope_signature": envelope})
         await self._cast_vote("prevote", block.header.height, 0,
                               block.header.hash_hex())
         return block
