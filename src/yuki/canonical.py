@@ -47,6 +47,7 @@ MLDSA_CTX_POP = b"YUKI/v0.7/account-pop"
 MLDSA_CTX_ROTATION = b"YUKI/v0.7/account-rotate"
 MLDSA_CTX_REPLICA = b"YUKI/v0.7/replica-reveal"
 MLDSA_CTX_ASSIGNMENT = b"YUKI/v0.7/replica-assignment"
+MLDSA_CTX_REFEREE = b"YUKI/v0.7/replica-referee"
 
 
 class CanonicalError(ValueError):

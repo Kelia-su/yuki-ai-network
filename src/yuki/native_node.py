@@ -51,6 +51,7 @@ from .crypto.hybrid import (
 from .node_store import NodeStore
 from . import replica_protocol
 from .replica_assignment import ReplicaAssignment, verify_assignment
+from .replica_referee import RefereeAttestation, verify_attestation
 from .replica_protocol import make_commitment
 from .settlement import (
     APPEAL_WINDOW_DAYS,
@@ -2202,6 +2203,117 @@ class NativeNode:
                     "audit_mode": "replicated" if status == "accepted" else "pending",
                     "verdict": verdict_dict}
 
+    def record_referee_attestation(self, body: dict, signature: bytes,
+                                   referee_public_key: bytes) -> dict:
+        """Verify and store one signed CPU-referee attestation."""
+        try:
+            attestation = RefereeAttestation.from_body(body)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise NativeNodeError(f"invalid referee attestation: {exc}") from exc
+        if not isinstance(signature, bytes) or not isinstance(referee_public_key, bytes):
+            raise NativeNodeError("referee signature/key must be bytes")
+        try:
+            verify_attestation(
+                attestation, signature,
+                HybridPublicKey.from_bytes(referee_public_key),
+                network=self.network, suite=SIGNATURE_SUITE)
+        except Exception as exc:  # noqa: BLE001
+            raise NativeNodeError(f"referee signature rejected: {exc}") from exc
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            if not registry.exists(attestation.referee):
+                raise NativeNodeError("referee account is not registered")
+            if registry.is_revoked(attestation.referee):
+                raise NativeNodeError("referee account is revoked")
+            if registry.account(attestation.referee).public_key.to_bytes() != referee_public_key:
+                raise NativeNodeError("referee key does not match active key")
+            group = conn.execute(
+                "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                (attestation.coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            if group["finalized_height"] is not None:
+                raise NativeNodeError("replica group is already finalized")
+            slot = conn.execute(
+                "SELECT * FROM replica_slots WHERE coordinate_digest=? AND slot=?",
+                (attestation.coordinate_digest, attestation.slot)).fetchone()
+            if slot is None:
+                raise NativeNodeError("unknown replica slot")
+            if str(slot["evidence_digest"]) != attestation.evidence_digest:
+                raise NativeNodeError("referee evidence digest does not match slot")
+            if str(slot["checkpoint_sha256"]) != attestation.checkpoint_sha256:
+                raise NativeNodeError("referee checkpoint does not match slot")
+            if str(slot["result_digest"]) != attestation.result_digest:
+                raise NativeNodeError("referee result does not match slot")
+            try:
+                conn.execute(
+                    "INSERT INTO replica_referee_attestations("
+                    "attestation_id, coordinate_digest, slot, evidence_digest, "
+                    "checkpoint_sha256, result_digest, passed, replay_digest, referee, "
+                    "referee_public_key, signature, created_height) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (attestation.attestation_id, attestation.coordinate_digest,
+                     attestation.slot, attestation.evidence_digest,
+                     attestation.checkpoint_sha256, attestation.result_digest,
+                     int(attestation.passed), attestation.replay_digest,
+                     attestation.referee, referee_public_key, signature,
+                     int(state["height"])))
+            except sqlite3.IntegrityError as exc:
+                raise NativeNodeError("referee already attested this slot") from exc
+            return {"attestation_id": attestation.attestation_id,
+                    "slot": attestation.slot, "passed": attestation.passed}
+
+    def apply_referee_attestations(self, coordinate_digest: str, *,
+                                   threshold: int = 2) -> dict:
+        """Apply per-slot referee attestations with a distinct-referee threshold."""
+        if type(threshold) is not int or threshold < 1:
+            raise NativeNodeError("referee threshold must be positive")
+        with self.store.transaction() as conn:
+            group = conn.execute(
+                "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            if group["finalized_height"] is not None:
+                raise NativeNodeError("replica group is already finalized")
+            slots = conn.execute(
+                "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
+                (coordinate_digest,)).fetchall()
+            accepted_all = True
+            verdicts = {}
+            for slot in slots:
+                rows = conn.execute(
+                    "SELECT DISTINCT passed FROM replica_referee_attestations "
+                    "WHERE coordinate_digest=? AND slot=?",
+                    (coordinate_digest, int(slot["slot"]))).fetchall()
+                count = conn.execute(
+                    "SELECT COUNT(DISTINCT referee) FROM replica_referee_attestations "
+                    "WHERE coordinate_digest=? AND slot=? AND passed=1",
+                    (coordinate_digest, int(slot["slot"]))).fetchone()[0]
+                if count < threshold or len(rows) != 1 or not int(rows[0]["passed"]):
+                    accepted_all = False
+                    verdicts[str(slot["slot"])] = False
+                else:
+                    verdicts[str(slot["slot"])] = True
+                conn.execute(
+                    "UPDATE replica_slots SET status=? WHERE coordinate_digest=? AND slot=?",
+                    ("accepted" if verdicts[str(slot["slot"])] else "outlier",
+                     coordinate_digest, int(slot["slot"])))
+            status = "arbitrated" if accepted_all else "disputed"
+            state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
+            height = 0 if state is None else int(state["height"])
+            conn.execute(
+                "UPDATE replica_groups SET status=?, verdict_json=?, referee_verified=? "
+                "WHERE coordinate_digest=?",
+                (status, json.dumps({"referee": True, "verdicts": verdicts}, sort_keys=True),
+                 int(accepted_all), coordinate_digest))
+            if accepted_all:
+                conn.execute(
+                    "UPDATE replica_groups SET accepted_height=COALESCE(accepted_height, ?) "
+                    "WHERE coordinate_digest=?", (height, coordinate_digest))
+            return {"coordinate_digest": coordinate_digest, "status": status,
+                    "referee_verified": int(accepted_all)}
+
     def record_replica_arbitration(self, coordinate_digest: str,
                                    verdicts: dict[int, bool]) -> dict:
         """Write external CPU-referee verdicts back to the replica group.
@@ -2243,7 +2355,9 @@ class NativeNode:
                 "UPDATE replica_groups SET status=?, verdict_json=?, referee_verified=? "
                 "WHERE coordinate_digest=?",
                 (status, json.dumps(verdict, sort_keys=True),
-                 int(accepted and all_revealed), coordinate_digest))
+                 int(accepted and all_revealed and
+                     os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) == "1"),
+                 coordinate_digest))
             if accepted:
                 state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
                 height = 0 if state is None else int(state["height"])

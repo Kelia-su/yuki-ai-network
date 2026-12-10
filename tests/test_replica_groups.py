@@ -9,6 +9,7 @@ from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode, NativeNodeError
 from yuki.replica_protocol import MIN_REPLICA_SPOT_CHECK_RATE, make_commitment
+from yuki.replica_referee import RefereeAttestation
 from yuki.node_store import NodeStore
 
 
@@ -1117,3 +1118,60 @@ def test_arbitration_without_reveals_cannot_materialize(share_node):
     share_node.finalize_replica_group("a" * 64)
     with pytest.raises(NativeNodeError, match="referee verification or spot-check"):
         share_node.materialize_replica_works("a" * 64)
+
+
+def test_signed_referee_attestations_apply_threshold(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        referee_keys = [HybridKeyPair.generate() for _ in range(2)]
+        referees = [_register_worker(node, key) for key in referee_keys]
+        with node.store.read() as conn:
+            slots = conn.execute(
+                "SELECT slot, evidence_digest, checkpoint_sha256, result_digest "
+                "FROM replica_slots ORDER BY slot").fetchall()
+        for slot in slots:
+            for key, referee in zip(referee_keys, referees):
+                attestation = RefereeAttestation(
+                    coordinate_digest=assignment.coordinate_digest,
+                    slot=int(slot["slot"]),
+                    evidence_digest=str(slot["evidence_digest"]),
+                    checkpoint_sha256=str(slot["checkpoint_sha256"]),
+                    result_digest=str(slot["result_digest"]),
+                    passed=True,
+                    replay_digest=hashlib.sha256(b"replay").hexdigest(),
+                    referee=referee)
+                node.record_referee_attestation(
+                    attestation.body(), attestation.sign(key), key.public_key.to_bytes())
+        applied = node.apply_referee_attestations(assignment.coordinate_digest, threshold=2)
+        assert applied["status"] == "arbitrated"
+        assert applied["referee_verified"] == 1
+        node.produce_block(); node.produce_block()
+        node.finalize_replica_group(assignment.coordinate_digest)
+        result = node.materialize_replica_works(assignment.coordinate_digest)
+        assert [work["weight"] for work in result["works"]] == ["5", "5"]
+    finally:
+        node.store.close()
+
+
+def test_referee_threshold_is_required(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        key = HybridKeyPair.generate()
+        referee = _register_worker(node, key)
+        with node.store.read() as conn:
+            slot = conn.execute("SELECT * FROM replica_slots WHERE slot=0").fetchone()
+        attestation = RefereeAttestation(
+            coordinate_digest=assignment.coordinate_digest, slot=0,
+            evidence_digest=str(slot["evidence_digest"]),
+            checkpoint_sha256=str(slot["checkpoint_sha256"]),
+            result_digest=str(slot["result_digest"]), passed=True,
+            replay_digest=hashlib.sha256(b"replay").hexdigest(), referee=referee)
+        node.record_referee_attestation(
+            attestation.body(), attestation.sign(key), key.public_key.to_bytes())
+        applied = node.apply_referee_attestations(assignment.coordinate_digest, threshold=2)
+        assert applied["status"] == "disputed"
+        assert applied["referee_verified"] == 0
+    finally:
+        node.store.close()
