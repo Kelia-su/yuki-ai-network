@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import ssl
 import uuid
 from typing import Any, Awaitable, Callable
 
@@ -63,7 +64,8 @@ class P2PServer:
     def __init__(self, host: str, port: int, *, node_id: str,
                  handler: Handler, allowed_node_ids: set[str] | None = None,
                  max_connections: int = 64,
-                 read_timeout: float = READ_TIMEOUT) -> None:
+                 read_timeout: float = READ_TIMEOUT,
+                 ssl_context: ssl.SSLContext | None = None) -> None:
         self.host = host
         self.port = port
         self.node_id = node_id
@@ -72,6 +74,7 @@ class P2PServer:
                                  if allowed_node_ids is not None else None)
         self.max_connections = max(1, int(max_connections))
         self.read_timeout = float(read_timeout)
+        self.ssl_context = ssl_context
         self._active = 0
         self._server: asyncio.AbstractServer | None = None
         self._writers: dict[str, asyncio.StreamWriter] = {}
@@ -82,7 +85,7 @@ class P2PServer:
         if self._server is not None:
             raise P2PError("server already started")
         self._server = await asyncio.start_server(
-            self._handle, self.host, self.port)
+            self._handle, self.host, self.port, ssl=self.ssl_context)
         sockets = self._server.sockets or []
         if sockets:
             self.port = int(sockets[0].getsockname()[1])
@@ -191,11 +194,13 @@ class P2PClient:
     """Small persistent client for one peer."""
 
     def __init__(self, host: str, port: int, *, node_id: str,
-                 timeout: float = 5.0) -> None:
+                 timeout: float = 5.0,
+                 ssl_context: ssl.SSLContext | None = None) -> None:
         self.host = host
         self.port = port
         self.node_id = node_id
         self.timeout = timeout
+        self.ssl_context = ssl_context
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
@@ -204,7 +209,8 @@ class P2PClient:
         if self._writer is not None:
             return
         self._reader, self._writer = await asyncio.wait_for(
-            asyncio.open_connection(self.host, self.port), timeout=self.timeout)
+            asyncio.open_connection(
+                self.host, self.port, ssl=self.ssl_context), timeout=self.timeout)
 
     async def request(self, message: Message) -> Message:
         async with self._lock:

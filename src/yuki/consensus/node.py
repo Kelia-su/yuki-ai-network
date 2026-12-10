@@ -62,6 +62,8 @@ class ConsensusNode:
     validator_public_keys: dict[str, Validator] | None = None
     store_path: str | None = None
     round_timeout: float = 5.0
+    p2p_ssl_context: object | None = None
+    p2p_client_ssl_context: object | None = None
     host: str = "127.0.0.1"
     port: int = 0
     max_sync_blocks: int = 32
@@ -192,7 +194,8 @@ class ConsensusNode:
                         self._precommit_sent.add(marker)
         self._server = P2PServer(
             self.host, self.port, node_id=self.node_id, handler=self._handle,
-            allowed_node_ids=set(self.chain.params.validators))
+            allowed_node_ids=set(self.chain.params.validators),
+            ssl_context=self.p2p_ssl_context)
         await self._server.start()
         self.port = self._server.bound_port
         self._persist_state()
@@ -204,7 +207,8 @@ class ConsensusNode:
         for node_id, (host, port) in self.peers.items():
             if node_id == self.node_id:
                 continue
-            client = P2PClient(host, port, node_id=self.node_id)
+            client = P2PClient(host, port, node_id=self.node_id,
+                               ssl_context=self.p2p_client_ssl_context)
             self._clients[node_id] = client
             try:
                 await client.request({"type": "HELLO", "height": self.chain.head.header.height})

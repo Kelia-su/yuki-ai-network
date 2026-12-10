@@ -2,9 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
+import ssl
 
 import pytest
 
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from yuki.consensus.p2p import (
     MAX_FRAME,
     P2PClient,
@@ -97,6 +103,44 @@ def test_client_reconnects_after_peer_restart():
             if second is not None:
                 await second.stop()
             await first.stop()
+
+    asyncio.run(scenario())
+
+
+def test_tls_request_response(tmp_path):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1))
+            .not_valid_after(datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1))
+            .sign(key, hashes.SHA256()))
+    cert_path = tmp_path / "cert.pem"
+    key_path = tmp_path / "key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption()))
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(cert_path, key_path)
+    client_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client_ctx.check_hostname = False
+    client_ctx.verify_mode = ssl.CERT_NONE
+
+    async def scenario():
+        async def handler(peer, message):
+            return {"type": "PONG"}
+        server = P2PServer("127.0.0.1", 0, node_id="server", handler=handler,
+                           ssl_context=server_ctx)
+        await server.start()
+        client = P2PClient("127.0.0.1", server.bound_port, node_id="client",
+                           ssl_context=client_ctx)
+        try:
+            response = await client.request({"type": "PING"})
+            assert response["type"] == "PONG"
+        finally:
+            await client.close()
+            await server.stop()
 
     asyncio.run(scenario())
 
