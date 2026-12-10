@@ -210,10 +210,10 @@ def test_effective_tokens_differ_from_samples(corpus_file: Path, tmp_path: Path)
     assert report["training_partition"]["windows_sampled"] == 5 * CFG.batch
     determinism = report["environment"]["determinism"]
     assert determinism["tf32"] is False
-    assert determinism["deterministic_algorithms_warn_only"] is True
+    assert determinism["deterministic_algorithms_warn_only"] is False
     assert determinism["bitwise_reproducibility"] == "conditional"
     assert determinism["guaranteed_bitwise"] is False
-    assert determinism["attention_backend"] == "torch default (not pinned)"
+    assert determinism["attention_backend"] == "math SDP; flash/mem-efficient disabled on CUDA"
     assert determinism["cublas_workspace_config"]
     assert (tmp_path / "report.json").is_file()
     assert load_checkpoint(tmp_path / "ckpt.pt").step == 5

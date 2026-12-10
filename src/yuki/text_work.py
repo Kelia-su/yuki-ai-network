@@ -580,6 +580,7 @@ def _load_fixed_context(
     *,
     baseline_path: str | os.PathLike[str],
     corpus_path: str | os.PathLike[str],
+    device_override: str | None = None,
 ):
     checkpoint_path = Path(baseline_path)
     if not checkpoint_path.is_file():
@@ -605,9 +606,13 @@ def _load_fixed_context(
         raise TextWorkError("baseline checkpoint has no optimizer state")
     text_lm._validate_corpus_against_checkpoint(corpus, assignment.config, loaded.corpus)
     text_lm.configure_determinism(assignment.config.seed)
-    model, resolved = text_lm.model_from_checkpoint(loaded, device="cpu")
-    if str(resolved) != "cpu":
-        raise TextWorkError("phase-3 replay must resolve to CPU")
+    requested = assignment.device if device_override is None else device_override
+    if requested not in ("cpu", "cuda"):
+        raise TextWorkError("device override must be cpu or cuda")
+    model, resolved = text_lm.model_from_checkpoint(loaded, device=requested)
+    if str(resolved) != requested:
+        raise TextWorkError(
+            f"requested {requested} device but replay resolved to {resolved}")
     optimizer = text_lm.optimizer_from_checkpoint(loaded, model, resolved)
     return corpus, loaded, model, optimizer, resolved
 
@@ -618,6 +623,7 @@ def _execute_fixed_segment(
     baseline_path: str | os.PathLike[str],
     corpus_path: str | os.PathLike[str],
     work_dir: str | os.PathLike[str],
+    device_override: str | None = None,
 ) -> dict[str, Any]:
     target_dir = Path(work_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -626,7 +632,8 @@ def _execute_fixed_segment(
     if checkpoint_path.exists() or evidence_path.exists():
         raise TextWorkError(f"work directory already contains a result: {target_dir}")
     corpus, loaded, model, optimizer, resolved = _load_fixed_context(
-        assignment, baseline_path=baseline_path, corpus_path=corpus_path
+        assignment, baseline_path=baseline_path, corpus_path=corpus_path,
+        device_override=device_override,
     )
     tokens = np.frombuffer(corpus.data, dtype=np.uint8)
     ranges = text_lm.split_ranges(len(tokens), assignment.config)
@@ -849,6 +856,7 @@ def audit_worker_result(
     result_checkpoint_path: str | os.PathLike[str] | None = None,
     rtol: float = 1e-7,
     atol: float = 1e-9,
+    device_override: str | None = None,
 ) -> TextWorkAudit:
     """Replay the fixed segment and return an auditor verdict (no pass flag)."""
     if not 0.0 <= rtol <= 1.0 or not 0.0 <= atol <= 1.0:
@@ -963,6 +971,7 @@ def audit_worker_result(
             baseline_path=baseline_path,
             corpus_path=corpus_path,
             work_dir=auditor_dir,
+            device_override=device_override,
         )
     except Exception as exc:  # noqa: BLE001 - auditor failure is not a pass
         return _failed_audit(

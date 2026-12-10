@@ -471,7 +471,17 @@ def configure_determinism(seed: int) -> dict[str, Any]:
         torch.backends.cuda.matmul.allow_tf32 = False
     except (AttributeError, RuntimeError):  # pragma: no cover - build dependent
         pass
-    torch.use_deterministic_algorithms(True, warn_only=True)
+    if torch.cuda.is_available():
+        # Memory-efficient/flash attention are not deterministic on all builds.
+        # Pin the math SDP backend before any replay/worker CUDA context.
+        for name, enabled in (("enable_flash_sdp", False),
+                              ("enable_mem_efficient_sdp", False),
+                              ("enable_math_sdp", True)):
+            try:
+                getattr(torch.backends.cuda, name)(enabled)
+            except (AttributeError, RuntimeError):
+                pass
+    torch.use_deterministic_algorithms(True, warn_only=False)
     return {
         "seed": seed,
         "tf32": False,
@@ -479,11 +489,11 @@ def configure_determinism(seed: int) -> dict[str, Any]:
         "cudnn_deterministic": True,
         "cudnn_benchmark": False,
         "deterministic_algorithms": True,
-        "deterministic_algorithms_warn_only": True,
+        "deterministic_algorithms_warn_only": False,
         "bitwise_reproducibility": "conditional",
         "guaranteed_bitwise": False,
         "requires_same": ["torch", "cuda", "cublas", "gpu", "driver", "os"],
-        "attention_backend": "torch default (not pinned)",
+        "attention_backend": "math SDP; flash/mem-efficient disabled on CUDA",
         "cublas_workspace_config": os.environ.get("CUBLAS_WORKSPACE_CONFIG"),
         "note": (
             "no unconditional bitwise claim: warn_only=True permits a fallback "
