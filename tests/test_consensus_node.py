@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 
+import pytest
+
 from yuki.consensus.chain import Chain, ChainParams
-from yuki.consensus.node import ConsensusNode, test_signature as make_test_signature
+from yuki.consensus.node import ConsensusNode, NodeError, test_signature as make_test_signature
 from yuki.consensus.p2p import P2PClient
 from yuki.consensus.types import CommitCertificate, Transaction, Vote
 
@@ -33,7 +35,7 @@ async def scenario() -> None:
     p = params()
     balances = {digest("alice"): 100}
     nodes = [
-        ConsensusNode(Chain.genesis(p, balances, require_signatures=False), i, port=0)
+        ConsensusNode(Chain.genesis(p, balances, require_signatures=False), i, port=0, tls_required=False)
         for i in range(4)
     ]
     try:
@@ -67,11 +69,11 @@ async def sync_scenario() -> None:
              signature=make_test_signature(7, 1, 0, "precommit", p.validators[i],
                                       block.header.hash_hex()))
         for i in range(3))
-    source = ConsensusNode(source_chain, 0, port=0)
+    source = ConsensusNode(source_chain, 0, port=0, tls_required=False)
     source._certificates[1] = CommitCertificate(
         chain_id=7, height=1, round=0, block_hash=block.header.hash_hex(),
         votes=votes)
-    target = ConsensusNode(Chain.genesis(p, balances, require_signatures=False), 2, port=0)
+    target = ConsensusNode(Chain.genesis(p, balances, require_signatures=False), 2, port=0, tls_required=False)
     try:
         await source.start()
         await target.start()
@@ -84,6 +86,13 @@ async def sync_scenario() -> None:
         await source.stop()
 
 
+def test_production_node_requires_tls_and_mtls():
+    p = params()
+    chain = Chain.genesis(p, {digest("alice"): 100}, require_signatures=False)
+    with pytest.raises(NodeError):
+        ConsensusNode(chain, 0)
+
+
 def test_peer_block_sync():
     asyncio.run(sync_scenario())
 
@@ -91,7 +100,7 @@ def test_peer_block_sync():
 async def multi_height_scenario() -> None:
     p = params()
     balances = {digest("alice"): 100}
-    nodes = [ConsensusNode(Chain.genesis(p, balances, require_signatures=False), i, port=0) for i in range(4)]
+    nodes = [ConsensusNode(Chain.genesis(p, balances, require_signatures=False), i, port=0, tls_required=False) for i in range(4)]
     try:
         for node in nodes:
             await node.start()
@@ -112,7 +121,7 @@ async def multi_height_scenario() -> None:
 
 async def forged_commit_scenario() -> None:
     p = params()
-    target = ConsensusNode(Chain.genesis(p, {digest("alice"): 100}, require_signatures=False), 0, port=0)
+    target = ConsensusNode(Chain.genesis(p, {digest("alice"): 100}, require_signatures=False), 0, port=0, tls_required=False)
     client = None
     try:
         await target.start()
@@ -132,7 +141,7 @@ async def forged_commit_scenario() -> None:
 async def transaction_scenario() -> None:
     p = params()
     alice, bob = digest("alice"), digest("bob")
-    nodes = [ConsensusNode(Chain.genesis(p, {alice: 100}, require_signatures=False), i, port=0)
+    nodes = [ConsensusNode(Chain.genesis(p, {alice: 100}, require_signatures=False), i, port=0, tls_required=False)
              for i in range(4)]
     try:
         for node in nodes:
@@ -164,7 +173,7 @@ def test_commit_without_finality_certificate_is_rejected():
 async def timeout_scenario() -> None:
     p = params()
     balances = {digest("alice"): 100}
-    nodes = [ConsensusNode(Chain.genesis(p, balances, require_signatures=False), i, port=0,
+    nodes = [ConsensusNode(Chain.genesis(p, balances, require_signatures=False), i, port=0, tls_required=False,
                            round_timeout=0.3) for i in range(4)]
     try:
         for node in nodes:
@@ -200,7 +209,7 @@ def test_four_nodes_commit_one_block():
 async def run_with_offline(offline_count: int) -> list[ConsensusNode]:
     p = params()
     balances = {digest("alice"): 100}
-    nodes = [ConsensusNode(Chain.genesis(p, balances, require_signatures=False), i, port=0) for i in range(4)]
+    nodes = [ConsensusNode(Chain.genesis(p, balances, require_signatures=False), i, port=0, tls_required=False) for i in range(4)]
     for node in nodes:
         await node.start()
     endpoints = {node.node_id: (node.host, node.port) for node in nodes}

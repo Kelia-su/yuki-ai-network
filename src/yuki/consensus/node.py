@@ -65,6 +65,7 @@ class ConsensusNode:
     p2p_ssl_context: object | None = None
     p2p_client_ssl_context: object | None = None
     p2p_require_tls_identity: bool = False
+    tls_required: bool = True
     host: str = "127.0.0.1"
     port: int = 0
     max_sync_blocks: int = 32
@@ -90,6 +91,13 @@ class ConsensusNode:
         if not 0 <= self.validator_index < len(self.chain.params.validators):
             raise NodeError("validator_index out of range")
         self.validator = self.chain.params.validators[self.validator_index]
+        if self.tls_required:
+            if self.p2p_ssl_context is None or self.p2p_client_ssl_context is None:
+                raise NodeError(
+                    "production consensus requires TLS server/client contexts")
+            if not self.p2p_require_tls_identity:
+                raise NodeError(
+                    "production consensus requires mTLS certificate identity")
         self._hybrid = self.key_pair is not None
         if self._hybrid:
             if self.validator_public_keys is None:

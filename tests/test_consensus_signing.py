@@ -35,7 +35,7 @@ async def scenario() -> None:
     alice, bob = digest("alice"), digest("bob")
     nodes = [
         ConsensusNode(Chain.genesis(params, {alice: 100}, require_signatures=False), i,
-                      key_pair=keys[i], validator_public_keys=validators)
+                      tls_required=False, key_pair=keys[i], validator_public_keys=validators)
         for i in range(4)
     ]
     try:
@@ -66,7 +66,7 @@ def test_forged_hybrid_vote_is_rejected():
     validators = {item: Validator(item, key.public_key)
                   for item, key in zip(ids, keys)}
     params = ChainParams(chain_id=7, validators=ids)
-    node = ConsensusNode(Chain.genesis(params, {digest("alice"): 100}), 0,
+    node = ConsensusNode(Chain.genesis(params, {digest("alice"): 100}), 0, tls_required=False,
                          key_pair=keys[0], validator_public_keys=validators)
     try:
         forged = Vote(chain_id=7, validator=ids[1], height=1,

@@ -34,7 +34,7 @@ async def main() -> int:
     params = ChainParams(chain_id=7, validators=validators)
     balances = {digest("alice"): 100}
     nodes = [
-        ConsensusNode(Chain.genesis(params, balances), i, port=0)
+        ConsensusNode(Chain.genesis(params, balances), i, port=0, tls_required=False)
         for i in range(4)
     ]
     try:
