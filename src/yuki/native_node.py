@@ -1614,6 +1614,37 @@ class NativeNode:
             return {"coordinate_digest": coordinate_digest, "steps": steps,
                     "slots": len(normalized), "status": "collecting"}
 
+    def enroll_replica_worker(self, account: bytes, *,
+                               worker_public_key: bytes,
+                               backend_hash: str) -> dict:
+        """Enroll a registered worker for registry-driven selection."""
+        if not isinstance(account, bytes) or len(account) != 32:
+            raise NativeNodeError("worker account must be 32 bytes")
+        if not isinstance(worker_public_key, bytes):
+            raise NativeNodeError("worker_public_key must be bytes")
+        if not isinstance(backend_hash, str) or not _HEX64.fullmatch(backend_hash):
+            raise NativeNodeError("backend_hash must be 64 lowercase hex")
+        with self.store.transaction() as conn:
+            state, registry = self._load(conn)
+            if not registry.exists(account):
+                raise NativeNodeError("worker account is not registered")
+            if registry.is_revoked(account):
+                raise NativeNodeError("worker account is revoked")
+            if registry.account(account).public_key.to_bytes() != worker_public_key:
+                raise NativeNodeError("worker key does not match active registry key")
+            existing = conn.execute(
+                "SELECT * FROM replica_workers WHERE account=?", (account,)).fetchone()
+            if existing is not None and bytes(existing["worker_public_key"]) != worker_public_key:
+                raise NativeNodeError("worker account is enrolled with a different key")
+            conn.execute(
+                "INSERT INTO replica_workers(account, worker_public_key, backend_hash, "
+                "enrolled_height, active) VALUES(?, ?, ?, ?, 1) "
+                "ON CONFLICT(account) DO UPDATE SET backend_hash=excluded.backend_hash, "
+                "active=1",
+                (account, worker_public_key, backend_hash, int(state["height"])))
+            return {"account": account.hex(), "backend_hash": backend_hash,
+                    "active": True, "enrolled_height": int(state["height"])}
+
     def create_replica_group_from_pool(
         self,
         coordinate_digest: str,
@@ -1681,30 +1712,45 @@ class NativeNode:
 
         with self.store.read() as conn:
             state, registry = self._load(conn)
-            addresses = registry.addresses()
+            rows = conn.execute(
+                "SELECT * FROM replica_workers WHERE active=1 ORDER BY account").fetchall()
             candidates = []
-            for address in addresses:
-                meta = worker_metadata.get(bytes(address).hex())
-                if meta is None:
+            for row in rows:
+                account = bytes(row["account"])
+                if registry.is_revoked(account):
                     continue
-                if registry.is_revoked(bytes(address)):
+                active_key = registry.account(account).public_key.to_bytes()
+                if active_key != bytes(row["worker_public_key"]):
                     continue
-                payout = meta.get("payout_account")
-                if not isinstance(payout, bytes) or len(payout) != 32:
-                    raise NativeNodeError(
-                        "worker metadata must include a 32-byte payout_account")
                 candidates.append({
-                    "account": payout,
-                    "worker_public_key": registry.account(bytes(address)).public_key.to_bytes(),
-                    "backend_hash": meta["backend_hash"],
-                    "commitment": meta["commitment"],
+                    "account": account,
+                    "worker_public_key": active_key,
+                    "backend_hash": str(row["backend_hash"]),
+                    "commitment": "0" * 64,
                 })
         if len(candidates) < replica_count:
-            raise NativeNodeError("not enough registered replica workers with metadata")
+            raise NativeNodeError("not enough enrolled replica workers")
         selected = select_replica_workers(candidates, replica_count, selection_seed)
+        slots = []
+        for worker in selected:
+            account_hex = bytes(worker["account"]).hex()
+            meta = worker_metadata.get(account_hex)
+            if meta is None:
+                raise NativeNodeError(
+                    f"missing metadata for selected worker {account_hex}")
+            payout = meta.get("payout_account")
+            if not isinstance(payout, bytes) or len(payout) != 32:
+                raise NativeNodeError("worker metadata must include a 32-byte payout_account")
+            slots.append({
+                "account": payout,
+                "worker_public_key": worker["worker_public_key"],
+                "worker_account": bytes(worker["account"]),
+                "backend_hash": worker["backend_hash"],
+                "commitment": meta["commitment"],
+            })
         return self.create_replica_group(
             coordinate_digest, steps=steps, settlement_day=settlement_day,
-            window_id=window_id, slots=selected, total_weight=total_weight,
+            window_id=window_id, slots=slots, total_weight=total_weight,
             assignment_account=assignment_account,
             assignment_work_units=assignment_work_units,
             allow_unregistered_workers=allow_unregistered_workers,

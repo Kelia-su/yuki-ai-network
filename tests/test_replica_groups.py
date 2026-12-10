@@ -1075,6 +1075,10 @@ def test_pool_selection_creates_group(monkeypatch, share_node):
 def test_registry_selection_ignores_caller_roster(share_node):
     keys = [HybridKeyPair.generate() for _ in range(3)]
     accounts = [_register_worker(share_node, key) for key in keys]
+    for account, key in zip(accounts, keys):
+        share_node.enroll_replica_worker(
+            account, worker_public_key=key.public_key.to_bytes(),
+            backend_hash=_backend_hash())
     payouts = [_register_worker(share_node, HybridKeyPair.generate()) for _ in accounts]
     metadata = {
         account.hex(): {"backend_hash": _backend_hash(), "commitment": "b" * 64,

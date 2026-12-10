@@ -110,7 +110,7 @@ def test_v24_replica_verification_migration_preserves_rows(tmp_path, version):
         store = _store(tmp_path, path.name)
         try:
             with store.read() as conn:
-                assert int(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == 24
+                assert int(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == SCHEMA_VERSION
                 groups = conn.execute("SELECT * FROM replica_groups ORDER BY coordinate_digest").fetchall()
                 assert [{key: row[key] for key in before_groups[0]} for row in groups] == before_groups
                 assert all(row["referee_verified"] == row["spot_checked"] == 0 for row in groups)
