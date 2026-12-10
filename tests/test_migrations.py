@@ -116,7 +116,7 @@ def test_replica_weights_migrate_preserving_rows(tmp_path, version, shape):
         store = NodeStore(path, network="yuki-testnet")
         try:
             with store.read() as conn:
-                assert int(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == 17
+                assert int(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == SCHEMA_VERSION
                 group = conn.execute("SELECT * FROM replica_groups").fetchone()
                 assert group["total_weight"] == ("10" if shape == "current" else "0")
                 assert (group["status"], group["verdict_json"], group["created_height"]) == ("accepted", "{}", 7)

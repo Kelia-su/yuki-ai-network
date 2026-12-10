@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -140,7 +140,8 @@ CREATE TABLE IF NOT EXISTS replica_groups (
     created_height INTEGER NOT NULL,
     settlement_day INTEGER NOT NULL,
     window_id TEXT NOT NULL,
-    total_weight TEXT NOT NULL DEFAULT '0'
+    total_weight TEXT NOT NULL DEFAULT '0',
+    finalized_height INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS replica_slots (
@@ -830,6 +831,14 @@ class NodeStore:
             conn.execute(f"DROP TABLE {table}")
             conn.execute(f"ALTER TABLE {table}_rebuild RENAME TO {table}")
 
+    @staticmethod
+    def _migrate_to_18(conn: sqlite3.Connection) -> None:
+        """Version 18: replica groups get a finality height."""
+        columns = {row["name"] for row in conn.execute(
+            "PRAGMA table_info(replica_groups)")}
+        if "finalized_height" not in columns:
+            conn.execute("ALTER TABLE replica_groups ADD COLUMN finalized_height INTEGER")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -839,7 +848,8 @@ class NodeStore:
                  10: cls._migrate_to_10, 11: cls._migrate_to_11,
                  12: cls._migrate_to_12, 13: cls._migrate_to_13,
                  14: cls._migrate_to_14, 15: cls._migrate_to_15,
-                 16: cls._migrate_to_16, 17: cls._migrate_to_17}
+                 16: cls._migrate_to_16, 17: cls._migrate_to_17,
+                 18: cls._migrate_to_18}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -897,6 +907,7 @@ class NodeStore:
                 return
             # Unversioned files may already contain legacy replica tables.
             self._migrate_to_17(conn)
+            self._migrate_to_18(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),

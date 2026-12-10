@@ -1732,6 +1732,90 @@ class NativeNode:
                     "audit_mode": "replicated" if accepted else "pending",
                     "accepted": accepted}
 
+    REPLICA_FINALITY_BLOCKS = 2
+
+    def finalize_replica_group(self, coordinate_digest: str) -> dict:
+        """Finalize an accepted group only after the challenge window."""
+        with self.store.transaction() as conn:
+            group = conn.execute(
+                "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
+            height = 0 if state is None else int(state["height"])
+            status = str(group["status"])
+            if status not in ("accepted", "arbitrated"):
+                raise NativeNodeError("only accepted/arbitrated replica groups can finalize")
+            if int(group["finalized_height"] or -1) >= 0:
+                return {"coordinate_digest": coordinate_digest, "status": status,
+                        "finalized_height": int(group["finalized_height"]),
+                        "idempotent": True}
+            if height < int(group["created_height"]) + self.REPLICA_FINALITY_BLOCKS:
+                raise NativeNodeError("replica group is still in its challenge window")
+            conn.execute(
+                "UPDATE replica_groups SET finalized_height=? WHERE coordinate_digest=?",
+                (height, coordinate_digest))
+            return {"coordinate_digest": coordinate_digest, "status": status,
+                    "finalized_height": height, "idempotent": False}
+
+    def materialize_replica_works(self, coordinate_digest: str) -> dict:
+        """Create replicated works from a finalized group; idempotent."""
+        with self.store.transaction() as conn:
+            group = conn.execute(
+                "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            if group["finalized_height"] is None:
+                raise NativeNodeError("replica group is not finalized")
+            slots = conn.execute(
+                "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
+                (coordinate_digest,)).fetchall()
+            if any(str(slot["status"]) != "accepted" for slot in slots):
+                raise NativeNodeError("all replica slots must be accepted")
+            total = sum(int(slot["share_weight"]) for slot in slots)
+            if total != int(group["total_weight"]):
+                raise NativeNodeError("replica share weights do not sum to total_weight")
+            created = []
+            for slot in slots:
+                share = int(slot["share_weight"])
+                if share <= 0:
+                    continue
+                suffix = hashlib.sha256(
+                    f"replica:{coordinate_digest}:{int(slot['slot'])}".encode()).hexdigest()
+                task_id = "replica-" + coordinate_digest[:24] + f"-{int(slot['slot'])}"
+                assignment_key = suffix
+                work_id = "wu-" + assignment_key
+                existing = conn.execute(
+                    "SELECT * FROM works WHERE task_id=?", (task_id,)).fetchone()
+                if existing is not None:
+                    created.append(self._work_dict(existing))
+                    continue
+                conn.execute(
+                    "INSERT INTO tasks(task_id, kind, account, round, shard, step_start, "
+                    "step_end, base_digest, units_per_step, assignment_key, work_id, weight) "
+                    "VALUES(?, 'training', ?, 0, ?, 0, ?, ?, 1, ?, ?, ?)",
+                    (task_id, bytes(slot["account"]), int(slot["slot"]),
+                     int(group["steps"]), coordinate_digest, assignment_key,
+                     work_id, str(share)))
+                audit_digest = hashlib.sha256(
+                    f"replica-audit:{coordinate_digest}:{int(slot['slot'])}:"
+                    f"{slot['result_digest']}".encode()).hexdigest()
+                conn.execute(
+                    "INSERT INTO works(work_id, assignment_key, task_id, account, weight, "
+                    "result_digest, audit_digest, settlement_day, window_id, accepted_height, "
+                    "status, audit_mode) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audited', 'replicated')",
+                    (work_id, assignment_key, task_id, bytes(slot["account"]), str(share),
+                     str(slot["result_digest"]), audit_digest,
+                     int(group["settlement_day"]), str(group["window_id"]),
+                     int(group["finalized_height"])))
+                created.append(self._work_dict(conn.execute(
+                    "SELECT * FROM works WHERE work_id=?", (work_id,)).fetchone()))
+            return {"coordinate_digest": coordinate_digest,
+                    "total_weight": str(group["total_weight"]),
+                    "works": created}
+
     @staticmethod
     def _work_dict(row: sqlite3.Row) -> dict:
         return {
@@ -1746,6 +1830,7 @@ class NativeNode:
             "window_id": str(row["window_id"]),
             "accepted_height": int(row["accepted_height"]),
             "status": str(row["status"]),
+            "audit_mode": str(row["audit_mode"]),
         }
 
     # -- fixed window/day budget -------------------------------------------
@@ -2334,7 +2419,7 @@ class NativeNode:
                 "SELECT w.*, t.kind AS task_kind FROM works w "
                 "JOIN tasks t ON t.task_id = w.task_id "
                 "WHERE w.settlement_day = ? AND w.window_id = ? AND w.pool = ? "
-                    "AND w.status = 'audited' AND w.audit_mode = 'replayed' "
+                    "AND w.status = 'audited' AND w.audit_mode IN ('replayed', 'replicated') "
                 "ORDER BY w.accepted_height, w.work_id",
                 (day, window, pool),
             ).fetchall()

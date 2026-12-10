@@ -1,7 +1,9 @@
 from __future__ import annotations
 import hashlib, pathlib
 import pytest
-from yuki import text_lm, text_work
+from yuki import SIGNATURE_SUITE, canonical, text_lm, text_work
+from yuki.accounts import registration_message
+from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode, NativeNodeError
 from yuki.node_store import NodeStore
@@ -309,5 +311,62 @@ def test_referee_writeback_can_reject_a_bad_replica(tmp_path):
             statuses = [r["status"] for r in conn.execute(
                 "SELECT status FROM replica_slots ORDER BY slot")]
             assert statuses == ["accepted", "outlier"]
+    finally:
+        node.store.close()
+
+
+def test_replica_finality_materializes_shared_works_and_seals(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    treasury_key = HybridKeyPair.generate()
+    treasury = address_commitment(treasury_key.public_key, network="yuki-testnet",
+                                  suite=SIGNATURE_SUITE)
+    node = NativeNode(tmp_path / "node.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate(),
+                      treasury_account=treasury)
+    try:
+        message = registration_message(
+            treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE,
+            activation_height=node.status()["height"])
+        node.register(treasury_key.public_key,
+                      treasury_key.sign(message, ctx=canonical.MLDSA_CTX_POP))
+        group_keys = [HybridKeyPair.generate() for _ in range(2)]
+        group_accounts = []
+        for key in group_keys:
+            message = registration_message(
+                key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE,
+                activation_height=node.status()["height"])
+            group_accounts.append(node.register(
+                key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP)))
+        slots = [
+            {"account": group_accounts[0], "backend_hash": "a" * 64, "commitment": "b" * 64},
+            {"account": group_accounts[1], "backend_hash": "c" * 64, "commitment": "d" * 64},
+        ]
+        node.create_replica_group(assignment.coordinate_digest, steps=assignment.steps,
+                                  settlement_day=0, window_id="finality-window",
+                                  slots=slots, total_weight=10)
+        for index in range(2):
+            node.record_replica_reveal(
+                assignment.coordinate_digest, index,
+                evidence_digest=hashlib.sha256(honest).hexdigest(),
+                checkpoint_sha256=hashlib.sha256(b"cp" + bytes([index])).hexdigest(),
+                result_digest=hashlib.sha256(b"res" + bytes([index])).hexdigest())
+        assert node.record_replica_arbitration(
+            assignment.coordinate_digest, {0: True, 1: True})["status"] == "arbitrated"
+        with pytest.raises(NativeNodeError, match="challenge window"):
+            node.finalize_replica_group(assignment.coordinate_digest)
+        node.produce_block()
+        node.produce_block()
+        assert node.finalize_replica_group(
+            assignment.coordinate_digest)["finalized_height"] == 2
+        result = node.materialize_replica_works(assignment.coordinate_digest)
+        assert [w["weight"] for w in result["works"]] == ["5", "5"]
+        assert all(w["audit_mode"] == "replicated" for w in result["works"])
+        assert sum(int(w["weight"]) for w in result["works"]) == 10
+        node.advance_test_clock(8)
+        node.resolve_disputes(0)
+        sealed = node.seal_training_window(0, "finality-window", window_cap=10)
+        assert sealed["manifest"]["user_total"] == "9.400000000000"
+        assert sorted(e["amount"] for e in sealed["entries"]) == [
+            "4.700000000000", "4.700000000000"]
     finally:
         node.store.close()
