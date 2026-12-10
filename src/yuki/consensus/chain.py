@@ -165,7 +165,9 @@ class ChainParams:
             settlement_authority=self.settlement_authority,
             treasury_account=self.treasury_account,
             audit_account=self.audit_account,
-            founder_account=self.founder_account)
+            founder_account=self.founder_account,
+            settlement_cap=self.settlement_cap,
+            auditor_accounts=self.auditor_accounts)
 
 
 class Chain:

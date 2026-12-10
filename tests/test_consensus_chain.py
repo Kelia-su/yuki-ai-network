@@ -579,3 +579,67 @@ def test_multi_auditor_manifest_splits_audit_pool_and_executes():
     with pytest.raises(BridgeError):
         audit_settlement_payloads_from_manifest(
             manifest, {auditors[0]: "0.1"})
+
+
+def test_params_hash_commits_settlement_cap_and_auditors():
+    base = params()
+    settlement = dict(
+        settlement_authority=digest("ph-authority"),
+        treasury_account=digest("ph-treasury"),
+        audit_account=digest("ph-audit"),
+        founder_account=digest("ph-founder"),
+        settlement_cap=1000,
+        auditor_accounts=(digest("ph-auditor-1"),),
+    )
+    p1 = ChainParams(chain_id=7, validators=base.validators, **settlement)
+    p2 = ChainParams(chain_id=7, validators=base.validators,
+                     **{**settlement, "settlement_cap": 2000})
+    p3 = ChainParams(chain_id=7, validators=base.validators,
+                     **{**settlement,
+                        "auditor_accounts": (digest("ph-auditor-2"),)})
+    assert p1.params_hash != p2.params_hash
+    assert p1.params_hash != p3.params_hash
+
+
+def test_settle_and_audit_settle_cannot_double_pay_one_manifest():
+    authority, worker = digest("mode-authority"), digest("mode-worker")
+    treasury, audit_pool, founder = (digest("mode-treasury"),
+                                     digest("mode-audit"),
+                                     digest("mode-founder"))
+    auditor = digest("mode-auditor")
+    manifest = "e" * 64
+    base = dict(require_signatures=False, settlement_cap=10000)
+
+    ledger = Ledger(**base)
+    ledger.credit(authority, 10000)
+    settle = Transaction(
+        tx_type="SETTLE", chain_id=7, nonce=0, sender=authority,
+        payload={"work_id": "f" * 64, "manifest_digest": manifest,
+                 "worker": worker, "work": 1000,
+                 "treasury_account": treasury, "treasury": 0,
+                 "audit_account": audit_pool, "audit": 100,
+                 "founder_account": founder, "founder": 0})
+    ledger.apply(settle)
+    audit = Transaction(
+        tx_type="AUDIT_SETTLE", chain_id=7, nonce=1, sender=authority,
+        payload={"manifest_digest": manifest, "audit_id": "1" * 64,
+                 "auditor": auditor, "amount": 100})
+    with pytest.raises(LedgerError):
+        ledger.apply(audit)
+    assert ledger.balance(authority) == 8900
+    assert ledger.balance(audit_pool) == 100
+
+    reverse = Ledger(**base)
+    reverse.credit(authority, 10000)
+    reverse.apply(Transaction(
+        tx_type="AUDIT_SETTLE", chain_id=7, nonce=0, sender=authority,
+        payload={"manifest_digest": manifest, "audit_id": "2" * 64,
+                 "auditor": auditor, "amount": 100}))
+    with pytest.raises(LedgerError):
+        reverse.apply(Transaction(
+            tx_type="SETTLE", chain_id=7, nonce=1, sender=authority,
+            payload={"work_id": "a" * 64, "manifest_digest": manifest,
+                     "worker": worker, "work": 1000,
+                     "treasury_account": treasury, "treasury": 0,
+                     "audit_account": audit_pool, "audit": 100,
+                     "founder_account": founder, "founder": 0}))

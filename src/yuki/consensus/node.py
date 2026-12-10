@@ -891,12 +891,15 @@ class ConsensusNode:
                     )
                     self._engine.add_vote(vote)
                     if self._store is not None:
-                        self._store.save_vote(
-                            height=self._engine.height, round_no=self._engine.round,
-                            phase="precommit", validator=self.node_id,
-                            block_hash=self._engine.proposal_hash,
-                            signature=vote.signature)
-                    self._persist_state()
+                        with self._store.transaction() as conn:
+                            self._store.save_vote(
+                                height=self._engine.height, round_no=self._engine.round,
+                                phase="precommit", validator=self.node_id,
+                                block_hash=self._engine.proposal_hash,
+                                signature=vote.signature, conn=conn)
+                            self._persist_state(conn=conn)
+                    else:
+                        self._persist_state()
                     block = self._engine.proposal
         if block is not None:
             await self._broadcast({"type": "VOTE", "vote": vote.to_dict()})
@@ -914,16 +917,20 @@ class ConsensusNode:
             except (ChainError, NodeError):
                 return
             self._certificates[proposal.header.height] = certificate
-            if self._store is not None:
-                self._store.save_block(
-                    proposal.header.height, proposal.header.hash_hex(),
-                    json.dumps(proposal.to_dict(), sort_keys=True),
-                    json.dumps(certificate.to_dict(), sort_keys=True))
             self._committed_height = proposal.header.height
             included = {tx.digest() for tx in proposal.transactions}
             self.mempool = [tx for tx in self.mempool if tx.digest() not in included]
             self._reset_engine(proposal.header.height + 1, 0)
-            self._persist_state()
+            if self._store is not None:
+                with self._store.transaction() as conn:
+                    self._store.save_block(
+                        proposal.header.height, proposal.header.hash_hex(),
+                        json.dumps(proposal.to_dict(), sort_keys=True),
+                        json.dumps(certificate.to_dict(), sort_keys=True),
+                        conn=conn)
+                    self._persist_state(conn=conn)
+            else:
+                self._persist_state()
         await self._broadcast({"type": "COMMIT", "block": proposal.to_dict(),
                                "certificate": certificate.to_dict()})
 

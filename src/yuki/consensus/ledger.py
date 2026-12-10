@@ -76,6 +76,7 @@ class Ledger:
         self.accounts: dict[str, Account] = {}
         self.settled_works: set[str] = set()
         self.settled_audits: set[str] = set()
+        self.manifest_audit_modes: dict[str, str] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -95,6 +96,7 @@ class Ledger:
                        settlement_cap=self.settlement_cap)
         clone.settled_works = set(self.settled_works)
         clone.settled_audits = set(self.settled_audits)
+        clone.manifest_audit_modes = dict(self.manifest_audit_modes)
         clone.settled_total = self.settled_total
         return clone
 
@@ -145,6 +147,12 @@ class Ledger:
                 "domain": "yuki-consensus-settled-audit/v1",
                 "audit_id": audit_id,
             }))
+        for digest, mode in sorted(self.manifest_audit_modes.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-manifest-audit-mode/v1",
+                "manifest_digest": digest,
+                "mode": mode,
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -187,6 +195,10 @@ class Ledger:
                 raise LedgerError("AUDIT_SETTLE is disabled without a settlement cap")
             if self.settled_total + amount > self.settlement_cap:
                 raise LedgerError("AUDIT_SETTLE exceeds the cumulative settlement cap")
+            prior_mode = self.manifest_audit_modes.get(manifest_digest)
+            if prior_mode == "pool":
+                raise LedgerError(
+                    "manifest audit pool was already paid through SETTLE")
             account = self.accounts.get(sender)
             if account is None:
                 raise LedgerError("sender account does not exist")
@@ -215,6 +227,7 @@ class Ledger:
                 account.balance - amount, account.nonce + 1, account.public_key)
             self.accounts[recipient] = Account(
                 receiver.balance + amount, receiver.nonce, receiver.public_key)
+            self.manifest_audit_modes[manifest_digest] = "direct"
             self.settled_audits.add(audit_id)
             self.settled_total += amount
             return
@@ -265,6 +278,12 @@ class Ledger:
                 raise LedgerError("SETTLE recipient addresses must be distinct")
             if sender in allocations:
                 raise LedgerError("SETTLE sender must not be a recipient")
+            audit_amount = allocations[_account(payload["audit_account"], "audit_account")]
+            if audit_amount > 0:
+                prior_mode = self.manifest_audit_modes.get(manifest_digest)
+                if prior_mode in ("pool", "direct"):
+                    raise LedgerError(
+                        "manifest audit pool was already paid for this digest")
             amount = sum(allocations.values())
             if amount <= 0:
                 raise LedgerError("SETTLE total must be positive")
@@ -307,6 +326,8 @@ class Ledger:
                 receiver = self.accounts.get(target, Account())
                 self.accounts[target] = Account(
                     receiver.balance + value, receiver.nonce, receiver.public_key)
+            if audit_amount > 0:
+                self.manifest_audit_modes[manifest_digest] = "pool"
             self.settled_works.add(work_id)
             self.settled_total += amount
             return
