@@ -219,6 +219,11 @@ class ConsensusNode:
                         self._verify_certificate(cert, block)
                         self.chain.apply_block(block)
                         self._certificates[block.header.height] = cert
+                        if self._store is not None:
+                            self._store.save_block(
+                                block.header.height, block.header.hash_hex(),
+                                json.dumps(block.to_dict(), sort_keys=True),
+                                json.dumps(cert.to_dict(), sort_keys=True))
                         self._committed_height = block.header.height
                         batch_applied += 1
                         applied += 1

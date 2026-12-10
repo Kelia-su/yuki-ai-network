@@ -141,5 +141,9 @@ are v3. Genesis is v3.
 4. Feed the model timeline root into `model_root` instead of the empty root.
 5. Move the real reward/audit execution path onto the four-validator engine.
 
-Do not call this a live decentralized network. It is a runnable skeleton that
-proves the local four-validator path and its failure boundaries.
+Do not call this a live decentralized network or production-ready consensus.
+The independent final review still blocks production on: locking before
+precommit/Polka recording, re-proposal of a locked block across proposer
+changes, authenticated `ROUND_CHANGE`, transaction signature enforcement,
+persistent double-sign protection, content-addressing reward ids in the native
+block body, and the O(N^2) full-snapshot storage cost.

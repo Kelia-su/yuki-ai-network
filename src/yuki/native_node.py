@@ -603,7 +603,8 @@ class NativeNode:
                     "SELECT block_height, status FROM transactions WHERE txid = ?",
                     (txid,),
                 ).fetchone()
-                if tx is None or int(tx["block_height"] or -1) != expected:
+                if (tx is None or int(tx["block_height"] or -1) != expected
+                        or str(tx["status"]) != "active"):
                     raise BlockValidationError(
                         f"block {expected} references missing/non-canonical transaction {txid}"
                     )
@@ -2600,6 +2601,9 @@ class NativeNode:
                     "reverted_blocks_above": current - height,
                     "clock_mode": self.clock_mode,
                 }
+            if int(target["version"] if "version" in target.keys() else 2) >= 3:
+                raise RollbackRefused(
+                    "v3 target block has no full app snapshot; refusing partial rollback")
             registry = self._registry_from_json(target_json)
             for row in conn.execute("SELECT DISTINCT account FROM works").fetchall():
                 if not registry.exists(bytes(row["account"])):

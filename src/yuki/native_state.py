@@ -60,7 +60,8 @@ STATE_TABLES: tuple[str, ...] = (
 
 # Snapshot covers consensus state only. ``transactions`` is a historical log;
 # rollback keeps those rows and marks post-target entries reverted instead of
-# deleting the API-visible history.
+# deleting the API-visible history. Snapshot restore validates column names and
+# strict value wrappers before inserting.
 SNAPSHOT_TABLES = STATE_TABLES
 
 
@@ -176,8 +177,18 @@ def _encode_snapshot_value(value):
 
 
 def _decode_snapshot_value(value):
-    if isinstance(value, dict) and value.get("type") == "blob":
-        return bytes.fromhex(str(value["value"]))
+    if isinstance(value, dict):
+        if set(value) != {"type", "value"} or value.get("type") != "blob":
+            raise NativeStateError("invalid snapshot blob wrapper")
+        blob = value.get("value")
+        if not isinstance(blob, str) or len(blob) % 2:
+            raise NativeStateError("invalid snapshot blob hex")
+        try:
+            return bytes.fromhex(blob)
+        except ValueError as exc:
+            raise NativeStateError("invalid snapshot blob hex") from exc
+    if isinstance(value, bool):
+        raise NativeStateError("invalid boolean snapshot value")
     if isinstance(value, (str, int)) or value is None:
         return value
     raise NativeStateError("invalid snapshot value")
@@ -211,7 +222,11 @@ def restore_snapshot(conn: sqlite3.Connection, snapshot: dict) -> None:
         for row in rows:
             if not isinstance(row, dict) or not row:
                 raise NativeStateError(f"invalid snapshot row in {table}")
+            actual = {str(info["name"]) for info in conn.execute(
+                f"PRAGMA table_info({table})").fetchall()}
             columns = list(row)
+            if any(column not in actual for column in columns) or not columns:
+                raise NativeStateError(f"snapshot has unknown/empty columns for {table}")
             values = [_decode_snapshot_value(row[column]) for column in columns]
             placeholders = ",".join("?" for _ in columns)
             quoted = ",".join(f'"{column}"' for column in columns)
