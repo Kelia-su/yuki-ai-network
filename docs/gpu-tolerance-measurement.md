@@ -33,9 +33,11 @@ dtype-specific tolerance.
 
 This probe is not a settlement calibration: it is a 3-layer MLP, not
 `TextWorkAssignment`, and it measures one 5060. The 3070 host in this session
-has CPU-only torch, and the 101 5060 environment initially had no torch. The
-cross-host 5060-vs-5060 comparison is only valid after both hosts run the same
-probe file.
+has CPU-only torch. Host 101 was reachable and has RTX 5060, but its Python
+environments only exposed CPU torch (including the GPT-SoVITS venv); a CUDA
+wheel download from the available mirrors was too slow to finish in this
+session. The cross-host 5060-vs-5060 comparison is only valid after host 101
+runs the same probe file with a CUDA-enabled torch.
 
 ## Status
 
