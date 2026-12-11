@@ -440,15 +440,24 @@ class Ledger:
                 if (coordinate, slot) not in self.native_replica_reveals:
                     raise LedgerError("slot has no reveal")
                 attestations = [
-                    record for (coord, att_slot, _ref), record
+                    (referee, record)
+                    for (coord, att_slot, referee), record
                     in self.native_referee_attestations.items()
                     if coord == coordinate and att_slot == slot
                 ]
                 if not attestations:
                     raise LedgerError("slot has no referee attestation")
-                failed = [record for record in attestations
+                failed = [record for referee, record in attestations
                           if not record["passed"]]
-                if len(failed) >= 2:
+                if self.native_referee_accounts:
+                    blocking = [
+                        record for referee, record in attestations
+                        if (not record["passed"]
+                            and referee in self.native_referee_accounts)]
+                    if blocking:
+                        raise LedgerError(
+                            "slot has a failed allowlisted referee attestation")
+                elif len(failed) >= 2:
                     raise LedgerError("slot has threshold failed attestations")
             account = self.accounts.get(sender)
             if account is None:
