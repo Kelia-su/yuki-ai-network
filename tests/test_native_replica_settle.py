@@ -50,7 +50,7 @@ def test_settle_transfers_sealed_shares_from_reserve():
     assert ledger.balance(replicas[0]) == 5
     assert ledger.balance(replicas[1]) == 7
     assert ledger.native_replica_settlements[coordinate] == {
-        "total": 10, "reserve": reserve}
+        "total": 10, "reserve": reserve, "paid_shares": (4, 6)}
     with pytest.raises(LedgerError, match="already settled"):
         ledger.apply(tx)
 
@@ -62,12 +62,12 @@ def test_settle_rejects_insufficient_reserve():
 
 
 def test_worker_slot_can_be_slashed_back_to_treasury_after_upheld_challenge():
-    ledger, tx, coordinate, reserve, replicas, key = _setup()
-    ledger.apply(tx)
+    ledger, _tx, coordinate, reserve, replicas, key = _setup()
+    ledger.credit(replicas[0], 10)
     ledger.native_challenges[(coordinate, digest("challenger"))] = {
         "reason": "bad", "bond_amount": 0, "status": "upheld"}
     unsigned = Transaction(
-        tx_type="NATIVE_REPLICA_SLASH", chain_id=7, nonce=1,
+        tx_type="NATIVE_REPLICA_SLASH", chain_id=7, nonce=0,
         sender=digest("settle-creator"),
         payload={"coordinate_digest": coordinate, "slot": 0})
     slash = Transaction(
@@ -75,6 +75,37 @@ def test_worker_slot_can_be_slashed_back_to_treasury_after_upheld_challenge():
         sender=unsigned.sender, payload=unsigned.payload,
         signature=key.sign(unsigned.signing_digest(), ctx=TX_CTX).to_bytes().hex())
     ledger.apply(slash)
-    assert ledger.balance(replicas[0]) == 1
-    assert ledger.balance(reserve) == 94
+    assert ledger.balance(replicas[0]) == 7
+    assert ledger.balance(reserve) == 104
     assert ledger.native_replica_slashes[(coordinate, 0)]["amount"] == 4
+
+
+def test_settle_after_slash_pays_only_unslashed_slot():
+    ledger, _zero, coordinate, reserve, replicas, key = _setup()
+    ledger.credit(replicas[0], 10)
+    ledger.native_challenges[(coordinate, digest("challenger"))] = {
+        "reason": "bad", "bond_amount": 0, "status": "upheld"}
+    slash_unsigned = Transaction(
+        tx_type="NATIVE_REPLICA_SLASH", chain_id=7, nonce=0,
+        sender=digest("settle-creator"),
+        payload={"coordinate_digest": coordinate, "slot": 0})
+    slash = Transaction(
+        tx_type=slash_unsigned.tx_type, chain_id=7, nonce=0,
+        sender=slash_unsigned.sender, payload=slash_unsigned.payload,
+        signature=key.sign(slash_unsigned.signing_digest(),
+                           ctx=TX_CTX).to_bytes().hex())
+    ledger.apply(slash)
+    settle_unsigned = Transaction(
+        tx_type="NATIVE_REPLICA_SETTLE", chain_id=7, nonce=1,
+        sender=digest("settle-creator"),
+        payload={"coordinate_digest": coordinate})
+    settle = Transaction(
+        tx_type=settle_unsigned.tx_type, chain_id=7, nonce=1,
+        sender=settle_unsigned.sender, payload=settle_unsigned.payload,
+        signature=key.sign(settle_unsigned.signing_digest(),
+                           ctx=TX_CTX).to_bytes().hex())
+    ledger.apply(settle)
+    assert ledger.balance(reserve) == 98
+    assert ledger.balance(replicas[0]) == 7
+    assert ledger.balance(replicas[1]) == 7
+    assert ledger.native_replica_settlements[coordinate]["total"] == 6

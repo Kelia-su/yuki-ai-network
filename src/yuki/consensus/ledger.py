@@ -367,6 +367,8 @@ class Ledger:
                 raise LedgerError("slash slot is out of range")
             if (coordinate, slot) in self.native_replica_slashes:
                 raise LedgerError("slot was already slashed")
+            if coordinate in self.native_replica_settlements:
+                raise LedgerError("replica group is already settled")
             if not any(
                     coord == coordinate and record.get("status") == "upheld"
                     for (coord, _challenger), record
@@ -435,7 +437,13 @@ class Ledger:
             if weights is None:
                 raise LedgerError("replica weights are not set")
             shares = tuple(weights["shares"])
-            total = sum(shares)
+            slashed_slots = {
+                slot for (coord, slot) in self.native_replica_slashes
+                if coord == coordinate}
+            paid_shares = [
+                share if slot not in slashed_slots else 0
+                for slot, share in enumerate(shares)]
+            total = sum(paid_shares)
             if reserve_account.balance < total:
                 raise LedgerError("settlement reserve balance is insufficient")
             sender = _account(tx.sender, "sender")
@@ -456,7 +464,7 @@ class Ledger:
             if not verify_signature(
                     public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
                 raise LedgerError("invalid settle signature")
-            for slot, share in enumerate(shares):
+            for slot, share in enumerate(paid_shares):
                 if share <= 0:
                     continue
                 worker = group["replicas"][slot]
@@ -469,7 +477,8 @@ class Ledger:
             reserve_account.balance -= total
             account.nonce += 1
             self.native_replica_settlements[coordinate] = {
-                "total": total, "reserve": reserve}
+                "total": total, "reserve": reserve,
+                "paid_shares": tuple(paid_shares)}
             return
         if tx.tx_type == "NATIVE_REPLICA_SEAL":
             if set(payload) != {"coordinate_digest"}:
