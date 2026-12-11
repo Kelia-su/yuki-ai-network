@@ -278,7 +278,7 @@ def _make_pki(tmp_path: Path) -> dict[str, Path]:
     operator_serial = x509.load_pem_x509_certificate(operator_cert.read_bytes()).serial_number
 
     def write_crl(name, *, issuer=ca_cert.subject, signer=ca_key,
-                  last_update=None, next_update=None, revoked=(), number=None):
+                  last_update=None, next_update=None, revoked=(), number=None, delta_base=None):
         builder = (
             x509.CertificateRevocationListBuilder()
             .issuer_name(issuer)
@@ -287,6 +287,8 @@ def _make_pki(tmp_path: Path) -> dict[str, Path]:
         )
         if number is not None:
             builder = builder.add_extension(x509.CRLNumber(number), critical=False)
+        if delta_base is not None:
+            builder = builder.add_extension(x509.DeltaCRLIndicator(delta_base), critical=True)
         for serial in revoked:
             builder = builder.add_revoked_certificate(
                 x509.RevokedCertificateBuilder()
@@ -733,5 +735,20 @@ def test_client_ca_bundle_is_rejected_until_per_issuer_crl(tmp_path: Path):
                 node, "127.0.0.1", 0,
                 server_cert=pki["server_cert"], server_key=pki["server_key"],
                 client_ca=bundle, crl_path=pki["crl"], require_crl=True)
+    finally:
+        node.store.close()
+
+
+def test_delta_crl_is_rejected(tmp_path: Path):
+    pki = _make_pki(tmp_path)
+    delta = pki["write_crl"]("delta-crl", number=2, delta_base=1)
+    node = NativeNode(tmp_path / "delta-node.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    try:
+        with pytest.raises(ValueError, match="delta CRLs"):
+            make_replica_server(
+                node, "127.0.0.1", 0,
+                server_cert=pki["server_cert"], server_key=pki["server_key"],
+                client_ca=pki["ca"], crl_path=delta, require_crl=True)
     finally:
         node.store.close()
