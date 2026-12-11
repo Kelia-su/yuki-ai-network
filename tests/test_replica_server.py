@@ -7,7 +7,9 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import os
 import ssl
+import time
 import threading
 from functools import lru_cache
 from http.server import ThreadingHTTPServer
@@ -276,13 +278,15 @@ def _make_pki(tmp_path: Path) -> dict[str, Path]:
     operator_serial = x509.load_pem_x509_certificate(operator_cert.read_bytes()).serial_number
 
     def write_crl(name, *, issuer=ca_cert.subject, signer=ca_key,
-                  last_update=None, next_update=None, revoked=()):
+                  last_update=None, next_update=None, revoked=(), number=None):
         builder = (
             x509.CertificateRevocationListBuilder()
             .issuer_name(issuer)
             .last_update(last_update or now - datetime.timedelta(minutes=5))
             .next_update(next_update or now + datetime.timedelta(hours=1))
         )
+        if number is not None:
+            builder = builder.add_extension(x509.CRLNumber(number), critical=False)
         for serial in revoked:
             builder = builder.add_revoked_certificate(
                 x509.RevokedCertificateBuilder()
@@ -312,6 +316,7 @@ def _make_pki(tmp_path: Path) -> dict[str, Path]:
     }
     return {
         **crls,
+        "write_crl": write_crl,
         "ca": ca_path,
         "wrong_ca": wrong_ca_path,
         "server_cert": server_cert,
@@ -695,4 +700,22 @@ def test_invalid_crl_rejected_at_construction(tmp_path: Path, crl_name, message)
             )
             server.server_close()
     finally:
+        node.store.close()
+
+
+def test_crl_number_cannot_go_backwards(tmp_path: Path):
+    node, server, thread, pki = _start_server(tmp_path)
+    try:
+        pki["write_crl"]("crl", number=2)
+        os.utime(pki["crl"], ns=(time.time_ns() + 1_000_000, time.time_ns() + 1_000_000))
+        assert server._refresh_crl() is True
+        assert server.crl_number == 2
+        pki["write_crl"]("crl", number=1)
+        os.utime(pki["crl"], ns=(time.time_ns() + 2_000_000, time.time_ns() + 2_000_000))
+        assert server._refresh_crl() is False
+        assert server.crl_number == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
         node.store.close()

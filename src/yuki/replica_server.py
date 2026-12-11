@@ -87,7 +87,7 @@ def _build_ssl_context(
 def _load_revoked_serials(
     crl_path: str | os.PathLike[str],
     client_ca: str | os.PathLike[str],
-) -> tuple[set[int], datetime]:
+) -> tuple[set[int], datetime, int | None]:
     try:
         crl = x509.load_pem_x509_crl(Path(_require_path(crl_path, "crl_path")).read_bytes())
         ca = x509.load_pem_x509_certificate(
@@ -120,7 +120,11 @@ def _load_revoked_serials(
         raise ValueError("CRL next_update is required")
     if now > next_update:
         raise ValueError("CRL has expired")
-    return {entry.serial_number for entry in crl}, next_update
+    try:
+        number = crl.extensions.get_extension_for_class(x509.CRLNumber).value.crl_number
+    except x509.ExtensionNotFound:
+        number = None
+    return {entry.serial_number for entry in crl}, next_update, number
 
 
 class ReplicaRequestHandler(BaseHTTPRequestHandler):
@@ -315,6 +319,7 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
         crl_path: str | os.PathLike[str] | None = None,
         client_ca: str | os.PathLike[str] | None = None,
         crl_next_update: datetime | None = None,
+        crl_number: int | None = None,
     ) -> None:
         if not isinstance(ssl_context, ssl.SSLContext):
             raise ValueError("ssl_context must be an ssl.SSLContext")
@@ -332,6 +337,7 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
         self.crl_path = str(crl_path) if crl_path is not None else None
         self.client_ca = str(client_ca) if client_ca is not None else None
         self.crl_next_update = crl_next_update
+        self.crl_number = crl_number
         self._crl_mtime = None
         self._crl_lock = threading.Lock()
 
@@ -354,10 +360,14 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
             mtime = os.stat(self.crl_path).st_mtime_ns
             with self._crl_lock:
                 if mtime != self._crl_mtime:
-                    serials, next_update = _load_revoked_serials(
+                    serials, next_update, number = _load_revoked_serials(
                         self.crl_path, self.client_ca)
+                    if self.crl_number is not None and (
+                            number is None or number < self.crl_number):
+                        raise ValueError("CRL number went backwards")
                     self.revoked_serials = serials
                     self.crl_next_update = next_update
+                    self.crl_number = number
                     self._crl_mtime = mtime
                 if self.crl_next_update is None or datetime.now(timezone.utc) > self.crl_next_update:
                     return False
@@ -423,8 +433,9 @@ def make_replica_server(
     """Create (but do not start) an mTLS-only HTTP server for ReplicaOperatorAPI."""
     if require_crl and crl_path is None:
         raise ValueError("crl_path is required when require_crl is True")
-    revoked_serials, crl_next_update = (
-        _load_revoked_serials(crl_path, client_ca) if crl_path is not None else (set(), None)
+    revoked_serials, crl_next_update, crl_number = (
+        _load_revoked_serials(crl_path, client_ca)
+        if crl_path is not None else (set(), None, None)
     )
     checked_operator_ou = _require_ou(operator_ou, "operator_ou")
     checked_worker_ou = _require_ou(worker_ou, "worker_ou")
@@ -446,4 +457,5 @@ def make_replica_server(
         crl_path=crl_path,
         client_ca=client_ca,
         crl_next_update=crl_next_update,
+        crl_number=crl_number,
     )
