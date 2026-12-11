@@ -1333,3 +1333,45 @@ def test_reveal_deadline_fails_group(tmp_path):
         assert status == "disputed"
     finally:
         node.store.close()
+
+
+def test_expire_slashes_operator_bond(tmp_path):
+    treasury_key = HybridKeyPair.generate()
+    treasury = address_commitment(
+        treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE)
+    node = NativeNode(tmp_path / "slash.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate(),
+                      treasury_account=treasury)
+    try:
+        _register_worker(node, treasury_key)
+        worker_key = HybridKeyPair.generate()
+        worker = _register_worker(node, worker_key)
+        node.testnet_faucet(worker, Decimal("10"))
+        node.lock_bond(worker, "operator:op", Decimal("5"))
+        node.enroll_replica_worker(
+            worker, worker_public_key=worker_key.public_key.to_bytes(),
+            backend_hash=_backend_hash(), operator_id="op")
+        payout = _register_worker(node, HybridKeyPair.generate())
+        coordinate = "e" * 64
+        slots = [
+            {"worker_public_key": worker_key.public_key.to_bytes(),
+             "account": payout, "worker_account": worker,
+             "backend_hash": _backend_hash(), "commitment": "b" * 64},
+            {"worker_public_key": _worker(b"\x42" * 32).public_key.to_bytes(),
+             "account": b"\x42" * 32, "backend_hash": _backend_hash(),
+             "commitment": "d" * 64},
+        ]
+        node.create_replica_group(
+            coordinate, steps=1, settlement_day=0, window_id="slash-window",
+            total_weight=10, assignment_account=b"\x11" * 32, slots=slots,
+            allow_unregistered_workers=True, require_commitment=False)
+        for _ in range(4):
+            node.produce_block()
+        expired = node.expire_replica_group(coordinate)
+        assert expired["expired"] is True
+        assert expired["slashed"] and expired["slashed"][0]["bond_id"]
+        with node.store.read() as conn:
+            status = conn.execute("SELECT status FROM bonds").fetchone()[0]
+        assert status == "slashed"
+    finally:
+        node.store.close()

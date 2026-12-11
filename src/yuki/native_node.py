@@ -2949,11 +2949,43 @@ class NativeNode:
             if str(group["status"]) not in ("collecting", "revealing"):
                 return {"coordinate_digest": coordinate_digest,
                         "status": str(group["status"]), "expired": False}
-            state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
-            height = 0 if state is None else int(state["height"])
+            state, registry = self._load(conn)
+            height = int(state["height"])
             deadline = group["reveal_deadline_height"]
             if deadline is None or height < int(deadline):
                 raise NativeNodeError("replica reveal deadline is not reached")
+            missed = conn.execute(
+                "SELECT * FROM replica_slots WHERE coordinate_digest=? "
+                "AND status != 'revealed' ORDER BY slot", (coordinate_digest,)).fetchall()
+            slashed = []
+            beneficiary = self.treasury_account
+            for slot in missed:
+                worker = conn.execute(
+                    "SELECT * FROM replica_workers WHERE account=?",
+                    (bytes(slot["worker_account"]),)).fetchone()
+                if worker is None or beneficiary is None:
+                    continue
+                operator_id = str(worker["operator_id"])
+                for work_id in (f"operator:{operator_id}",
+                                (f"operator:{bytes(worker['operator_account']).hex()}"
+                                 if worker["operator_account"] is not None else "")):
+                    if not work_id:
+                        continue
+                    bond = conn.execute(
+                        "SELECT * FROM bonds WHERE account=? AND work_id=? "
+                        "AND status='locked'",
+                        (bytes(slot["worker_account"]), work_id)).fetchone()
+                    if bond is None:
+                        continue
+                    value = Decimal(str(bond["amount"]))
+                    registry.move(bytes(bond["account"]), beneficiary, value)
+                    conn.execute(
+                        "UPDATE bonds SET status='slashed', resolved_height=?, "
+                        "beneficiary=? WHERE id=?",
+                        (height, beneficiary, int(bond["id"])))
+                    slashed.append({"bond_id": int(bond["id"]),
+                                    "amount": units.format_amount(value)})
+                    break
             conn.execute(
                 "UPDATE replica_slots SET status='missed' "
                 "WHERE coordinate_digest=? AND status != 'revealed'",
@@ -2961,10 +2993,13 @@ class NativeNode:
             conn.execute(
                 "UPDATE replica_groups SET status='disputed', "
                 "verdict_json=? WHERE coordinate_digest=?",
-                (json.dumps({"reason": "reveal deadline"}, sort_keys=True),
-                 coordinate_digest))
+                (json.dumps({"reason": "reveal deadline", "slashed": slashed},
+                            sort_keys=True), coordinate_digest))
+            if slashed:
+                self._save_state(conn, registry, height=height,
+                                 day=int(state["current_day"]))
             return {"coordinate_digest": coordinate_digest,
-                    "status": "disputed", "expired": True}
+                    "status": "disputed", "expired": True, "slashed": slashed}
 
     def finalize_replica_group(self, coordinate_digest: str) -> dict:
         """Finalize an accepted group only after the challenge window."""
