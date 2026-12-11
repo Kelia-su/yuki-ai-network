@@ -60,8 +60,23 @@ def test_replica_group_roster_is_committed():
     assert record["creator"] == addresses[0]
     assert chain.ledger.nonce(addresses[0]) == 2
 
+    weights = Transaction(
+        tx_type="NATIVE_REPLICA_WEIGHTS", chain_id=7, nonce=2,
+        sender=addresses[0],
+        payload={"coordinate_digest": coordinate, "total_weight": 10,
+                 "shares": [4, 6]})
+    signed_weights = Transaction(
+        tx_type=weights.tx_type, chain_id=7, nonce=weights.nonce,
+        sender=weights.sender, payload=weights.payload,
+        signature=keys[0].sign(
+            weights.signing_digest(), ctx=TX_CTX).to_bytes().hex())
+    chain.produce_block((signed_weights,), timestamp=5,
+                        proposer=validators[1])
+    assert chain.ledger.native_replica_weights[coordinate]["shares"] == (4, 6)
+    assert chain.ledger.nonce(addresses[0]) == 3
+
     challenge = Transaction(
-        tx_type="NATIVE_CHALLENGE", chain_id=7, nonce=2,
+        tx_type="NATIVE_CHALLENGE", chain_id=7, nonce=3,
         sender=addresses[0],
         payload={"coordinate_digest": coordinate,
                  "reason": "replay mismatch", "bond_amount": 7})
@@ -70,9 +85,9 @@ def test_replica_group_roster_is_committed():
         sender=challenge.sender, payload=challenge.payload,
         signature=keys[0].sign(
             challenge.signing_digest(), ctx=TX_CTX).to_bytes().hex())
-    chain.produce_block((signed_challenge,), timestamp=5,
+    chain.produce_block((signed_challenge,), timestamp=6,
                         proposer=validators[1])
     record = chain.ledger.native_challenges[(coordinate, addresses[0])]
     assert record["reason"] == "replay mismatch"
     assert record["bond_amount"] == 7
-    assert chain.ledger.nonce(addresses[0]) == 3
+    assert chain.ledger.nonce(addresses[0]) == 4
