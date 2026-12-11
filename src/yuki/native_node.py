@@ -495,6 +495,7 @@ class NativeNode:
         founder_account: bytes | None = None,
         referee_key: HybridKeyPair | None = None,
         operator_allowlist: set[str] | None = None,
+        assignment_issuer_allowlist: set[str] | None = None,
     ) -> None:
         if not isinstance(producer_key, HybridKeyPair):
             raise NativeNodeError("producer_key must be a HybridKeyPair")
@@ -526,6 +527,15 @@ class NativeNode:
             self.operator_allowlist = set(operator_allowlist)
         else:
             self.operator_allowlist = None
+        if assignment_issuer_allowlist is not None:
+            if (not isinstance(assignment_issuer_allowlist, set)
+                    or any(not isinstance(item, str) or not item
+                           for item in assignment_issuer_allowlist)):
+                raise NativeNodeError("assignment_issuer_allowlist must be a set of names")
+            self.assignment_issuer_allowlist = {
+                item.lower() for item in assignment_issuer_allowlist}
+        else:
+            self.assignment_issuer_allowlist = None
         if window_cap is not None:
             cap = units.floor8(units.parse(window_cap, field="window_cap"))
             if cap <= units.ZERO:
@@ -1506,6 +1516,9 @@ class NativeNode:
                 raise NativeNodeError("assignment requester is not registered")
             if registry.is_revoked(assignment.requester):
                 raise NativeNodeError("assignment requester is revoked")
+            if (self.assignment_issuer_allowlist is not None
+                    and assignment.requester.hex() not in self.assignment_issuer_allowlist):
+                raise NativeNodeError("assignment requester is not an authorized issuer")
             if registry.account(assignment.requester).public_key.to_bytes() != requester_public_key:
                 raise NativeNodeError("assignment requester key does not match the active key")
             if not registry.exists(assignment.account):
@@ -1792,6 +1805,9 @@ class NativeNode:
                 if (not registry.exists(assignment.requester)
                         or registry.is_revoked(assignment.requester)):
                     raise ValueError("assignment requester is not active")
+                if (self.assignment_issuer_allowlist is not None
+                        and assignment.requester.hex() not in self.assignment_issuer_allowlist):
+                    raise ValueError("assignment requester is not an authorized issuer")
                 verify_assignment(
                     assignment, bytes(row["signature"]),
                     registry.account(assignment.requester).public_key,
@@ -2718,6 +2734,10 @@ class NativeNode:
                 (coordinate_digest,)).fetchone()
             if group is None:
                 raise NativeNodeError("unknown replica group")
+            if (group["assignment_id"] is None
+                    and os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1"):
+                raise NativeNodeError(
+                    "legacy replica group cannot settle in production")
             if group["finalized_height"] is None:
                 raise NativeNodeError("replica group is not finalized")
             if str(group["status"]) not in ("accepted", "arbitrated"):

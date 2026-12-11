@@ -8,6 +8,7 @@ import pytest
 
 from yuki import SIGNATURE_SUITE, canonical
 from yuki.accounts import registration_message
+from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode, NativeNodeError
 from yuki.replica_assignment import ReplicaAssignment
@@ -198,3 +199,36 @@ def test_replica_operator_allowlist_is_enforced(tmp_path):
         assert enrolled["operator_id"] == "allowed"
     finally:
         node.store.close()
+
+
+def test_assignment_issuer_allowlist_is_enforced(tmp_path):
+    requester_key = HybridKeyPair.generate()
+    requester = address_commitment(
+        requester_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE)
+    allowed = NativeNode(
+        tmp_path / "allowed.db", network="yuki-testnet",
+        producer_key=HybridKeyPair.generate(),
+        assignment_issuer_allowlist={requester.hex()})
+    try:
+        _register(allowed, requester_key)
+        account = _register(allowed, HybridKeyPair.generate())
+        assignment = _assignment(account, requester)
+        allowed.issue_signed_assignment(
+            assignment.body(), assignment.sign(requester_key),
+            requester_key.public_key.to_bytes())
+    finally:
+        allowed.store.close()
+    denied = NativeNode(
+        tmp_path / "denied.db", network="yuki-testnet",
+        producer_key=HybridKeyPair.generate(),
+        assignment_issuer_allowlist={"00" * 32})
+    try:
+        _register(denied, requester_key)
+        account = _register(denied, HybridKeyPair.generate())
+        assignment = _assignment(account, requester)
+        with pytest.raises(Exception, match="authorized issuer"):
+            denied.issue_signed_assignment(
+                assignment.body(), assignment.sign(requester_key),
+                requester_key.public_key.to_bytes())
+    finally:
+        denied.store.close()

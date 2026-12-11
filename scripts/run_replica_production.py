@@ -48,8 +48,16 @@ def build_server(environ):
     treasury = None
     if environ.get("YUKI_TREASURY_ACCOUNT_HEX"):
         treasury = _required_hex(environ, "YUKI_TREASURY_ACCOUNT_HEX", 32)
+    def allowlist(name):
+        raw = environ.get(name, "")
+        values = {item.strip().lower() for item in raw.split(",") if item.strip()}
+        return values or None
+
     node = NativeNode(
-        db_path, network=network, producer_key=producer, treasury_account=treasury)
+        db_path, network=network, producer_key=producer, treasury_account=treasury,
+        operator_allowlist=allowlist("YUKI_REPLICA_OPERATOR_ALLOWLIST"),
+        assignment_issuer_allowlist=allowlist("YUKI_REPLICA_ISSUER_ALLOWLIST"),
+    )
     host = environ.get("YUKI_REPLICA_BIND", "127.0.0.1")
     port = int(environ.get("YUKI_REPLICA_PORT", "9443"))
     return make_replica_server(
