@@ -58,6 +58,9 @@ class ReplicaOperatorAPI:
                 if len(encoded) > MAX_BODY:
                     raise ValueError("request body too large")
 
+            if method == "GET" and path == "/replica/status":
+                return 200, self.node.status()
+
             if method == "POST" and path == "/replica/referee":
                 if body is None:
                     raise ValueError("body is required")

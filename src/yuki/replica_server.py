@@ -292,6 +292,11 @@ class ReplicaRequestHandler(BaseHTTPRequestHandler):
         path = self._parse_path()
         if path is None:
             return
+        if path == "/replica/status":
+            status, payload = self.server.api.dispatch("GET", path, None)
+            self._audit("GET", path, status, role)
+            self._send_json(status, payload)
+            return
         if not path.startswith("/replica/group/"):
             self._send_json(404, {"error": "unknown route"})
             self._audit("GET", path, 404, role)

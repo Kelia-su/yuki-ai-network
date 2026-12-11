@@ -1267,6 +1267,9 @@ def test_signed_spot_beacon_is_recorded(tmp_path):
             producer_key=HybridKeyPair.generate(),
             spot_beacon_public_key=key.public_key.to_bytes())
         try:
+            status, status_body = ReplicaOperatorAPI(api_node).dispatch(
+                "GET", "/replica/status", None)
+            assert status == 200 and "height" in status_body
             api_beacon = SpotBeacon(height=0, value=b"\x45" * 32)
             status, body = ReplicaOperatorAPI(api_node).dispatch(
                 "POST", "/replica/beacon", {
