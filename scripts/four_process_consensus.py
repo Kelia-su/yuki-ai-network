@@ -14,7 +14,6 @@ import multiprocessing as mp
 from pathlib import Path
 import sys
 import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -39,7 +38,8 @@ async def _wait_height(node: ConsensusNode, height: int, timeout: float = 30.0) 
 
 def worker(index: int, expected: int, propose_index: int | None,
            sync_mode: bool, round_timeout: float, store_dir: str,
-           endpoints, ready, start, results, hold) -> None:
+           endpoints, ready, start, results, hold,
+           expect_height: int = 1) -> None:
     async def run() -> None:
         validators = tuple(digest(f"val{i}") for i in range(4))
         params = ChainParams(chain_id=7, validators=validators)
@@ -66,7 +66,10 @@ def worker(index: int, expected: int, propose_index: int | None,
                 sync_log = await node.sync_from(next(iter(peers)))
             elif propose_index == index:
                 await node.propose(timestamp=1)
-            await _wait_height(node, 1)
+            if expect_height > 0:
+                await _wait_height(node, expect_height)
+            else:
+                await asyncio.sleep(max(1.0, round_timeout * 2))
             results.put({
                 "index": index,
                 "height": node.chain.head.header.height,

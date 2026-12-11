@@ -9,20 +9,23 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _run_harness(*args):
+def _run_script(script, *args):
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     env["PYTHONPATH"] = str(ROOT / "src")
     last = None
     for _attempt in range(2):
         last = subprocess.run(
-            [sys.executable, "-B",
-             str(ROOT / "scripts" / "four_process_consensus.py"), *args],
+            [sys.executable, "-B", str(ROOT / "scripts" / script), *args],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=120,
             check=False)
         if last.returncode == 0:
             return last
     return last
+
+
+def _run_harness(*args):
+    return _run_script("four_process_consensus.py", *args)
 
 
 def test_four_os_processes_agree_on_app_hash():
@@ -43,3 +46,12 @@ def test_offline_leader_and_state_sync_rejoin():
     assert payload["processes"] == 4
     assert payload["sync_restart"] is True
     assert payload["height"] == 1
+
+
+def test_two_of_four_stalls_without_quorum():
+    result = _run_script("four_process_stall.py")
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["online"] == 2
+    assert payload["quorum"] == 3
+    assert payload["committed"] is False
