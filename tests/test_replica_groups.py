@@ -10,6 +10,7 @@ from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode, NativeNodeError
 from yuki.replica_protocol import MIN_REPLICA_SPOT_CHECK_RATE, make_commitment
 from yuki.replica_beacon import SpotBeacon
+from yuki.replica_http import ReplicaOperatorAPI
 from yuki.replica_referee import RefereeAttestation
 from yuki.node_store import NodeStore
 
@@ -1251,16 +1252,34 @@ def test_signed_spot_beacon_is_recorded(tmp_path):
                       producer_key=HybridKeyPair.generate(),
                       spot_beacon_public_key=key.public_key.to_bytes())
     try:
-        beacon = SpotBeacon(height=3, value=b"\x42" * 32)
+        beacon = SpotBeacon(height=0, value=b"\x42" * 32)
         node.submit_spot_beacon(beacon.body(), beacon.sign(key))
         with pytest.raises(NativeNodeError, match="already recorded"):
             node.submit_spot_beacon(beacon.body(), beacon.sign(key))
-        bad = SpotBeacon(height=4, value=b"\x43" * 32)
+        bad = SpotBeacon(height=0, value=b"\x43" * 32)
         with pytest.raises(NativeNodeError, match="invalid spot beacon"):
             node.submit_spot_beacon(bad.body(), beacon.sign(key))
-        wrong_chain = SpotBeacon(height=5, value=b"\x44" * 32, chain_id=999)
+        wrong_chain = SpotBeacon(height=0, value=b"\x44" * 32, chain_id=999)
         with pytest.raises(NativeNodeError, match="invalid spot beacon"):
             node.submit_spot_beacon(wrong_chain.body(), wrong_chain.sign(key))
+        api_node = NativeNode(
+            tmp_path / "beacon-api.db", network="yuki-testnet",
+            producer_key=HybridKeyPair.generate(),
+            spot_beacon_public_key=key.public_key.to_bytes())
+        try:
+            api_beacon = SpotBeacon(height=0, value=b"\x45" * 32)
+            status, body = ReplicaOperatorAPI(api_node).dispatch(
+                "POST", "/replica/beacon", {
+                    "height": 0,
+                    "value_hex": api_beacon.value.hex(),
+                    "signature_hex": api_beacon.sign(key).hex(),
+                })
+            assert status == 200 and body["height"] == 0
+        finally:
+            api_node.store.close()
+        future = SpotBeacon(height=1, value=b"\x46" * 32)
+        with pytest.raises(NativeNodeError, match="future"):
+            node.submit_spot_beacon(future.body(), future.sign(key))
     finally:
         node.store.close()
 

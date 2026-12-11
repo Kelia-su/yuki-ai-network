@@ -58,6 +58,25 @@ class ReplicaOperatorAPI:
                 if len(encoded) > MAX_BODY:
                     raise ValueError("request body too large")
 
+            if method == "POST" and path == "/replica/beacon":
+                if body is None:
+                    raise ValueError("body is required")
+                height = body["height"]
+                if type(height) is not int or height < 0:
+                    raise ValueError("height must be a non-negative integer")
+                value = bytes.fromhex(_digest(body["value_hex"], "value_hex"))
+                signature = bytes.fromhex(body["signature_hex"])
+                if not signature:
+                    raise ValueError("signature_hex must be nonempty")
+                beacon_body = {
+                    "domain": "yuki-spot-beacon/v1",
+                    "height": height,
+                    "value": value.hex(),
+                    "chain_id": self.node.chain_id,
+                    "network": self.node.network,
+                }
+                return 200, self.node.submit_spot_beacon(beacon_body, signature)
+
             if method == "POST" and (
                     path == "/replica/group/from-assignment"
                     or (path == "/replica/group" and "assignment_id" in body

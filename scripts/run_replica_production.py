@@ -53,6 +53,8 @@ def build_server(environ):
         errors.append("YUKI_REPLICA_REFEREE_ALLOWLIST must be non-empty")
     if operator_allowlist is None:
         errors.append("YUKI_REPLICA_OPERATOR_ALLOWLIST must be non-empty")
+    if not environ.get("YUKI_SPOT_BEACON_PUBLIC_KEY"):
+        errors.append("YUKI_SPOT_BEACON_PUBLIC_KEY is required")
     seeds = []
     for name in SEED_ENV:
         try:

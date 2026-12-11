@@ -1869,9 +1869,15 @@ class NativeNode:
                     network=self.network, suite=SIGNATURE_SUITE)
             except Exception as exc:  # noqa: BLE001
                 raise NativeNodeError(f"assignment verification failed: {exc}") from exc
+            issue_block = conn.execute(
+                "SELECT hash FROM blocks WHERE canonical=1 AND height=?",
+                (int(row["created_height"]),)).fetchone()
+            selection_source = (
+                str(issue_block["hash"]) if issue_block is not None
+                else str(state["state_root"]))
             derived_seed = hashlib.sha256(
                 b"YUKI/replica-selection/v1" + assignment_id.encode()
-                + str(state["state_root"]).encode()).digest()
+                + selection_source.encode()).digest()
             result = self.create_replica_group_from_registry(
                 assignment.coordinate_digest,
                 steps=assignment.steps,
@@ -1978,6 +1984,18 @@ class NativeNode:
                 active_key = registry.account(account).public_key.to_bytes()
                 if active_key != bytes(row["worker_public_key"]):
                     continue
+                operator_id = str(row["operator_id"])
+                if (self.operator_allowlist is not None
+                        and operator_id not in self.operator_allowlist):
+                    continue
+                if self.operator_bond_amount is not None:
+                    bond = conn.execute(
+                        "SELECT amount FROM bonds WHERE account=? AND work_id=? "
+                        "AND status='locked'",
+                        (account, f"operator:{operator_id}")).fetchone()
+                    if (bond is None or Decimal(str(bond["amount"]))
+                            < self.operator_bond_amount):
+                        continue
                 candidates.append({
                     "account": account,
                     "worker_public_key": active_key,
@@ -2314,6 +2332,10 @@ class NativeNode:
             stored_rate = group["spot_check_rate"]
             if production and stored_rate is not None:
                 effective_rate = float(stored_rate)
+                if (effective_rate == 0.0
+                        or effective_rate < replica_protocol.MIN_REPLICA_SPOT_CHECK_RATE):
+                    raise NativeNodeError(
+                        "stored spot-check rate is below the production minimum")
             else:
                 effective_rate = spot_check_rate
             accepted = bool(verdict.agree)
@@ -2444,6 +2466,8 @@ class NativeNode:
             raise NativeNodeError(f"invalid spot beacon: {exc}") from exc
         with self.store.transaction() as conn:
             state, _ = self._load(conn)
+            if beacon.height > int(state["height"]):
+                raise NativeNodeError("beacon height is in the future")
             try:
                 conn.execute(
                     "INSERT INTO replica_beacons(height, value, public_key, signature, "
