@@ -1,14 +1,26 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "yuki-prototype"
 version = "0.1.0"
-description = "Local reference prototype for the Yuki AI Network whitepaper v0.7 — simulation only, valueless"
+description = "Research and testnet prototype for the Yuki AI Network: reproducible training audits, settlement accounting and a native test node. Not a production system; test YUKI has no value."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "UNLICENSED — no license selected, see README" }
+license = "MIT"
+license-files = ["LICENSE"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "cryptography>=42",
     "dilithium-py>=1.0",

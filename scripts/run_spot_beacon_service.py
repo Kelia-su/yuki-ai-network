@@ -14,7 +14,9 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from yuki import CHAIN_ID, NETWORK_NAME  # noqa: E402
 from yuki.crypto.hybrid import HybridKeyPair  # noqa: E402
+from yuki.node_store import SUPPORTED_NETWORKS  # noqa: E402
 from yuki.replica_beacon import SpotBeacon  # noqa: E402
 
 
@@ -36,8 +38,8 @@ def main() -> int:
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
     parser.add_argument("--ca", required=True)
-    parser.add_argument("--network", default="yuki-testnet")
-    parser.add_argument("--chain-id", type=int, default=1)
+    parser.add_argument("--network", choices=SUPPORTED_NETWORKS, default=NETWORK_NAME)
+    parser.add_argument("--chain-id", type=int, default=CHAIN_ID)
     args = parser.parse_args()
     key = HybridKeyPair.from_seeds(
         bytes.fromhex(args.seed_ed), bytes.fromhex(args.seed_ml))

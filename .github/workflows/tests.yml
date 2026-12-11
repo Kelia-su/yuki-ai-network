@@ -38,3 +38,59 @@ jobs:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
         run: python -m pytest -q -o addopts=
+
+  package:
+    # Build the pip artifacts and the deterministic source archive, then publish
+    # SHA256SUMS next to them. No repository secrets and no service beyond pip
+    # are used here; every checksum is derived from the pushed commit.
+    needs: pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -c constraints.txt build
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          python -m build --sdist --wheel --outdir dist
+
+      - name: Build deterministic source archive
+        run: |
+          python -B scripts/build_release.py --outdir dist \
+            --check-reproducible --sha256sums
+
+      - name: Verify checksums
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          {
+            echo "### Release artifacts (SHA256)"
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke-test the wheel
+        run: |
+          python -m pip install --no-index --no-deps dist/*.whl
+          python -B -c "import importlib.metadata as m, yuki; assert m.version('yuki-prototype') == yuki.__version__; assert m.metadata('yuki-prototype')['License-Expression'] == 'MIT'; print('wheel metadata OK:', yuki.__version__)"
+
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: yuki-prototype-dist
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.whl
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

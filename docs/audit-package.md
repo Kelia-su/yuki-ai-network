@@ -18,7 +18,7 @@ calibration, OCSP, automated PKI, and multi-region orchestration.
 ## Evidence bundle
 
 - Commit under review: `b06857c`.
-- Full suite: 844 tests.
+- Full suite: 882 tests.
 - Replica tests: `tests/test_replica_groups.py`, `test_replica_http.py`,
   `test_replica_server.py`, `test_replica_selection.py`.
 - Config tests: `tests/test_production_config.py`.
@@ -28,6 +28,9 @@ calibration, OCSP, automated PKI, and multi-region orchestration.
 - Real 3070/5060 replicated settlement:
   `docs/replica-real-e2e-20261210.md`.
 - Dual-host mTLS run: `docs/dual-host-mtls-20261210.md`.
+- Economics model: `docs/replica-economics-simulation.md`.
+- Release integrity: `docs/release-integrity.md`.
+- Referee daemon: `docs/referee-daemon.md`.
 - Design: `docs/cross-backend-audit-design.md`.
 - Deployment: `docs/certificate-lifecycle.md`, `docs/replica-http-auth.md`.
 - Release checklist: `docs/release-candidate.md`.
