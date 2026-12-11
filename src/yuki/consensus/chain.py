@@ -53,7 +53,8 @@ def params_hash(chain_id: int, validators: Iterable[str],
                 audit_account: str = "",
                 founder_account: str = "",
                 settlement_cap: int = 0,
-                auditor_accounts: tuple[str, ...] = ()) -> str:
+                auditor_accounts: tuple[str, ...] = (),
+                beacon_operator: str = "") -> str:
     if isinstance(chain_id, bool) or not isinstance(chain_id, int) or chain_id < 0:
         raise ChainError("chain_id must be a non-negative integer")
     items = list(validators)
@@ -70,6 +71,14 @@ def params_hash(chain_id: int, validators: Iterable[str],
         "audit_account": audit_account,
         "founder_account": founder_account,
     }
+    if beacon_operator:
+        if (not isinstance(beacon_operator, str) or len(beacon_operator) != 64
+                or beacon_operator != beacon_operator.lower()):
+            raise ChainError("beacon_operator must be 64 lowercase hex characters")
+        try:
+            bytes.fromhex(beacon_operator)
+        except ValueError as exc:
+            raise ChainError("beacon_operator must be valid hex") from exc
     payload = {
         "domain": "yuki-consensus-params/v1",
         "chain_id": chain_id,
@@ -81,6 +90,8 @@ def params_hash(chain_id: int, validators: Iterable[str],
         "auditor_accounts": list(auditor_accounts),
         "consensus": "tendermint-style-bft-prototype/v1",
     }
+    if beacon_operator:
+        payload["beacon_operator"] = beacon_operator
     return hashlib.sha256(canonical.tagged(
         DOMAIN_PARAMS, canonical.canonical_json(payload))).hexdigest()
 
@@ -111,6 +122,7 @@ class ChainParams:
     founder_account: str = ""
     settlement_cap: int = 0
     auditor_accounts: tuple[str, ...] = ()
+    beacon_operator: str = ""
 
     def __post_init__(self) -> None:
         if not self.validators:
@@ -145,6 +157,16 @@ class ChainParams:
                 raise ChainError("auditor_accounts must be unique")
             if not set(self.auditor_accounts).isdisjoint(settlement):
                 raise ChainError("auditor_accounts must not overlap settlement accounts")
+        if self.beacon_operator:
+            if (not isinstance(self.beacon_operator, str)
+                    or len(self.beacon_operator) != 64
+                    or self.beacon_operator != self.beacon_operator.lower()):
+                raise ChainError(
+                    "beacon_operator must be 64 lowercase hex characters")
+            try:
+                bytes.fromhex(self.beacon_operator)
+            except ValueError as exc:
+                raise ChainError("beacon_operator must be valid hex") from exc
         params_hash(
             self.chain_id, self.validators, self.model_root,
             settlement_authority=self.settlement_authority,
@@ -152,7 +174,8 @@ class ChainParams:
             audit_account=self.audit_account,
             founder_account=self.founder_account,
             settlement_cap=self.settlement_cap,
-            auditor_accounts=self.auditor_accounts)
+            auditor_accounts=self.auditor_accounts,
+            beacon_operator=self.beacon_operator)
 
     @property
     def validator_hash(self) -> str:
@@ -192,7 +215,8 @@ class Chain:
                             settlement_cap=params.settlement_cap,
                             native_referee_accounts=params.auditor_accounts,
                             native_arbitrator=params.settlement_authority,
-                            native_treasury=params.treasury_account)
+                            native_treasury=params.treasury_account,
+                            native_beacon_operator=params.beacon_operator)
         for account, amount in (balances or {}).items():
             ledger.credit(account, amount,
                           (account_keys or {}).get(account))

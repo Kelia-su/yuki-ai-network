@@ -79,7 +79,8 @@ class Ledger:
                  settlement_cap: int | None = None,
                  native_referee_accounts: tuple[str, ...] = (),
                  native_arbitrator: str = "",
-                 native_treasury: str = "") -> None:
+                 native_treasury: str = "",
+                 native_beacon_operator: str = "") -> None:
         self.accounts: dict[str, Account] = {}
         self.settled_works: set[str] = set()
         self.settled_audits: set[str] = set()
@@ -104,6 +105,7 @@ class Ledger:
         self.native_referee_accounts = tuple(native_referee_accounts)
         self.native_arbitrator = native_arbitrator
         self.native_treasury = native_treasury
+        self.native_beacon_operator = native_beacon_operator
         if accounts:
             for key, value in accounts.items():
                 self.accounts[_account(key)] = Account(
@@ -116,7 +118,8 @@ class Ledger:
             settlement_cap=self.settlement_cap,
             native_referee_accounts=self.native_referee_accounts,
             native_arbitrator=self.native_arbitrator,
-            native_treasury=self.native_treasury)
+            native_treasury=self.native_treasury,
+            native_beacon_operator=self.native_beacon_operator)
         clone.settled_works = set(self.settled_works)
         clone.settled_audits = set(self.settled_audits)
         clone.manifest_audit_modes = dict(self.manifest_audit_modes)
@@ -748,6 +751,9 @@ class Ledger:
             expected = address_commitment(
                 public_key, network=beacon.network,
                 suite=str(payload["suite"])).hex()
+            if (self.native_beacon_operator
+                    and expected != self.native_beacon_operator):
+                raise LedgerError("beacon operator is not allowlisted")
             account = self.accounts.get(expected)
             if account is None:
                 raise LedgerError("beacon operator account does not exist")
