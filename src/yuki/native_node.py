@@ -1773,13 +1773,16 @@ class NativeNode:
                     network=self.network, suite=SIGNATURE_SUITE)
             except Exception as exc:  # noqa: BLE001
                 raise NativeNodeError(f"assignment verification failed: {exc}") from exc
+            derived_seed = hashlib.sha256(
+                b"YUKI/replica-selection/v1" + assignment_id.encode()
+                + str(state["state_root"]).encode()).digest()
             result = self.create_replica_group_from_registry(
                 assignment.coordinate_digest,
                 steps=assignment.steps,
                 settlement_day=int(state["current_day"]),
                 window_id=assignment.coordinate_digest,
                 replica_count=replica_count,
-                selection_seed=selection_seed,
+                selection_seed=derived_seed,
                 total_weight=assignment.work_units,
                 assignment_account=assignment.account,
                 worker_metadata=worker_metadata,
