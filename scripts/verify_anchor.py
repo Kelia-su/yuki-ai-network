@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Offline OpenTimestamps proof inspector for Yuki release anchors."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+import sys
+
+
+def inspect(file_path: Path, proof_path: Path) -> dict:
+    try:
+        from opentimestamps.core.serialize import BytesDeserializationContext
+        from opentimestamps.core.timestamp import Timestamp
+        from opentimestamps.core.timestamp import BitcoinBlockHeaderAttestation
+        from opentimestamps.core.notary import UnknownAttestation
+    except ImportError as exc:
+        raise SystemExit("opentimestamps Python library is required") from exc
+    file_digest = hashlib.sha256(file_path.read_bytes()).digest()
+    proof_bytes = proof_path.read_bytes()
+    timestamp = Timestamp.deserialize(
+        BytesDeserializationContext(proof_bytes), file_digest)
+    if timestamp.msg != file_digest:
+        raise SystemExit(
+            "proof root digest does not match the file SHA256")
+    attestations = list(timestamp.all_attestations())
+    heights = sorted({
+        int(attestation.height)
+        for _msg, attestation in attestations
+        if isinstance(attestation, BitcoinBlockHeaderAttestation)
+    })
+    unknown = sum(
+        1 for _msg, attestation in attestations
+        if isinstance(attestation, UnknownAttestation))
+    return {
+        "file": str(file_path),
+        "file_sha256": file_digest.hex(),
+        "proof": str(proof_path),
+        "proof_sha256": hashlib.sha256(proof_bytes).hexdigest(),
+        "bitcoin_heights": heights,
+        "bitcoin_attestations": len(heights),
+        "unknown_attestations": unknown,
+        "digest_matches": True,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--file", required=True)
+    parser.add_argument("--proof", required=True)
+    parser.add_argument("--expect-height", type=int, default=None)
+    args = parser.parse_args()
+    result = inspect(Path(args.file), Path(args.proof))
+    if args.expect_height is not None:
+        if args.expect_height not in result["bitcoin_heights"]:
+            print(json.dumps(result, indent=2))
+            return 1
+        result["expected_height"] = args.expect_height
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
