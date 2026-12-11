@@ -233,3 +233,25 @@ def test_assignment_issuer_allowlist_is_enforced(tmp_path):
                 requester_key.public_key.to_bytes())
     finally:
         denied.store.close()
+
+
+def test_operator_admission_bond_is_required(tmp_path):
+    node = NativeNode(
+        tmp_path / "bond.db", network="yuki-testnet",
+        producer_key=HybridKeyPair.generate(),
+        operator_bond_amount=Decimal("5"))
+    try:
+        key = HybridKeyPair.generate()
+        account = _register(node, key)
+        node.testnet_faucet(account, Decimal("10"))
+        with pytest.raises(NativeNodeError, match="operator bond"):
+            node.enroll_replica_worker(
+                account, worker_public_key=key.public_key.to_bytes(),
+                backend_hash=_digest("backend"), operator_id="op-bond")
+        node.bond_operator(account, "op-bond")
+        enrolled = node.enroll_replica_worker(
+            account, worker_public_key=key.public_key.to_bytes(),
+            backend_hash=_digest("backend"), operator_id="op-bond")
+        assert enrolled["operator_id"] == "op-bond"
+    finally:
+        node.store.close()

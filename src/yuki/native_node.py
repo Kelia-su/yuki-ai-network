@@ -498,6 +498,7 @@ class NativeNode:
         assignment_issuer_allowlist: set[str] | None = None,
         referee_allowlist: set[str] | None = None,
         replica_spot_check_rate: float | None = None,
+        operator_bond_amount: Decimal | None = None,
     ) -> None:
         if not isinstance(producer_key, HybridKeyPair):
             raise NativeNodeError("producer_key must be a HybridKeyPair")
@@ -555,6 +556,13 @@ class NativeNode:
             self.replica_spot_check_rate = rate
         else:
             self.replica_spot_check_rate = None
+        if operator_bond_amount is not None:
+            bond = units.floor8(units.parse(operator_bond_amount, field="operator_bond_amount"))
+            if bond <= units.ZERO:
+                raise NativeNodeError("operator_bond_amount must be positive")
+            self.operator_bond_amount = bond
+        else:
+            self.operator_bond_amount = None
         if window_cap is not None:
             cap = units.floor8(units.parse(window_cap, field="window_cap"))
             if cap <= units.ZERO:
@@ -1736,6 +1744,14 @@ class NativeNode:
             return {"coordinate_digest": coordinate_digest, "steps": steps,
                     "slots": len(normalized), "status": "collecting"}
 
+    def bond_operator(self, account: bytes, operator_id: str,
+                      amount: Decimal | None = None) -> dict:
+        """Lock the operator admission bond from a registered account."""
+        value = amount if amount is not None else self.operator_bond_amount
+        if value is None:
+            raise NativeNodeError("operator bond is not configured")
+        return self.lock_bond(account, f"operator:{operator_id}", value)
+
     def enroll_replica_worker(self, account: bytes, *,
                               worker_public_key: bytes,
                               backend_hash: str,
@@ -1762,6 +1778,13 @@ class NativeNode:
                 raise NativeNodeError("worker account is revoked")
             if registry.account(account).public_key.to_bytes() != worker_public_key:
                 raise NativeNodeError("worker key does not match active registry key")
+            if self.operator_bond_amount is not None:
+                bond = conn.execute(
+                    "SELECT amount FROM bonds WHERE account=? AND work_id=? "
+                    "AND status='locked'", (account, f"operator:{operator_id}")).fetchone()
+                if (bond is None
+                        or Decimal(str(bond["amount"])) < self.operator_bond_amount):
+                    raise NativeNodeError("operator bond is not locked")
             existing = conn.execute(
                 "SELECT * FROM replica_workers WHERE account=?", (account,)).fetchone()
             if existing is not None and bytes(existing["worker_public_key"]) != worker_public_key:

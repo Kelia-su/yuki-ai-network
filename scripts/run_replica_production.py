@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from decimal import Decimal
 from pathlib import Path
 import sys
 
@@ -68,6 +69,9 @@ def build_server(environ):
         assignment_issuer_allowlist=issuer_allowlist,
         referee_allowlist=referee_allowlist,
         replica_spot_check_rate=float(environ["YUKI_REPLICA_SPOT_CHECK_RATE"]),
+        operator_bond_amount=(
+            Decimal(environ["YUKI_REPLICA_OPERATOR_BOND"])
+            if environ.get("YUKI_REPLICA_OPERATOR_BOND") else None),
     )
     host = environ.get("YUKI_REPLICA_BIND", "127.0.0.1")
     port = int(environ.get("YUKI_REPLICA_PORT", "9443"))
