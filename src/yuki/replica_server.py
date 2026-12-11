@@ -234,17 +234,35 @@ class ReplicaRequestHandler(BaseHTTPRequestHandler):
             return None
         return data
 
+    def _audit(self, method: str, path: str, status: int, role: str | None) -> None:
+        target = self.server.audit_log_path
+        if target is None:
+            return
+        record = {
+            "time": datetime.now(timezone.utc).isoformat(),
+            "method": method,
+            "path": path,
+            "status": int(status),
+            "role": role,
+        }
+        line = json.dumps(record, sort_keys=True) + "\n"
+        with self.server._audit_lock:
+            with open(target, "a", encoding="utf-8") as handle:
+                handle.write(line)
+
     def do_GET(self) -> None:  # noqa: N802
         role = self._authenticate_role()
         if role is None:
             self.close_connection = True
             self._send_json(403, {"error": "forbidden"})
+            self._audit("GET", "", 403, None)
             return
         path = self._parse_path()
         if path is None:
             return
         if not path.startswith("/replica/group/"):
             self._send_json(404, {"error": "unknown route"})
+            self._audit("GET", path, 404, role)
             return
         length = self._parse_content_length(required=False)
         if length is None:
@@ -255,12 +273,14 @@ class ReplicaRequestHandler(BaseHTTPRequestHandler):
             return
         status, payload = self.server.api.dispatch("GET", path, None)
         self._send_json(status, payload)
+        self._audit("GET", path, status, role)
 
     def do_POST(self) -> None:  # noqa: N802
         role = self._authenticate_role()
         if role is None:
             self.close_connection = True
             self._send_json(403, {"error": "forbidden"})
+            self._audit("POST", "", 403, None)
             return
         path = self._parse_path()
         if path is None:
@@ -285,6 +305,7 @@ class ReplicaRequestHandler(BaseHTTPRequestHandler):
             return
         status, payload = self.server.api.dispatch("POST", path, body)
         self._send_json(status, payload)
+        self._audit("POST", path, status, role)
 
     def _method_not_allowed(self) -> None:
         role = self._authenticate_role()
@@ -320,6 +341,7 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
         client_ca: str | os.PathLike[str] | None = None,
         crl_next_update: datetime | None = None,
         crl_number: int | None = None,
+        audit_log_path: str | os.PathLike[str] | None = None,
     ) -> None:
         if not isinstance(ssl_context, ssl.SSLContext):
             raise ValueError("ssl_context must be an ssl.SSLContext")
@@ -338,6 +360,9 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
         self.client_ca = str(client_ca) if client_ca is not None else None
         self.crl_next_update = crl_next_update
         self.crl_number = crl_number
+        self.audit_log_path = (
+            None if audit_log_path is None else str(audit_log_path))
+        self._audit_lock = threading.Lock()
         self._crl_mtime = None
         self._crl_lock = threading.Lock()
 
@@ -429,6 +454,7 @@ def make_replica_server(
     require_crl: bool = False,
     operator_ou: str = DEFAULT_OPERATOR_OU,
     worker_ou: str = DEFAULT_WORKER_OU,
+    audit_log_path: str | os.PathLike[str] | None = None,
 ) -> ReplicaMTLSServer:
     """Create (but do not start) an mTLS-only HTTP server for ReplicaOperatorAPI."""
     if require_crl and crl_path is None:
@@ -458,4 +484,5 @@ def make_replica_server(
         client_ca=client_ca,
         crl_next_update=crl_next_update,
         crl_number=crl_number,
+        audit_log_path=audit_log_path,
     )
