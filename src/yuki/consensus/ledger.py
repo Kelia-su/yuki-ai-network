@@ -96,6 +96,7 @@ class Ledger:
         self.native_replica_finalized: dict[str, dict] = {}
         self.native_replica_works: dict[str, dict] = {}
         self.native_replica_sealed: dict[str, dict] = {}
+        self.native_replica_settlements: dict[str, dict] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -146,6 +147,8 @@ class Ledger:
             key: dict(value) for key, value in self.native_replica_works.items()}
         clone.native_replica_sealed = {
             key: dict(value) for key, value in self.native_replica_sealed.items()}
+        clone.native_replica_settlements = {
+            key: dict(value) for key, value in self.native_replica_settlements.items()}
         clone.settled_total = self.settled_total
         return clone
 
@@ -291,6 +294,14 @@ class Ledger:
                 "work_ids": list(record["work_ids"]),
                 "shares": list(record["shares"]),
             }))
+        for coordinate, record in sorted(
+                self.native_replica_settlements.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-replica-settlement/v1",
+                "coordinate_digest": coordinate,
+                "total": record["total"],
+                "reserve": record["reserve"],
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -325,9 +336,68 @@ class Ledger:
                               "NATIVE_CHALLENGE_RESOLVE",
                               "NATIVE_REPLICA_FINALIZE",
                               "NATIVE_REPLICA_MATERIALIZE",
-                              "NATIVE_REPLICA_SEAL"):
+                              "NATIVE_REPLICA_SEAL",
+                              "NATIVE_REPLICA_SETTLE"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_REPLICA_SETTLE":
+            if set(payload) != {"coordinate_digest"}:
+                raise LedgerError(
+                    "NATIVE_REPLICA_SETTLE requires coordinate_digest")
+            coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            group = self.native_replica_groups.get(coordinate)
+            if group is None:
+                raise LedgerError("replica group does not exist")
+            if coordinate not in self.native_replica_sealed:
+                raise LedgerError("replica works are not sealed")
+            if coordinate in self.native_replica_settlements:
+                raise LedgerError("replica works are already settled")
+            if not self.native_treasury:
+                raise LedgerError("no native settlement reserve is configured")
+            reserve = self.native_treasury
+            reserve_account = self.accounts.get(reserve)
+            if reserve_account is None:
+                raise LedgerError("settlement reserve account does not exist")
+            weights = self.native_replica_weights.get(coordinate)
+            if weights is None:
+                raise LedgerError("replica weights are not set")
+            shares = tuple(weights["shares"])
+            total = sum(shares)
+            if reserve_account.balance < total:
+                raise LedgerError("settlement reserve balance is insufficient")
+            sender = _account(tx.sender, "sender")
+            if sender != group["creator"]:
+                raise LedgerError("only the roster creator can settle")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("creator account does not exist")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            if not account.public_key or not tx.signature:
+                raise LedgerError("settle must be signed")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(account.public_key))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid creator public key") from exc
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid settle signature")
+            for slot, share in enumerate(shares):
+                if share <= 0:
+                    continue
+                worker = group["replicas"][slot]
+                worker_account = self.accounts.get(worker)
+                if worker_account is None:
+                    raise LedgerError("replica worker account does not exist")
+                if worker_account.balance + share > MAX_BALANCE:
+                    raise LedgerError("settlement balance overflow")
+                worker_account.balance += share
+            reserve_account.balance -= total
+            account.nonce += 1
+            self.native_replica_settlements[coordinate] = {
+                "total": total, "reserve": reserve}
+            return
         if tx.tx_type == "NATIVE_REPLICA_SEAL":
             if set(payload) != {"coordinate_digest"}:
                 raise LedgerError(
