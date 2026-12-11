@@ -1175,3 +1175,23 @@ def test_referee_threshold_is_required(tmp_path):
         assert applied["referee_verified"] == 0
     finally:
         node.store.close()
+
+
+def test_duplicate_bonded_challenge_rolls_back(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        node.evaluate_replica_group(assignment.coordinate_digest, [honest, honest])
+        challenger = _funded_challenger(node)
+        node.challenge_replica_group(
+            assignment.coordinate_digest, challenger, reason="first",
+            bond_amount=Decimal("5"))
+        with pytest.raises(NativeNodeError, match="already has an open bond|already challenged"):
+            node.challenge_replica_group(
+                assignment.coordinate_digest, challenger, reason="second",
+                bond_amount=Decimal("5"))
+        with node.store.read() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM bonds").fetchone()[0] == 1
+            assert conn.execute("SELECT COUNT(*) FROM replica_challenges").fetchone()[0] == 1
+    finally:
+        node.store.close()

@@ -2373,49 +2373,62 @@ class NativeNode:
     def challenge_replica_group(self, coordinate_digest: str,
                                 challenger: bytes, *, reason: str,
                                 bond_amount=None) -> dict:
-        """File a group-level challenge before finality, optionally bonded."""
+        """File a bonded group-level challenge in one transaction."""
         if not isinstance(challenger, bytes) or len(challenger) != 32:
             raise NativeNodeError("challenger must be 32 bytes")
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 256:
             raise NativeNodeError("challenge reason is required (<=256 chars)")
-        bond_id = None
-        if bond_amount is not None:
-            bond_id = int(self.lock_bond(
-                challenger, f"replica:{coordinate_digest}", bond_amount)["bond_id"])
-        try:
-            with self.store.transaction() as conn:
-                group = conn.execute(
-                    "SELECT * FROM replica_groups WHERE coordinate_digest=?",
-                    (coordinate_digest,)).fetchone()
-                if group is None:
-                    raise NativeNodeError("unknown replica group")
-                status = str(group["status"])
-                if status not in ("accepted", "arbitrated"):
-                    raise NativeNodeError("only accepted/arbitrated groups can be challenged")
-                if group["finalized_height"] is not None:
-                    raise NativeNodeError("replica group is already finalized")
-                state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
-                height = 0 if state is None else int(state["height"])
-                accepted_height = group["accepted_height"]
-                anchor = int(accepted_height if accepted_height is not None
-                             else group["created_height"])
-                if height >= anchor + self.REPLICA_FINALITY_BLOCKS:
-                    raise NativeNodeError("replica challenge window is closed")
+        with self.store.transaction() as conn:
+            group = conn.execute(
+                "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            status = str(group["status"])
+            if status not in ("accepted", "arbitrated"):
+                raise NativeNodeError("only accepted/arbitrated groups can be challenged")
+            if group["finalized_height"] is not None:
+                raise NativeNodeError("replica group is already finalized")
+            state, registry = self._load(conn)
+            height = int(state["height"])
+            accepted_height = group["accepted_height"]
+            anchor = int(accepted_height if accepted_height is not None
+                         else group["created_height"])
+            if height >= anchor + self.REPLICA_FINALITY_BLOCKS:
+                raise NativeNodeError("replica challenge window is closed")
+            bond_id = None
+            if bond_amount is not None:
+                value = units.floor8(units.parse(bond_amount, field="bond amount"))
+                if value <= units.ZERO:
+                    raise NativeNodeError("bond amount must be positive")
+                if not registry.exists(challenger):
+                    raise NativeNodeError("bond account is not registered")
+                available = (registry.account(challenger).balance
+                             - self._open_bond_total(conn, challenger))
+                if available < value:
+                    raise NativeNodeError(
+                        f"available balance {units.format_amount(available)} < bond "
+                        f"{units.format_amount(value)}")
                 try:
-                    conn.execute(
-                        "INSERT INTO replica_challenges(coordinate_digest, challenger, reason, "
-                        "status, created_height, resolved_height) "
-                        "VALUES(?, ?, ?, 'pending', ?, NULL)",
-                        (coordinate_digest, challenger, reason.strip(), height))
+                    cursor = conn.execute(
+                        "INSERT INTO bonds(account, work_id, amount, status, created_height) "
+                        "VALUES(?, ?, ?, 'locked', ?)",
+                        (challenger, f"replica:{coordinate_digest}",
+                         units.format_amount(value), height))
                 except sqlite3.IntegrityError as exc:
-                    raise NativeNodeError("this challenger already challenged the group") from exc
-                return {"coordinate_digest": coordinate_digest,
-                        "challenger": challenger.hex(), "status": "pending",
-                        "created_height": height, "bond_id": bond_id}
-        except Exception:
-            if bond_id is not None:
-                self.release_bond(bond_id)
-            raise
+                    raise NativeNodeError("this work already has an open bond") from exc
+                bond_id = int(cursor.lastrowid)
+            try:
+                conn.execute(
+                    "INSERT INTO replica_challenges(coordinate_digest, challenger, reason, "
+                    "status, created_height, resolved_height) "
+                    "VALUES(?, ?, ?, 'pending', ?, NULL)",
+                    (coordinate_digest, challenger, reason.strip(), height))
+            except sqlite3.IntegrityError as exc:
+                raise NativeNodeError("this challenger already challenged the group") from exc
+            return {"coordinate_digest": coordinate_digest,
+                    "challenger": challenger.hex(), "status": "pending",
+                    "created_height": height, "bond_id": bond_id}
 
     def resolve_replica_challenge(self, coordinate_digest: str,
                                   challenger: bytes, *, upheld: bool,
