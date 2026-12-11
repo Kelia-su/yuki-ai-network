@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 import hashlib
 
 import pytest
@@ -10,6 +12,7 @@ from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode, NativeNodeError
 from yuki.replica_assignment import ReplicaAssignment
 from yuki.replica_http import ReplicaOperatorAPI
+from yuki.replica_protocol import MIN_REPLICA_SPOT_CHECK_RATE
 
 
 def _register(node, key):
@@ -139,6 +142,7 @@ def test_group_is_created_from_signed_assignment(assignment_setup):
         assert int(group["total_weight"]) == assignment.work_units
         assert bytes(group["assignment_account"]) == assignment.account
         assert group["assignment_id"] == assignment.assignment_id
+        assert Decimal(group["spot_check_rate"]) == Decimal(str(MIN_REPLICA_SPOT_CHECK_RATE))
         assert conn.execute("SELECT status FROM replica_assignment_envelopes").fetchone()[0] == "active"
     with pytest.raises(NativeNodeError, match="already exists"):
         node.create_replica_group_from_assignment(

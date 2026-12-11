@@ -1560,6 +1560,7 @@ class NativeNode:
 
         allow_unregistered_workers: bool = False,
         require_commitment: bool = True,
+        spot_check_rate: float | None = None,
         _pool_selected: bool = False,
         _assignment_id: str | None = None,
     ) -> dict:
@@ -1684,10 +1685,11 @@ class NativeNode:
             conn.execute(
                 "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, "
                 "status, verdict_json, created_height, settlement_day, window_id, total_weight, "
-                "require_commitment, assignment_id, assignment_account, allow_unregistered_workers) "
-                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "require_commitment, spot_check_rate, assignment_id, assignment_account, allow_unregistered_workers) "
+                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (coordinate_digest, steps, len(normalized), int(state["height"]),
                  settlement_day, window_id, str(weight), 1 if require_commitment else 0,
+                 None if spot_check_rate is None else repr(float(spot_check_rate)),
                  _assignment_id, assignment_account, int(allow_unregistered_workers)))
             for index, account, backend, commitment, worker_key, worker_account in normalized:
                 conn.execute(
@@ -1814,6 +1816,7 @@ class NativeNode:
                 require_commitment=require_commitment,
                 assignment_id=assignment_id,
                 require_distinct_operators=True,
+                spot_check_rate=float(replica_protocol.MIN_REPLICA_SPOT_CHECK_RATE),
             )
             with self.store.transaction() as write_conn:
                 write_conn.execute(
@@ -1880,6 +1883,7 @@ class NativeNode:
         require_commitment: bool = True,
         assignment_id: str | None = None,
         require_distinct_operators: bool = False,
+        spot_check_rate: float | None = None,
     ) -> dict:
         """Select replicas from the active account registry.
 
@@ -1939,6 +1943,7 @@ class NativeNode:
             allow_unregistered_workers=allow_unregistered_workers,
             require_commitment=require_commitment, _pool_selected=True,
             _assignment_id=assignment_id,
+            spot_check_rate=spot_check_rate,
         )
 
     def replica_evidence(self, evidence_digest: str) -> bytes:
@@ -2206,21 +2211,37 @@ class NativeNode:
                         int(group["steps"]))["atol"])
             except replication.ReplicationError as exc:
                 raise NativeNodeError(f"replica comparison failed: {exc}") from exc
-            state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
+            state = conn.execute(
+                "SELECT height, state_root FROM node_state WHERE id=1").fetchone()
             height = 0 if state is None else int(state["height"])
+            production = (os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1")
+            stored_rate = group["spot_check_rate"]
+            if production and stored_rate is not None:
+                effective_rate = float(stored_rate)
+            else:
+                effective_rate = spot_check_rate
             accepted = bool(verdict.agree)
             spot_checked = 0
-            # The sampling seed is bound to immutable group data, not to the
-            # caller's evaluate() argument. A caller cannot try seeds until one
-            # avoids the spot-check.
+            # Production binds the sampling source to a canonical block hash
+            # observed after commitments were fixed. Test mode keeps the
+            # deterministic replay seed.
+            if production:
+                tip = conn.execute(
+                    "SELECT hash FROM blocks WHERE canonical=1 "
+                    "ORDER BY height DESC LIMIT 1").fetchone()
+                source = str(tip["hash"]) if tip is not None else str(
+                    state["state_root"] if state is not None else "genesis")
+                seed_domain = b"YUKI/spot-check-seed-block/v1"
+            else:
+                source = str(int(group["created_height"]))
+                seed_domain = b"YUKI/spot-check-seed/v1"
             protocol_seed = hashlib.sha256(
-                b"YUKI/spot-check-seed/v1" + coordinate_digest.encode()
-                + str(int(group["created_height"])).encode()
+                seed_domain + coordinate_digest.encode() + source.encode()
                 + b"".join(sorted(str(slot["commitment"]).encode() for slot in slots))
             ).digest()
-            if accepted and spot_check_rate > 0:
+            if accepted and effective_rate > 0:
                 from .replica_protocol import spot_check_selected
-                if spot_check_selected(coordinate_digest, spot_check_rate, protocol_seed):
+                if spot_check_selected(coordinate_digest, effective_rate, protocol_seed):
                     accepted = False
                     verdict_dict = verdict.to_dict()
                     verdict_dict["spot_check"] = True

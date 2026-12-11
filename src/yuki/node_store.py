@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -144,6 +144,7 @@ CREATE TABLE IF NOT EXISTS replica_groups (
     finalized_height INTEGER,
     accepted_height INTEGER,
     require_commitment INTEGER NOT NULL DEFAULT 1,
+    spot_check_rate TEXT,
     assignment_id TEXT UNIQUE,
     assignment_account BLOB NOT NULL DEFAULT X'',
     allow_unregistered_workers INTEGER NOT NULL DEFAULT 0,
@@ -1115,6 +1116,14 @@ class NodeStore:
                 "ALTER TABLE replica_workers ADD COLUMN "
                 "operator_id TEXT NOT NULL DEFAULT 'unassigned'")
 
+    @staticmethod
+    def _migrate_to_33(conn: sqlite3.Connection) -> None:
+        """Version 33: persist the production spot-check rate per group."""
+        columns = {row["name"] for row in conn.execute(
+            "PRAGMA table_info(replica_groups)")}
+        if "spot_check_rate" not in columns:
+            conn.execute("ALTER TABLE replica_groups ADD COLUMN spot_check_rate TEXT")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -1131,7 +1140,8 @@ class NodeStore:
                  24: cls._migrate_to_24, 25: cls._migrate_to_25, 26: cls._migrate_to_26,
                  27: cls._migrate_to_27, 28: cls._migrate_to_28,
                  29: cls._migrate_to_29, 30: cls._migrate_to_30,
-                 31: cls._migrate_to_31, 32: cls._migrate_to_32}
+                 31: cls._migrate_to_31, 32: cls._migrate_to_32,
+                 33: cls._migrate_to_33}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -1204,6 +1214,7 @@ class NodeStore:
             self._migrate_to_30(conn)
             self._migrate_to_31(conn)
             self._migrate_to_32(conn)
+            self._migrate_to_33(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
