@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import http.client
 import sqlite3
+import threading
 
 import pytest
 
@@ -38,3 +40,33 @@ def test_browser_reads_live_node_database_read_only(tmp_path):
             conn.execute("INSERT INTO meta(key, value) VALUES('x', 'y')")
     finally:
         conn.close()
+
+
+def test_browser_http_routes_read_live_state(tmp_path):
+    db = tmp_path / "node.db"
+    node = NativeNode(db, network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    node.produce_block()
+    node.store.close()
+    browser = _module()
+    browser.Handler.db_path = str(db)
+    server = browser.ThreadingHTTPServer(("127.0.0.1", 0), browser.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+        conn.request("GET", "/api/overview")
+        response = conn.getresponse()
+        assert response.status == 200
+        body = response.read().decode("utf-8")
+        assert '"height": 1' in body
+        conn.request("GET", "/api/block/1")
+        response = conn.getresponse()
+        assert response.status == 200
+        conn.request("GET", "/api/block/99")
+        response = conn.getresponse()
+        assert response.status == 404
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()

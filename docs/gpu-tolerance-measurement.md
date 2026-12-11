@@ -24,6 +24,28 @@ fp16 vs fp32  max_abs 4.886948e-4  worst tensor 2.bias
 bf16 vs fp32  max_abs 4.878677e-4  worst tensor 2.bias
 ```
 
+## RTX 5060, 101, torch 2.14.1+cu130
+
+```text
+device  NVIDIA GeForce RTX 5060
+steps   32
+max|delta| fp32  4.878677e-4
+max|delta| fp16  9.765625e-4
+max|delta| bf16  4.882812e-4
+```
+
+Cross-host 101-vs-154 delta differences:
+
+```text
+fp32  max_abs 3.725290e-9
+fp16  max_abs 3.814697e-6
+bf16  max_abs 6.103516e-5
+```
+
+These are same-model 5060 results, not 3070-vs-5060. The bf16 cross-host
+spread (6.1e-5) is closer to the 1e-4 envelope than fp32, so it should still
+be treated as a measured warning, not a license to use one threshold.
+
 ## What this means
 
 The fp16/bf16 drift is roughly 36x the published 32-step fp32 cross-device
@@ -33,11 +55,9 @@ dtype-specific tolerance.
 
 This probe is not a settlement calibration: it is a 3-layer MLP, not
 `TextWorkAssignment`, and it measures one 5060. The 3070 host in this session
-has CPU-only torch. Host 101 was reachable and has RTX 5060, but its Python
-environments only exposed CPU torch (including the GPT-SoVITS venv); a CUDA
-wheel download from the available mirrors was too slow to finish in this
-session. The cross-host 5060-vs-5060 comparison is only valid after host 101
-runs the same probe file with a CUDA-enabled torch.
+has CPU-only torch. Host 101's CUDA interpreter is `F:\PythonEnvs\pytorch-cuda-312\Scripts\python.exe`
+(torch 2.14.1+cu130); it ran the same probe. The remaining gap is a real
+3070-vs-5060 comparison, because this session's 3070 torch is CPU-only.
 
 ## Status
 

@@ -300,6 +300,11 @@ class Ledger:
                 raise LedgerError("replica group does not exist")
             if coordinate in self.native_replica_finalized:
                 raise LedgerError("replica group is already finalized")
+            for (challenge_coord, _challenger), challenge in self.native_challenges.items():
+                if (challenge_coord == coordinate
+                        and challenge.get("status") in ("pending", "upheld")):
+                    raise LedgerError(
+                        "replica group has a pending/upheld challenge")
             weights = self.native_replica_weights.get(coordinate)
             if weights is None:
                 raise LedgerError("replica weights are not set")
@@ -344,6 +349,8 @@ class Ledger:
                     "NATIVE_REPLICA_WEIGHTS requires coordinate_digest,"
                     "total_weight,shares")
             coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            if coordinate in self.native_replica_finalized:
+                raise LedgerError("replica group is already finalized")
             group = self.native_replica_groups.get(coordinate)
             if group is None:
                 raise LedgerError("replica group does not exist")
@@ -397,6 +404,8 @@ class Ledger:
                     "passed,replay_digest,referee_public_key,network,suite,"
                     "attestation_signature")
             coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            if coordinate in self.native_replica_finalized:
+                raise LedgerError("replica group is already finalized")
             group = self.native_replica_groups.get(coordinate)
             if group is None:
                 raise LedgerError("replica group does not exist")
@@ -491,6 +500,8 @@ class Ledger:
                     "NATIVE_REPLICA_REVEAL requires coordinate_digest,slot,"
                     "delta_digest,nonce")
             coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            if coordinate in self.native_replica_finalized:
+                raise LedgerError("replica group is already finalized")
             slot = payload["slot"]
             if (isinstance(slot, bool) or not isinstance(slot, int)
                     or slot < 0):
@@ -776,6 +787,16 @@ class Ledger:
                 raise LedgerError("bad nonce")
             if anchor_id in self.native_anchors:
                 raise LedgerError("anchor_id was already recorded")
+            if not account.public_key or not tx.signature:
+                raise LedgerError("native anchor must be signed")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(account.public_key))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid anchor public key") from exc
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid native anchor signature")
             account.nonce += 1
             self.native_anchors[anchor_id] = digest
             return
