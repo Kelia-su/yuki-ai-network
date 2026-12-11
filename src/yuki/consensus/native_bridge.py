@@ -11,6 +11,7 @@ from decimal import Decimal, ROUND_FLOOR
 import hashlib
 
 from .. import canonical
+from ..crypto.address import address_commitment
 from .types import Transaction
 
 UNIT = 10 ** 12
@@ -68,6 +69,19 @@ def _entry_allocation(entry: dict) -> int:
     if has_allocation:
         return _units(entry["allocation"], "allocation")
     return _units(entry["amount"], "amount")
+
+
+def native_register_payload(public_key, *, network: str, suite: str) -> dict:
+    """Build a NATIVE_REGISTER payload and its address-commitment sender."""
+    if not network or not suite:
+        raise BridgeError("network and suite must be non-empty")
+    return {"public_key": public_key.to_bytes().hex(),
+            "network": network, "suite": suite}
+
+
+def native_register_address(public_key, *, network: str, suite: str) -> str:
+    return address_commitment(
+        public_key, network=network, suite=suite).hex()
 
 
 def native_anchor_payload(export: dict) -> dict:

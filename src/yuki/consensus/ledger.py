@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Iterable, Mapping
 
 from .. import canonical, merkle
+from ..crypto.address import address_commitment
 from ..crypto.hybrid import HybridPublicKey
 from .signing import TX_CTX, verify_signature
 from .types import ConsensusError, Transaction
@@ -173,9 +174,41 @@ class Ledger:
 
     def apply(self, tx: Transaction) -> None:
         if tx.tx_type not in ("TRANSFER", "SETTLE", "AUDIT_SETTLE",
-                              "NATIVE_ANCHOR"):
+                              "NATIVE_ANCHOR", "NATIVE_REGISTER"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_REGISTER":
+            if set(payload) != {"public_key", "network", "suite"}:
+                raise LedgerError(
+                    "NATIVE_REGISTER requires public_key,network,suite")
+            sender = _account(tx.sender, "sender")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(payload["public_key"]))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid registration public_key") from exc
+            if not isinstance(payload["network"], str) or not payload["network"]:
+                raise LedgerError("network must be a non-empty string")
+            if not isinstance(payload["suite"], str) or not payload["suite"]:
+                raise LedgerError("suite must be a non-empty string")
+            try:
+                expected = address_commitment(
+                    public_key, network=payload["network"],
+                    suite=payload["suite"]).hex()
+            except Exception as exc:  # noqa: BLE001
+                raise LedgerError("registration address cannot be derived") from exc
+            if expected != sender:
+                raise LedgerError("registration sender does not match address")
+            if sender in self.accounts:
+                raise LedgerError("account already registered")
+            if tx.nonce != 0:
+                raise LedgerError("registration nonce must be 0")
+            if not tx.signature or not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid registration signature")
+            self.accounts[sender] = Account(
+                balance=0, nonce=1, public_key=public_key.to_bytes().hex())
+            return
         if tx.tx_type == "NATIVE_ANCHOR":
             required = {"anchor_id", "digest"}
             if set(payload) != required:
