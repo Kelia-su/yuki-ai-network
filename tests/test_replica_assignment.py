@@ -255,3 +255,36 @@ def test_operator_admission_bond_is_required(tmp_path):
         assert enrolled["operator_id"] == "op-bond"
     finally:
         node.store.close()
+
+
+def test_production_operator_signature_binds_worker(tmp_path, monkeypatch):
+    monkeypatch.delenv("YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE", raising=False)
+    node = NativeNode(tmp_path / "operator-sig.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate(),
+                      operator_allowlist={"op"})
+    try:
+        worker_key = HybridKeyPair.generate()
+        worker = _register(node, worker_key)
+        operator_key = HybridKeyPair.generate()
+        operator = _register(node, operator_key)
+        backend = _digest("backend")
+        with pytest.raises(NativeNodeError, match="operator signature"):
+            node.enroll_replica_worker(
+                worker, worker_public_key=worker_key.public_key.to_bytes(),
+                backend_hash=backend, operator_id="op")
+        message = canonical.canonical_json({
+            "domain": "yuki-replica-operator-enroll/v1",
+            "chain_id": node.chain_id,
+            "worker_account": worker.hex(),
+            "backend_hash": backend,
+            "operator_id": "op",
+            "operator_account": operator.hex(),
+        })
+        signature = operator_key.sign(message, ctx=canonical.MLDSA_CTX_OPERATOR).to_bytes()
+        enrolled = node.enroll_replica_worker(
+            worker, worker_public_key=worker_key.public_key.to_bytes(),
+            backend_hash=backend, operator_id="op",
+            operator_account=operator, operator_signature=signature)
+        assert enrolled["operator_account"] == operator.hex()
+    finally:
+        node.store.close()

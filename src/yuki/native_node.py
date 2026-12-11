@@ -1786,7 +1786,9 @@ class NativeNode:
     def enroll_replica_worker(self, account: bytes, *,
                               worker_public_key: bytes,
                               backend_hash: str,
-                              operator_id: str = "unassigned") -> dict:
+                              operator_id: str = "unassigned",
+                              operator_account: bytes | None = None,
+                              operator_signature: bytes | None = None) -> dict:
         """Enroll a registered worker under an auditable operator identity."""
         if not isinstance(account, bytes) or len(account) != 32:
             raise NativeNodeError("worker account must be 32 bytes")
@@ -1801,6 +1803,17 @@ class NativeNode:
         if (self.operator_allowlist is not None
                 and operator_id not in self.operator_allowlist):
             raise NativeNodeError("operator is not in the replica allowlist")
+        production = (os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1")
+        if production and self.operator_allowlist is not None:
+            if operator_account is None or operator_signature is None:
+                raise NativeNodeError("operator signature is required in production")
+        if operator_account is not None:
+            if not isinstance(operator_account, bytes) or len(operator_account) != 32:
+                raise NativeNodeError("operator_account must be 32 bytes")
+            if operator_account == account:
+                raise NativeNodeError("operator and worker accounts must differ")
+            if not isinstance(operator_signature, bytes):
+                raise NativeNodeError("operator_signature must be bytes")
         with self.store.transaction() as conn:
             state, registry = self._load(conn)
             if not registry.exists(account):
@@ -1809,6 +1822,28 @@ class NativeNode:
                 raise NativeNodeError("worker account is revoked")
             if registry.account(account).public_key.to_bytes() != worker_public_key:
                 raise NativeNodeError("worker key does not match active registry key")
+            if operator_account is not None:
+                if (not registry.exists(operator_account)
+                        or registry.is_revoked(operator_account)):
+                    raise NativeNodeError("operator account is not active")
+                message = canonical.canonical_json({
+                    "domain": "yuki-replica-operator-enroll/v1",
+                    "chain_id": self.chain_id,
+                    "worker_account": account.hex(),
+                    "backend_hash": backend_hash,
+                    "operator_id": operator_id,
+                    "operator_account": operator_account.hex(),
+                })
+                try:
+                    public_key = registry.account(operator_account).public_key
+                    if not canonical.verify(
+                            public_key, message, HybridSignature.from_bytes(
+                                operator_signature),
+                            ctx=canonical.MLDSA_CTX_OPERATOR):
+                        raise ValueError("signature is invalid")
+                except Exception as exc:  # noqa: BLE001
+                    raise NativeNodeError(
+                        f"operator signature is invalid: {exc}") from exc
             if self.operator_bond_amount is not None:
                 bond = conn.execute(
                     "SELECT amount FROM bonds WHERE account=? AND work_id=? "
@@ -1822,13 +1857,13 @@ class NativeNode:
                 raise NativeNodeError("worker account is enrolled with a different key")
             conn.execute(
                 "INSERT INTO replica_workers(account, worker_public_key, backend_hash, "
-                "operator_id, enrolled_height, active) VALUES(?, ?, ?, ?, ?, 1) "
+                "operator_id, operator_account, enrolled_height, active) VALUES(?, ?, ?, ?, ?, ?, 1) "
                 "ON CONFLICT(account) DO UPDATE SET backend_hash=excluded.backend_hash, "
-                "operator_id=excluded.operator_id, active=1",
+                "operator_id=excluded.operator_id, operator_account=excluded.operator_account, active=1",
                 (account, worker_public_key, backend_hash, operator_id,
-                 int(state["height"])))
+                 operator_account, int(state["height"])))
             return {"account": account.hex(), "backend_hash": backend_hash,
-                    "operator_id": operator_id, "active": True,
+                    "operator_id": operator_id, "operator_account": (None if operator_account is None else operator_account.hex()), "active": True,
                     "enrolled_height": int(state["height"])}
 
     def create_replica_group_from_assignment(
@@ -2007,6 +2042,10 @@ class NativeNode:
                 operator_id = str(row["operator_id"])
                 if (self.operator_allowlist is not None
                         and operator_id not in self.operator_allowlist):
+                    continue
+                if (self.operator_allowlist is not None
+                        and os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1"
+                        and row["operator_account"] is None):
                     continue
                 if self.operator_bond_amount is not None:
                     bond = conn.execute(

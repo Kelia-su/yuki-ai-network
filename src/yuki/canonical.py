@@ -49,6 +49,7 @@ MLDSA_CTX_REPLICA = b"YUKI/v0.7/replica-reveal"
 MLDSA_CTX_ASSIGNMENT = b"YUKI/v0.7/replica-assignment"
 MLDSA_CTX_REFEREE = b"YUKI/v0.7/replica-referee"
 MLDSA_CTX_BEACON = b"YUKI/v0.7/spot-beacon"
+MLDSA_CTX_OPERATOR = b"YUKI/v0.7/replica-operator-enroll"
 
 
 class CanonicalError(ValueError):
