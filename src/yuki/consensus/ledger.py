@@ -76,7 +76,10 @@ class Ledger:
 
     def __init__(self, accounts: Mapping[str, Account] | None = None, *,
                  require_signatures: bool = False,
-                 settlement_cap: int | None = None) -> None:
+                 settlement_cap: int | None = None,
+                 native_referee_accounts: tuple[str, ...] = (),
+                 native_arbitrator: str = "",
+                 native_treasury: str = "") -> None:
         self.accounts: dict[str, Account] = {}
         self.settled_works: set[str] = set()
         self.settled_audits: set[str] = set()
@@ -98,6 +101,9 @@ class Ledger:
             raise LedgerError("settlement_cap must be a non-negative integer")
         self.settlement_cap = settlement_cap
         self.require_signatures = bool(require_signatures)
+        self.native_referee_accounts = tuple(native_referee_accounts)
+        self.native_arbitrator = native_arbitrator
+        self.native_treasury = native_treasury
         if accounts:
             for key, value in accounts.items():
                 self.accounts[_account(key)] = Account(
@@ -105,8 +111,12 @@ class Ledger:
                     public_key=str(value.public_key))
 
     def clone(self) -> "Ledger":
-        clone = Ledger(self.accounts, require_signatures=self.require_signatures,
-                       settlement_cap=self.settlement_cap)
+        clone = Ledger(
+            self.accounts, require_signatures=self.require_signatures,
+            settlement_cap=self.settlement_cap,
+            native_referee_accounts=self.native_referee_accounts,
+            native_arbitrator=self.native_arbitrator,
+            native_treasury=self.native_treasury)
         clone.settled_works = set(self.settled_works)
         clone.settled_audits = set(self.settled_audits)
         clone.manifest_audit_modes = dict(self.manifest_audit_modes)
@@ -441,6 +451,9 @@ class Ledger:
             if referee == group["creator"] or referee in group["replicas"]:
                 raise LedgerError(
                     "referee must be independent of creator/replicas")
+            if (self.native_referee_accounts
+                    and referee not in self.native_referee_accounts):
+                raise LedgerError("referee is not in the allowlist")
             account = self.accounts.get(referee)
             if account is None:
                 raise LedgerError("referee account does not exist")
@@ -616,8 +629,9 @@ class Ledger:
             if record.get("status") != "pending":
                 raise LedgerError("challenge is already resolved")
             sender = _account(tx.sender, "sender")
-            if sender != group["creator"]:
-                raise LedgerError("only the roster creator can resolve")
+            expected_resolver = self.native_arbitrator or group["creator"]
+            if sender != expected_resolver:
+                raise LedgerError("only the configured arbitrator can resolve")
             resolver = self.accounts.get(sender)
             if resolver is None:
                 raise LedgerError("resolver account does not exist")
@@ -642,7 +656,11 @@ class Ledger:
                 challenger_account.balance += bond
                 record["status"] = "upheld"
             else:
-                resolver.balance += bond
+                beneficiary = self.native_treasury or sender
+                beneficiary_account = self.accounts.get(beneficiary)
+                if beneficiary_account is None:
+                    raise LedgerError("bond beneficiary account does not exist")
+                beneficiary_account.balance += bond
                 record["status"] = "rejected"
             return
         if tx.tx_type == "NATIVE_REPLICA_GROUP":

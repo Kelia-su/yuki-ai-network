@@ -189,7 +189,10 @@ class Chain:
                 or genesis.header.proposer not in params.validators):
             raise ChainError("invalid genesis header")
         ledger = Ledger(require_signatures=require_signatures,
-                            settlement_cap=params.settlement_cap)
+                            settlement_cap=params.settlement_cap,
+                            native_referee_accounts=params.auditor_accounts,
+                            native_arbitrator=params.settlement_authority,
+                            native_treasury=params.treasury_account)
         for account, amount in (balances or {}).items():
             ledger.credit(account, amount,
                           (account_keys or {}).get(account))
