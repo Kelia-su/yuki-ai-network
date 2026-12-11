@@ -94,6 +94,7 @@ class Ledger:
         self.native_referee_attestations: dict[tuple[str, int, str], dict] = {}
         self.native_replica_weights: dict[str, dict] = {}
         self.native_replica_finalized: dict[str, dict] = {}
+        self.native_replica_works: dict[str, dict] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -140,6 +141,8 @@ class Ledger:
             key: dict(value) for key, value in self.native_replica_weights.items()}
         clone.native_replica_finalized = {
             key: dict(value) for key, value in self.native_replica_finalized.items()}
+        clone.native_replica_works = {
+            key: dict(value) for key, value in self.native_replica_works.items()}
         clone.settled_total = self.settled_total
         return clone
 
@@ -271,6 +274,13 @@ class Ledger:
                 "coordinate_digest": coordinate,
                 "total_weight": record["total_weight"],
             }))
+        for coordinate, record in sorted(self.native_replica_works.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-replica-works/v1",
+                "coordinate_digest": coordinate,
+                "work_ids": list(record["work_ids"]),
+                "shares": list(record["shares"]),
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -303,9 +313,59 @@ class Ledger:
                               "NATIVE_REFEREE_ATTESTATION",
                               "NATIVE_REPLICA_WEIGHTS",
                               "NATIVE_CHALLENGE_RESOLVE",
-                              "NATIVE_REPLICA_FINALIZE"):
+                              "NATIVE_REPLICA_FINALIZE",
+                              "NATIVE_REPLICA_MATERIALIZE"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_REPLICA_MATERIALIZE":
+            if set(payload) != {"coordinate_digest"}:
+                raise LedgerError(
+                    "NATIVE_REPLICA_MATERIALIZE requires coordinate_digest")
+            coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            group = self.native_replica_groups.get(coordinate)
+            if group is None:
+                raise LedgerError("replica group does not exist")
+            if coordinate not in self.native_replica_finalized:
+                raise LedgerError("replica group is not finalized")
+            if coordinate in self.native_replica_works:
+                raise LedgerError("replica works are already materialized")
+            weights = self.native_replica_weights.get(coordinate)
+            if weights is None:
+                raise LedgerError("replica weights are not set")
+            sender = _account(tx.sender, "sender")
+            if sender != group["creator"]:
+                raise LedgerError("only the roster creator can materialize")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("creator account does not exist")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            if not account.public_key or not tx.signature:
+                raise LedgerError("materialize must be signed")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(account.public_key))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid creator public key") from exc
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid materialize signature")
+            shares = tuple(weights["shares"])
+            work_ids = []
+            for slot, share in enumerate(shares):
+                if share <= 0:
+                    continue
+                work_ids.append(hashlib.sha256(canonical.tagged(
+                    b"YUKI/consensus/native-replica-work/v1",
+                    canonical.canonical_json({
+                        "coordinate_digest": coordinate,
+                        "slot": slot,
+                        "share": share,
+                    }))).hexdigest())
+            account.nonce += 1
+            self.native_replica_works[coordinate] = {
+                "work_ids": tuple(work_ids), "shares": shares}
+            return
         if tx.tx_type == "NATIVE_REPLICA_FINALIZE":
             if set(payload) != {"coordinate_digest"}:
                 raise LedgerError(

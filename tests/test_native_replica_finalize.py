@@ -99,3 +99,10 @@ def test_replica_finalize_requires_commit_reveal_and_referee():
                        {"coordinate_digest": coordinate}, keys[0])
     chain.produce_block((finalize,), timestamp=13, proposer=validators[1])
     assert chain.ledger.native_replica_finalized[coordinate]["total_weight"] == 10
+    materialize = _signed(
+        "NATIVE_REPLICA_MATERIALIZE", 4, addresses[0],
+        {"coordinate_digest": coordinate}, keys[0])
+    chain.produce_block((materialize,), timestamp=14, proposer=validators[1])
+    works = chain.ledger.native_replica_works[coordinate]
+    assert works["shares"] == (4, 6)
+    assert len(works["work_ids"]) == 2
