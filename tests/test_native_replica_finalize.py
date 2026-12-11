@@ -106,3 +106,9 @@ def test_replica_finalize_requires_commit_reveal_and_referee():
     works = chain.ledger.native_replica_works[coordinate]
     assert works["shares"] == (4, 6)
     assert len(works["work_ids"]) == 2
+    seal = _signed("NATIVE_REPLICA_SEAL", 5, addresses[0],
+                   {"coordinate_digest": coordinate}, keys[0])
+    chain.produce_block((seal,), timestamp=15, proposer=validators[1])
+    sealed = chain.ledger.native_replica_sealed[coordinate]
+    assert sealed["shares"] == (4, 6)
+    assert len(sealed["work_ids"]) == 2

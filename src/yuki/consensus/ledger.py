@@ -95,6 +95,7 @@ class Ledger:
         self.native_replica_weights: dict[str, dict] = {}
         self.native_replica_finalized: dict[str, dict] = {}
         self.native_replica_works: dict[str, dict] = {}
+        self.native_replica_sealed: dict[str, dict] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -143,6 +144,8 @@ class Ledger:
             key: dict(value) for key, value in self.native_replica_finalized.items()}
         clone.native_replica_works = {
             key: dict(value) for key, value in self.native_replica_works.items()}
+        clone.native_replica_sealed = {
+            key: dict(value) for key, value in self.native_replica_sealed.items()}
         clone.settled_total = self.settled_total
         return clone
 
@@ -281,6 +284,13 @@ class Ledger:
                 "work_ids": list(record["work_ids"]),
                 "shares": list(record["shares"]),
             }))
+        for coordinate, record in sorted(self.native_replica_sealed.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-replica-sealed/v1",
+                "coordinate_digest": coordinate,
+                "work_ids": list(record["work_ids"]),
+                "shares": list(record["shares"]),
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -314,9 +324,46 @@ class Ledger:
                               "NATIVE_REPLICA_WEIGHTS",
                               "NATIVE_CHALLENGE_RESOLVE",
                               "NATIVE_REPLICA_FINALIZE",
-                              "NATIVE_REPLICA_MATERIALIZE"):
+                              "NATIVE_REPLICA_MATERIALIZE",
+                              "NATIVE_REPLICA_SEAL"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_REPLICA_SEAL":
+            if set(payload) != {"coordinate_digest"}:
+                raise LedgerError(
+                    "NATIVE_REPLICA_SEAL requires coordinate_digest")
+            coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            group = self.native_replica_groups.get(coordinate)
+            if group is None:
+                raise LedgerError("replica group does not exist")
+            if coordinate not in self.native_replica_works:
+                raise LedgerError("replica works are not materialized")
+            if coordinate in self.native_replica_sealed:
+                raise LedgerError("replica works are already sealed")
+            sender = _account(tx.sender, "sender")
+            if sender != group["creator"]:
+                raise LedgerError("only the roster creator can seal")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("creator account does not exist")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            if not account.public_key or not tx.signature:
+                raise LedgerError("seal must be signed")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(account.public_key))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid creator public key") from exc
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid seal signature")
+            account.nonce += 1
+            works = self.native_replica_works[coordinate]
+            self.native_replica_sealed[coordinate] = {
+                "work_ids": tuple(works["work_ids"]),
+                "shares": tuple(works["shares"])}
+            return
         if tx.tx_type == "NATIVE_REPLICA_MATERIALIZE":
             if set(payload) != {"coordinate_digest"}:
                 raise LedgerError(
