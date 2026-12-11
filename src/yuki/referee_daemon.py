@@ -28,6 +28,12 @@ class RefereeDaemon:
         replayed = 0
         applied = 0
         errors: list[str] = []
+        sync_clock = getattr(self.node, "sync_clock_to_utc", None)
+        if callable(sync_clock):
+            try:
+                sync_clock()
+            except NativeNodeError as exc:
+                errors.append(f"clock: {exc}")
         groups = self.node.disputed_replica_groups()[:self.max_groups]
         for group in groups:
             coordinate = str(group["coordinate_digest"])

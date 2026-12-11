@@ -31,6 +31,7 @@ import os
 import re
 import sqlite3
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Iterable
 
@@ -501,6 +502,7 @@ class NativeNode:
         replica_spot_check_rate: float | None = None,
         operator_bond_amount: Decimal | None = None,
         spot_beacon_public_key: bytes | None = None,
+        genesis_utc: datetime | None = None,
     ) -> None:
         if not isinstance(producer_key, HybridKeyPair):
             raise NativeNodeError("producer_key must be a HybridKeyPair")
@@ -581,8 +583,16 @@ class NativeNode:
             self.window_cap = cap
         else:
             self.window_cap = None
-        self.clock_is_manual = True
-        self.clock_mode = "manual-test-clock"
+        if genesis_utc is not None:
+            if (not isinstance(genesis_utc, datetime)
+                    or genesis_utc.tzinfo is None):
+                raise NativeNodeError("genesis_utc must be timezone-aware")
+            self.genesis_utc = genesis_utc.astimezone(timezone.utc)
+            self.clock_mode = "utc-clock"
+        else:
+            self.genesis_utc = None
+            self.clock_mode = "manual-test-clock"
+        self.clock_is_manual = self.genesis_utc is None
         with self.store.transaction() as conn:
             self._bootstrap(conn, clock_day)
 
@@ -4274,6 +4284,24 @@ class NativeNode:
                 "INSERT OR IGNORE INTO disputes(day, resolved_at_day) VALUES(?, ?)",
                 (day, int(state["current_day"])),
             )
+
+    def sync_clock_to_utc(self, now: datetime | None = None) -> dict:
+        """Advance the settlement day from UTC wall time, never backwards."""
+        if self.genesis_utc is None:
+            raise NativeNodeError("node has no genesis_utc")
+        current_time = now if now is not None else datetime.now(timezone.utc)
+        if not isinstance(current_time, datetime) or current_time.tzinfo is None:
+            raise NativeNodeError("now must be timezone-aware")
+        elapsed = current_time.astimezone(timezone.utc) - self.genesis_utc
+        day = max(0, int(elapsed.total_seconds() // 86400))
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            current = int(state["current_day"])
+            if day > current:
+                conn.execute(
+                    "UPDATE node_state SET current_day = ? WHERE id = 1", (day,))
+            return {"clock_mode": "utc-clock", "manual": False,
+                    "previous_day": current, "day": max(day, current)}
 
     def advance_test_clock(self, day: int) -> dict:
         """Move the manual test clock; this is not proof that wall time passed."""
