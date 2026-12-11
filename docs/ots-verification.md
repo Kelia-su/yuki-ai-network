@@ -30,3 +30,18 @@ expected height check passes.
 `OPENTIMESTAMPS.md` currently claims a confirmed Bitcoin attestation; that claim
 is contradicted by the proof bytes in this tree and should be corrected or the
 proof replaced.
+
+## Creating a pending proof
+
+`scripts/ots_stamp.py` hashes a release file, submits the SHA256 to public OTS
+calendars, merges the returned commitments, and writes `<file>.ots`. The result
+is a **pending** proof; it is not a Bitcoin attestation and must not be cited as
+one until a Bitcoin block header attestation exists.
+
+```bash
+python scripts/ots_stamp.py --file release/yuki-genesis-0.1-research/release.sha256
+```
+
+A daily cron/systemd timer can run the same command and then
+`scripts/verify_anchor.py` to detect a missing or mismatched proof. Calendar
+submission is network-dependent; failures are reported per calendar.
