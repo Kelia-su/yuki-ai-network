@@ -2587,7 +2587,7 @@ class NativeNode:
         if str(header.get("baseline_file_sha256")) != str(row["baseline_digest"]):
             raise NativeNodeError("evidence baseline does not match assignment")
         tensors = header.get("tensors")
-        if not isinstance(tensors, dict):
+        if not isinstance(tensors, (dict, list)):
             raise NativeNodeError("evidence has no tensor layout")
         layout = hashlib.sha256(canonical.canonical_json(tensors)).hexdigest()
         if layout != str(row["layout_digest"]):
