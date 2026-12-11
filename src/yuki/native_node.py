@@ -2097,6 +2097,21 @@ class NativeNode:
             spot_check_rate=spot_check_rate,
         )
 
+    def disputed_replica_groups(self) -> list[dict]:
+        """List groups waiting for signed referee arbitration."""
+        with self.store.read() as conn:
+            rows = conn.execute(
+                "SELECT coordinate_digest, slot_count, created_height, assignment_id "
+                "FROM replica_groups WHERE status='disputed' "
+                "ORDER BY created_height, coordinate_digest").fetchall()
+        return [{
+            "coordinate_digest": str(row["coordinate_digest"]),
+            "slot_count": int(row["slot_count"]),
+            "created_height": int(row["created_height"]),
+            "assignment_id": (None if row["assignment_id"] is None
+                              else str(row["assignment_id"])),
+        } for row in rows]
+
     def replica_group_audit_report(self) -> dict:
         """Classify groups by assignment binding for migration review."""
         with self.store.read() as conn:
