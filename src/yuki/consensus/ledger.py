@@ -14,6 +14,7 @@ from typing import Iterable, Mapping
 from .. import canonical, merkle
 from ..crypto.address import address_commitment
 from ..replica_beacon import SpotBeacon, verify_beacon
+from ..replica_referee import RefereeAttestation, verify_attestation
 from ..crypto.hybrid import HybridPublicKey
 from .signing import TX_CTX, verify_signature
 from .types import ConsensusError, Transaction
@@ -86,6 +87,7 @@ class Ledger:
         self.native_challenges: dict[tuple[str, str], dict] = {}
         self.native_replica_commits: dict[tuple[str, int], dict] = {}
         self.native_replica_reveals: dict[tuple[str, int], dict] = {}
+        self.native_referee_attestations: dict[tuple[str, int, str], dict] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -116,6 +118,9 @@ class Ledger:
             key: dict(value) for key, value in self.native_replica_commits.items()}
         clone.native_replica_reveals = {
             key: dict(value) for key, value in self.native_replica_reveals.items()}
+        clone.native_referee_attestations = {
+            key: dict(value)
+            for key, value in self.native_referee_attestations.items()}
         clone.settled_total = self.settled_total
         return clone
 
@@ -220,6 +225,16 @@ class Ledger:
                 "delta_digest": record["delta_digest"],
                 "nonce": record["nonce"],
             }))
+        for (coordinate, slot, referee), record in sorted(
+                self.native_referee_attestations.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-referee/v1",
+                "coordinate_digest": coordinate,
+                "slot": slot,
+                "referee": referee,
+                "passed": record["passed"],
+                "replay_digest": record["replay_digest"],
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -248,9 +263,73 @@ class Ledger:
                               "NATIVE_ANCHOR", "NATIVE_REGISTER",
                               "NATIVE_BEACON", "NATIVE_REPLICA_GROUP",
                               "NATIVE_CHALLENGE", "NATIVE_REPLICA_COMMIT",
-                              "NATIVE_REPLICA_REVEAL"):
+                              "NATIVE_REPLICA_REVEAL",
+                              "NATIVE_REFEREE_ATTESTATION"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_REFEREE_ATTESTATION":
+            required = {"coordinate_digest", "slot", "evidence_digest",
+                        "checkpoint_sha256", "result_digest", "passed",
+                        "replay_digest", "referee_public_key", "network",
+                        "suite", "attestation_signature"}
+            if set(payload) != required:
+                raise LedgerError(
+                    "NATIVE_REFEREE_ATTESTATION requires coordinate_digest,"
+                    "slot,evidence_digest,checkpoint_sha256,result_digest,"
+                    "passed,replay_digest,referee_public_key,network,suite,"
+                    "attestation_signature")
+            coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            group = self.native_replica_groups.get(coordinate)
+            if group is None:
+                raise LedgerError("replica group does not exist")
+            slot = payload["slot"]
+            if (isinstance(slot, bool) or not isinstance(slot, int)
+                    or not 0 <= slot < len(group["replicas"])):
+                raise LedgerError("referee slot is out of range")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(str(payload["referee_public_key"])))
+                attestation = RefereeAttestation.from_body({
+                    "domain": "yuki-replica-referee/v1",
+                    "coordinate_digest": coordinate,
+                    "slot": slot,
+                    "evidence_digest": str(payload["evidence_digest"]),
+                    "checkpoint_sha256": str(payload["checkpoint_sha256"]),
+                    "result_digest": str(payload["result_digest"]),
+                    "passed": payload["passed"],
+                    "replay_digest": str(payload["replay_digest"]),
+                    "referee": address_commitment(
+                        public_key, network=str(payload["network"]),
+                        suite=str(payload["suite"])).hex(),
+                })
+            except (KeyError, TypeError, ValueError) as exc:
+                raise LedgerError("invalid referee attestation payload") from exc
+            referee = attestation.referee.hex()
+            sender = _account(tx.sender, "sender")
+            if sender != referee:
+                raise LedgerError("referee sender does not match address")
+            account = self.accounts.get(referee)
+            if account is None:
+                raise LedgerError("referee account does not exist")
+            if account.public_key != public_key.to_bytes().hex():
+                raise LedgerError("referee key does not match account")
+            if (coordinate, slot, referee) in self.native_referee_attestations:
+                raise LedgerError("referee already attested this slot")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            try:
+                verify_attestation(
+                    attestation, bytes.fromhex(str(payload["attestation_signature"])),
+                    public_key, network=str(payload["network"]),
+                    suite=str(payload["suite"]))
+            except Exception as exc:  # noqa: BLE001
+                raise LedgerError(f"invalid referee signature: {exc}") from exc
+            account.nonce += 1
+            self.native_referee_attestations[(coordinate, slot, referee)] = {
+                "passed": bool(attestation.passed),
+                "replay_digest": attestation.replay_digest,
+            }
+            return
         if tx.tx_type == "NATIVE_REPLICA_COMMIT":
             if set(payload) != {"coordinate_digest", "slot", "commitment"}:
                 raise LedgerError(
