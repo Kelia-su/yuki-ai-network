@@ -19,6 +19,7 @@ from .signing import TX_CTX, verify_signature
 from .types import ConsensusError, Transaction
 
 DOMAIN_LEDGER_EMPTY = b"YUKI/consensus/ledger-empty/v1"
+DOMAIN_NATIVE_REPLICA_COMMIT = b"YUKI/consensus/native-replica-commit/v1"
 EMPTY_LEDGER_ROOT = hashlib.sha256(
     canonical.tagged(DOMAIN_LEDGER_EMPTY, b"empty")).digest()
 MAX_BALANCE = 2**63 - 1
@@ -83,6 +84,8 @@ class Ledger:
         self.native_beacons: dict[int, str] = {}
         self.native_replica_groups: dict[str, dict] = {}
         self.native_challenges: dict[tuple[str, str], dict] = {}
+        self.native_replica_commits: dict[tuple[str, int], dict] = {}
+        self.native_replica_reveals: dict[tuple[str, int], dict] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -109,6 +112,10 @@ class Ledger:
             key: dict(value) for key, value in self.native_replica_groups.items()}
         clone.native_challenges = {
             key: dict(value) for key, value in self.native_challenges.items()}
+        clone.native_replica_commits = {
+            key: dict(value) for key, value in self.native_replica_commits.items()}
+        clone.native_replica_reveals = {
+            key: dict(value) for key, value in self.native_replica_reveals.items()}
         clone.settled_total = self.settled_total
         return clone
 
@@ -194,6 +201,25 @@ class Ledger:
                 "reason": record["reason"],
                 "bond_amount": record["bond_amount"],
             }))
+        for (coordinate, slot), record in sorted(
+                self.native_replica_commits.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-replica-commit/v1",
+                "coordinate_digest": coordinate,
+                "slot": slot,
+                "worker": record["worker"],
+                "commitment": record["commitment"],
+            }))
+        for (coordinate, slot), record in sorted(
+                self.native_replica_reveals.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-replica-reveal/v1",
+                "coordinate_digest": coordinate,
+                "slot": slot,
+                "worker": record["worker"],
+                "delta_digest": record["delta_digest"],
+                "nonce": record["nonce"],
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -204,13 +230,109 @@ class Ledger:
     def root_hex(self) -> str:
         return self.root().hex()
 
+    @staticmethod
+    def replica_commitment(coordinate: str, slot: int, worker: str,
+                          delta_digest: str, nonce: str) -> str:
+        return hashlib.sha256(canonical.tagged(
+            DOMAIN_NATIVE_REPLICA_COMMIT,
+            canonical.canonical_json({
+                "coordinate_digest": coordinate,
+                "slot": slot,
+                "worker": worker,
+                "delta_digest": delta_digest,
+                "nonce": nonce,
+            }))).hexdigest()
+
     def apply(self, tx: Transaction) -> None:
         if tx.tx_type not in ("TRANSFER", "SETTLE", "AUDIT_SETTLE",
                               "NATIVE_ANCHOR", "NATIVE_REGISTER",
                               "NATIVE_BEACON", "NATIVE_REPLICA_GROUP",
-                              "NATIVE_CHALLENGE"):
+                              "NATIVE_CHALLENGE", "NATIVE_REPLICA_COMMIT",
+                              "NATIVE_REPLICA_REVEAL"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_REPLICA_COMMIT":
+            if set(payload) != {"coordinate_digest", "slot", "commitment"}:
+                raise LedgerError(
+                    "NATIVE_REPLICA_COMMIT requires coordinate_digest,slot,commitment")
+            coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            group = self.native_replica_groups.get(coordinate)
+            if group is None:
+                raise LedgerError("replica group does not exist")
+            slot = payload["slot"]
+            if (isinstance(slot, bool) or not isinstance(slot, int)
+                    or not 0 <= slot < len(group["replicas"])):
+                raise LedgerError("replica slot is out of range")
+            commitment = _account(payload["commitment"], "commitment")
+            sender = _account(tx.sender, "sender")
+            if sender != group["replicas"][slot]:
+                raise LedgerError("commit sender is not the slot worker")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("worker account does not exist")
+            if (coordinate, slot) in self.native_replica_commits:
+                raise LedgerError("replica slot was already committed")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            if not account.public_key or not tx.signature:
+                raise LedgerError("replica commit must be signed")
+            try:
+                public_key = HybridPublicKey.from_bytes(bytes.fromhex(account.public_key))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid worker public key") from exc
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid replica commit signature")
+            account.nonce += 1
+            self.native_replica_commits[(coordinate, slot)] = {
+                "worker": sender, "commitment": commitment}
+            return
+        if tx.tx_type == "NATIVE_REPLICA_REVEAL":
+            required = {"coordinate_digest", "slot", "delta_digest", "nonce"}
+            if set(payload) != required:
+                raise LedgerError(
+                    "NATIVE_REPLICA_REVEAL requires coordinate_digest,slot,"
+                    "delta_digest,nonce")
+            coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            slot = payload["slot"]
+            if (isinstance(slot, bool) or not isinstance(slot, int)
+                    or slot < 0):
+                raise LedgerError("replica slot must be a non-negative integer")
+            commitment_record = self.native_replica_commits.get((coordinate, slot))
+            if commitment_record is None:
+                raise LedgerError("replica slot has no commitment")
+            if (coordinate, slot) in self.native_replica_reveals:
+                raise LedgerError("replica slot was already revealed")
+            sender = _account(tx.sender, "sender")
+            if sender != commitment_record["worker"]:
+                raise LedgerError("reveal sender is not the commit worker")
+            delta_digest = _account(payload["delta_digest"], "delta_digest")
+            nonce = payload["nonce"]
+            if (not isinstance(nonce, str) or not 1 <= len(nonce) <= 128
+                    or nonce != nonce.strip()):
+                raise LedgerError("reveal nonce must be 1..128 characters")
+            expected = self.replica_commitment(
+                coordinate, slot, sender, delta_digest, nonce)
+            if expected != commitment_record["commitment"]:
+                raise LedgerError("reveal does not match its commitment")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("worker account does not exist")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            if not account.public_key or not tx.signature:
+                raise LedgerError("replica reveal must be signed")
+            try:
+                public_key = HybridPublicKey.from_bytes(bytes.fromhex(account.public_key))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid worker public key") from exc
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid replica reveal signature")
+            account.nonce += 1
+            self.native_replica_reveals[(coordinate, slot)] = {
+                "worker": sender, "delta_digest": delta_digest, "nonce": nonce}
+            return
         if tx.tx_type == "NATIVE_CHALLENGE":
             if set(payload) != {"coordinate_digest", "reason", "bond_amount"}:
                 raise LedgerError(
