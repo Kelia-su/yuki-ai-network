@@ -1,4 +1,4 @@
-# Yuki replica audit — external review package
+﻿# Yuki replica audit 鈥?external review package
 
 Status: release candidate. This document defines what an independent reviewer
 should inspect and what is explicitly out of scope.
@@ -17,7 +17,7 @@ calibration, OCSP, automated PKI, and multi-region orchestration.
 
 ## Evidence bundle
 
-- Commit under review: `PLACEHOLDER`.
+- Commit under review: `b06857c`.
 - Full suite: 838 tests.
 - Replica tests: `tests/test_replica_groups.py`, `test_replica_http.py`,
   `test_replica_server.py`, `test_replica_selection.py`.
@@ -82,3 +82,4 @@ Real dual-host test artifacts:
 X:\Yuki\trials\dual_mtls\host_e2e.py
 X:\Yuki\trials\dual_mtls\remote_worker.py
 ```
+
