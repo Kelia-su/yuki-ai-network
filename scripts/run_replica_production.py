@@ -67,6 +67,7 @@ def build_server(environ):
         operator_allowlist=operator_allowlist,
         assignment_issuer_allowlist=issuer_allowlist,
         referee_allowlist=referee_allowlist,
+        replica_spot_check_rate=float(environ["YUKI_REPLICA_SPOT_CHECK_RATE"]),
     )
     host = environ.get("YUKI_REPLICA_BIND", "127.0.0.1")
     port = int(environ.get("YUKI_REPLICA_PORT", "9443"))

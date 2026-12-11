@@ -497,6 +497,7 @@ class NativeNode:
         operator_allowlist: set[str] | None = None,
         assignment_issuer_allowlist: set[str] | None = None,
         referee_allowlist: set[str] | None = None,
+        replica_spot_check_rate: float | None = None,
     ) -> None:
         if not isinstance(producer_key, HybridKeyPair):
             raise NativeNodeError("producer_key must be a HybridKeyPair")
@@ -545,6 +546,15 @@ class NativeNode:
             self.referee_allowlist = {item.lower() for item in referee_allowlist}
         else:
             self.referee_allowlist = None
+        if replica_spot_check_rate is not None:
+            rate = float(replica_spot_check_rate)
+            if not 0.0 <= rate <= 1.0:
+                raise NativeNodeError("replica_spot_check_rate must be in [0, 1]")
+            if 0.0 < rate < replica_protocol.MIN_REPLICA_SPOT_CHECK_RATE:
+                raise NativeNodeError("replica_spot_check_rate is below the protocol minimum")
+            self.replica_spot_check_rate = rate
+        else:
+            self.replica_spot_check_rate = None
         if window_cap is not None:
             cap = units.floor8(units.parse(window_cap, field="window_cap"))
             if cap <= units.ZERO:
@@ -1707,11 +1717,13 @@ class NativeNode:
             conn.execute(
                 "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, "
                 "status, verdict_json, created_height, settlement_day, window_id, total_weight, "
-                "require_commitment, spot_check_rate, assignment_id, assignment_account, allow_unregistered_workers) "
-                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "require_commitment, spot_check_rate, spot_check_height, assignment_id, "
+                    "assignment_account, allow_unregistered_workers) "
+                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (coordinate_digest, steps, len(normalized), int(state["height"]),
                  settlement_day, window_id, str(weight), 1 if require_commitment else 0,
                  None if spot_check_rate is None else repr(float(spot_check_rate)),
+                 int(state["height"]) + 1,
                  _assignment_id, assignment_account, int(allow_unregistered_workers)))
             for index, account, backend, commitment, worker_key, worker_account in normalized:
                 conn.execute(
@@ -1841,7 +1853,10 @@ class NativeNode:
                 require_commitment=require_commitment,
                 assignment_id=assignment_id,
                 require_distinct_operators=True,
-                spot_check_rate=float(replica_protocol.MIN_REPLICA_SPOT_CHECK_RATE),
+                spot_check_rate=float(
+                    self.replica_spot_check_rate
+                    if self.replica_spot_check_rate is not None
+                    else replica_protocol.MIN_REPLICA_SPOT_CHECK_RATE),
             )
             with self.store.transaction() as write_conn:
                 write_conn.execute(
@@ -2251,11 +2266,18 @@ class NativeNode:
             # observed after commitments were fixed. Test mode keeps the
             # deterministic replay seed.
             if production:
+                sampling_height = int(
+                    group["spot_check_height"]
+                    if group["spot_check_height"] is not None
+                    else int(group["created_height"]) + 1)
+                if height < sampling_height:
+                    raise NativeNodeError("spot-check sampling height is not reached")
                 tip = conn.execute(
-                    "SELECT hash FROM blocks WHERE canonical=1 "
-                    "ORDER BY height DESC LIMIT 1").fetchone()
-                source = str(tip["hash"]) if tip is not None else str(
-                    state["state_root"] if state is not None else "genesis")
+                    "SELECT hash FROM blocks WHERE canonical=1 AND height=?",
+                    (sampling_height,)).fetchone()
+                if tip is None:
+                    raise NativeNodeError("spot-check sampling block is missing")
+                source = str(tip["hash"])
                 seed_domain = b"YUKI/spot-check-seed-block/v1"
             else:
                 source = str(int(group["created_height"]))

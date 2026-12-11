@@ -144,6 +144,7 @@ def test_group_is_created_from_signed_assignment(assignment_setup):
         assert bytes(group["assignment_account"]) == assignment.account
         assert group["assignment_id"] == assignment.assignment_id
         assert Decimal(group["spot_check_rate"]) == Decimal(str(MIN_REPLICA_SPOT_CHECK_RATE))
+        assert int(group["spot_check_height"]) == int(group["created_height"]) + 1
         assert conn.execute("SELECT status FROM replica_assignment_envelopes").fetchone()[0] == "active"
     with pytest.raises(NativeNodeError, match="already exists"):
         node.create_replica_group_from_assignment(

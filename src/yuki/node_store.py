@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS replica_groups (
     accepted_height INTEGER,
     require_commitment INTEGER NOT NULL DEFAULT 1,
     spot_check_rate TEXT,
+    spot_check_height INTEGER,
     assignment_id TEXT UNIQUE,
     assignment_account BLOB NOT NULL DEFAULT X'',
     allow_unregistered_workers INTEGER NOT NULL DEFAULT 0,
@@ -1124,6 +1125,14 @@ class NodeStore:
         if "spot_check_rate" not in columns:
             conn.execute("ALTER TABLE replica_groups ADD COLUMN spot_check_rate TEXT")
 
+    @staticmethod
+    def _migrate_to_34(conn: sqlite3.Connection) -> None:
+        """Version 34: fixed sampling height for production spot checks."""
+        columns = {row["name"] for row in conn.execute(
+            "PRAGMA table_info(replica_groups)")}
+        if "spot_check_height" not in columns:
+            conn.execute("ALTER TABLE replica_groups ADD COLUMN spot_check_height INTEGER")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -1141,7 +1150,7 @@ class NodeStore:
                  27: cls._migrate_to_27, 28: cls._migrate_to_28,
                  29: cls._migrate_to_29, 30: cls._migrate_to_30,
                  31: cls._migrate_to_31, 32: cls._migrate_to_32,
-                 33: cls._migrate_to_33}
+                 33: cls._migrate_to_33, 34: cls._migrate_to_34}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -1215,6 +1224,7 @@ class NodeStore:
             self._migrate_to_31(conn)
             self._migrate_to_32(conn)
             self._migrate_to_33(conn)
+            self._migrate_to_34(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
