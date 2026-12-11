@@ -37,6 +37,12 @@ from typing import Iterable
 
 from . import CHAIN_ID, SIGNATURE_SUITE, canonical, issuance, native_state, replication, text_work, units
 from .anchors import EMPTY_MODEL_ROOT
+from .native_commit import (
+    assignment_key as _assignment_key,
+    sha256_tagged as _sha256,
+    state_root as _state_root,
+    tx_root as _tx_root,
+)
 from .audit_economy import AUDIT_CU_RATE, audit_cu, split_audit_payment
 from .accounts import AccountRegistry, BadNonce, TransferEnvelope
 from .chain import BLOCKS_PER_DAY
@@ -78,10 +84,7 @@ DOMAIN_NATIVE_BLOCK_SIGN_V3 = b"YUKI/native/v3/block-sign"
 DOMAIN_NATIVE_BLOCK = b"YUKI/native/v4/block"
 DOMAIN_NATIVE_BLOCK_SIGN = b"YUKI/native/v4/block-sign"
 DOMAIN_REWARD_REF = b"YUKI/native/v4/reward-ref"
-DOMAIN_NATIVE_STATE = b"YUKI/native/v2/state"
-DOMAIN_NATIVE_TXSET = b"YUKI/native/v2/tx-set"
 DOMAIN_NATIVE_TX = b"YUKI/native/v2/transfer"
-DOMAIN_NATIVE_ASSIGNMENT = b"YUKI/native/v2/assignment"
 
 
 class NativeNodeError(ValueError):
@@ -132,10 +135,6 @@ class RollbackRefused(NativeNodeError):
     pass
 
 
-def _sha256(domain: bytes, payload: bytes) -> str:
-    return hashlib.sha256(canonical.tagged(domain, payload)).hexdigest()
-
-
 def _digest32(value: bytes | str, *, field: str) -> bytes:
     if isinstance(value, str):
         try:
@@ -153,31 +152,6 @@ def _window_id(value: str) -> str:
     if not text or len(text) > 128:
         raise NativeNodeError("window_id must be 1..128 characters")
     return text
-
-
-def _assignment_key(
-    *, kind: str, round_no: int, shard: int, step_start: int, step_end: int, base_digest: bytes
-) -> str:
-    payload = canonical.canonical_json(
-        {
-            "domain": "yuki-native-assignment/v2",
-            "kind": kind,
-            "round": round_no,
-            "shard": shard,
-            "step_start": step_start,
-            "step_end": step_end,
-            "base_digest": base_digest.hex(),
-        }
-    )
-    return _sha256(DOMAIN_NATIVE_ASSIGNMENT, payload)
-
-
-def _state_root(registry_json: str) -> str:
-    return _sha256(DOMAIN_NATIVE_STATE, registry_json.encode("utf-8"))
-
-
-def _tx_root(txids: Iterable[str]) -> str:
-    return _sha256(DOMAIN_NATIVE_TXSET, canonical.canonical_json(list(txids)))
 
 
 def _reward_ref(work_id: str, account: bytes, amount: str) -> str:
