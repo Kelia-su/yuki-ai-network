@@ -81,6 +81,7 @@ class Ledger:
         self.manifest_audit_modes: dict[str, str] = {}
         self.native_anchors: dict[str, str] = {}
         self.native_beacons: dict[int, str] = {}
+        self.native_replica_groups: dict[str, dict] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -103,6 +104,8 @@ class Ledger:
         clone.manifest_audit_modes = dict(self.manifest_audit_modes)
         clone.native_anchors = dict(self.native_anchors)
         clone.native_beacons = dict(self.native_beacons)
+        clone.native_replica_groups = {
+            key: dict(value) for key, value in self.native_replica_groups.items()}
         clone.settled_total = self.settled_total
         return clone
 
@@ -171,6 +174,14 @@ class Ledger:
                 "height": height,
                 "value": value,
             }))
+        for coordinate, record in sorted(self.native_replica_groups.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-replica-group/v1",
+                "coordinate_digest": coordinate,
+                "assignment_id": record["assignment_id"],
+                "replicas": list(record["replicas"]),
+                "creator": record["creator"],
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -184,9 +195,69 @@ class Ledger:
     def apply(self, tx: Transaction) -> None:
         if tx.tx_type not in ("TRANSFER", "SETTLE", "AUDIT_SETTLE",
                               "NATIVE_ANCHOR", "NATIVE_REGISTER",
-                              "NATIVE_BEACON"):
+                              "NATIVE_BEACON", "NATIVE_REPLICA_GROUP"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_REPLICA_GROUP":
+            required = {"coordinate_digest", "assignment_id", "replicas",
+                        "network", "suite", "requester_public_key",
+                        "group_signature"}
+            if set(payload) != required:
+                raise LedgerError(
+                    "NATIVE_REPLICA_GROUP requires coordinate_digest,"
+                    "assignment_id,replicas,network,suite,"
+                    "requester_public_key,group_signature")
+            coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            assignment = _account(payload["assignment_id"], "assignment_id")
+            replicas = payload["replicas"]
+            if (not isinstance(replicas, (list, tuple)) or len(replicas) < 2
+                    or len(replicas) > 8):
+                raise LedgerError("replicas must contain 2..8 accounts")
+            cleaned = [_account(item, "replica") for item in replicas]
+            if len(set(cleaned)) != len(cleaned):
+                raise LedgerError("replicas must be unique")
+            if cleaned != sorted(cleaned):
+                raise LedgerError("replicas must be sorted")
+            for replica in cleaned:
+                if replica not in self.accounts:
+                    raise LedgerError("replica account does not exist")
+            sender = _account(tx.sender, "sender")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(str(payload["requester_public_key"])))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid requester_public_key") from exc
+            expected = address_commitment(
+                public_key, network=str(payload["network"]),
+                suite=str(payload["suite"])).hex()
+            if expected != sender:
+                raise LedgerError("requester address does not match public key")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("requester account does not exist")
+            if account.public_key != public_key.to_bytes().hex():
+                raise LedgerError("requester key does not match account")
+            if coordinate in self.native_replica_groups:
+                raise LedgerError("replica group already exists")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            message = canonical.canonical_json({
+                "domain": "yuki-native-replica-group/v1",
+                "coordinate_digest": coordinate,
+                "assignment_id": assignment,
+                "replicas": cleaned,
+            })
+            if not verify_signature(
+                    public_key, message, str(payload["group_signature"]),
+                    ctx=TX_CTX):
+                raise LedgerError("invalid replica group signature")
+            account.nonce += 1
+            self.native_replica_groups[coordinate] = {
+                "assignment_id": assignment,
+                "replicas": tuple(cleaned),
+                "creator": sender,
+            }
+            return
         if tx.tx_type == "NATIVE_BEACON":
             required = {"height", "value", "chain_id", "network",
                         "suite", "public_key", "beacon_signature"}
