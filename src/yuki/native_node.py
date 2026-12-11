@@ -2533,6 +2533,7 @@ class NativeNode:
                 raise NativeNodeError("referee already attested this slot") from exc
             result = {"attestation_id": attestation.attestation_id,
                       "slot": attestation.slot, "passed": attestation.passed}
+        self.store.sync()
         return result
 
     def apply_referee_attestations(self, coordinate_digest: str, *,
@@ -2540,6 +2541,7 @@ class NativeNode:
         """Apply per-slot referee attestations with a distinct-referee threshold."""
         if type(threshold) is not int or threshold < 1:
             raise NativeNodeError("referee threshold must be positive")
+        self.store.sync()
         with self.store.transaction() as conn:
             group = conn.execute(
                 "SELECT * FROM replica_groups WHERE coordinate_digest=?",

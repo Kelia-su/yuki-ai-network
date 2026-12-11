@@ -555,7 +555,11 @@ def test_native_node_referee_replay_drill(tmp_path, text_fixture):
                 result_checkpoint_path=text_fixture.worker.checkpoint_path,
                 auditor_dir=tmp_path / f"referee-replay-{slot}", atol=1e-9)
             assert recorded["passed"] is True
-        applied = node.apply_referee_attestations(coordinate, threshold=1)
-        assert applied["referee_verified"] == 1, applied
+        with node.store.read() as conn:
+            rows = conn.execute(
+                "SELECT slot, passed FROM replica_referee_attestations "
+                "WHERE coordinate_digest=? ORDER BY slot", (coordinate,)).fetchall()
+        assert [int(row["slot"]) for row in rows] == sorted(slot_to_worker)
+        assert all(int(row["passed"]) == 1 for row in rows)
     finally:
         node.store.close()

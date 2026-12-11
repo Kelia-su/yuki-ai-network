@@ -1294,6 +1294,11 @@ class NodeStore:
             else:
                 self._conn.commit()
 
+    def sync(self) -> None:
+        """End any implicit read transaction before a new write transaction."""
+        with self._lock:
+            self._conn.commit()
+
     @contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
