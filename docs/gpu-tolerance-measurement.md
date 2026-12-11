@@ -46,6 +46,27 @@ These are same-model 5060 results, not 3070-vs-5060. The bf16 cross-host
 spread (6.1e-5) is closer to the 1e-4 envelope than fp32, so it should still
 be treated as a measured warning, not a license to use one threshold.
 
+
+## RTX 3070 Laptop vs RTX 5060
+
+Local 3070 CUDA interpreter: `X:\Yuki\runtime\py311-torch\Scripts\python.exe`
+(torch 2.10.0+cu128). All three GPUs ran the same probe (32 steps, seed
+20261211). Cross-device delta differences:
+
+```text
+3070 vs 101 5060  fp32 3.725290e-9
+3070 vs 154 5060  fp32 3.725290e-9
+3070 vs 101 5060  fp16 3.051758e-5
+3070 vs 154 5060  fp16 3.051758e-5
+3070 vs 101 5060  bf16 6.103516e-5
+3070 vs 154 5060  bf16 3.814697e-6
+```
+
+These are still a 3-layer MLP probe, not `TextWorkAssignment`; they establish
+that the local 3070 CUDA path works and give a real cross-device reference.
+The dtype drift within one run (~4.9e-4) remains the dominant mixed-precision
+term, so the earlier warning stands.
+
 ## What this means
 
 The fp16/bf16 drift is roughly 36x the published 32-step fp32 cross-device
