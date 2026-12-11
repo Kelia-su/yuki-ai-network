@@ -13,6 +13,7 @@ from typing import Iterable, Mapping
 
 from .. import canonical, merkle
 from ..crypto.address import address_commitment
+from ..replica_beacon import SpotBeacon, verify_beacon
 from ..crypto.hybrid import HybridPublicKey
 from .signing import TX_CTX, verify_signature
 from .types import ConsensusError, Transaction
@@ -79,6 +80,7 @@ class Ledger:
         self.settled_audits: set[str] = set()
         self.manifest_audit_modes: dict[str, str] = {}
         self.native_anchors: dict[str, str] = {}
+        self.native_beacons: dict[int, str] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -100,6 +102,7 @@ class Ledger:
         clone.settled_audits = set(self.settled_audits)
         clone.manifest_audit_modes = dict(self.manifest_audit_modes)
         clone.native_anchors = dict(self.native_anchors)
+        clone.native_beacons = dict(self.native_beacons)
         clone.settled_total = self.settled_total
         return clone
 
@@ -162,6 +165,12 @@ class Ledger:
                 "anchor_id": anchor_id,
                 "digest": digest,
             }))
+        for height, value in sorted(self.native_beacons.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-beacon/v1",
+                "height": height,
+                "value": value,
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -174,9 +183,54 @@ class Ledger:
 
     def apply(self, tx: Transaction) -> None:
         if tx.tx_type not in ("TRANSFER", "SETTLE", "AUDIT_SETTLE",
-                              "NATIVE_ANCHOR", "NATIVE_REGISTER"):
+                              "NATIVE_ANCHOR", "NATIVE_REGISTER",
+                              "NATIVE_BEACON"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_BEACON":
+            required = {"height", "value", "chain_id", "network",
+                        "suite", "public_key", "beacon_signature"}
+            if set(payload) != required:
+                raise LedgerError(
+                    "NATIVE_BEACON requires height,value,chain_id,network,"
+                    "suite,public_key,beacon_signature")
+            sender = _account(tx.sender, "sender")
+            if int(payload["chain_id"]) != tx.chain_id:
+                raise LedgerError("beacon chain_id mismatch")
+            try:
+                beacon = SpotBeacon.from_body({
+                    "domain": "yuki-spot-beacon/v1",
+                    "height": int(payload["height"]),
+                    "value": str(payload["value"]),
+                    "chain_id": int(payload["chain_id"]),
+                    "network": str(payload["network"]),
+                })
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(str(payload["public_key"])))
+            except (KeyError, TypeError, ValueError) as exc:
+                raise LedgerError("invalid native beacon payload") from exc
+            expected = address_commitment(
+                public_key, network=beacon.network,
+                suite=str(payload["suite"])).hex()
+            account = self.accounts.get(expected)
+            if account is None:
+                raise LedgerError("beacon operator account does not exist")
+            if account.public_key != public_key.to_bytes().hex():
+                raise LedgerError("beacon operator key does not match account")
+            if int(beacon.height) in self.native_beacons:
+                raise LedgerError("beacon height was already recorded")
+            try:
+                verify_beacon(beacon, bytes.fromhex(str(payload["beacon_signature"])),
+                              public_key)
+            except Exception as exc:  # noqa: BLE001
+                raise LedgerError(f"invalid beacon signature: {exc}") from exc
+            if sender != expected:
+                raise LedgerError("beacon sender does not match operator account")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            account.nonce += 1
+            self.native_beacons[int(beacon.height)] = beacon.value.hex()
+            return
         if tx.tx_type == "NATIVE_REGISTER":
             if set(payload) != {"public_key", "network", "suite"}:
                 raise LedgerError(
