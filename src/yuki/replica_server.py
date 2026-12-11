@@ -115,6 +115,12 @@ def _load_revoked_serials(
     if not valid_signature:
         raise ValueError(
             f"CRL signature is invalid for client CA: {last_error or 'no matching key'}")
+    try:
+        crl.extensions.get_extension_for_class(x509.DeltaCRLIndicator)
+    except x509.ExtensionNotFound:
+        pass
+    else:
+        raise ValueError("delta CRLs are not supported")
 
     # Older cryptography releases expose naive UTC timestamps only.
     if hasattr(crl, "last_update_utc"):

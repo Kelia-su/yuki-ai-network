@@ -37,13 +37,15 @@ def build_server(environ):
     network = environ.get("YUKI_NETWORK", "")
     if not network:
         errors.append("YUKI_NETWORK is required")
-    def allowlist(name):
+    def allowlist(name, *, lower=False):
         raw = environ.get(name, "")
-        values = {item.strip().lower() for item in raw.split(",") if item.strip()}
+        values = {item.strip() for item in raw.split(",") if item.strip()}
+        if lower:
+            values = {item.lower() for item in values}
         return values or None
 
-    issuer_allowlist = allowlist("YUKI_REPLICA_ISSUER_ALLOWLIST")
-    referee_allowlist = allowlist("YUKI_REPLICA_REFEREE_ALLOWLIST")
+    issuer_allowlist = allowlist("YUKI_REPLICA_ISSUER_ALLOWLIST", lower=True)
+    referee_allowlist = allowlist("YUKI_REPLICA_REFEREE_ALLOWLIST", lower=True)
     operator_allowlist = allowlist("YUKI_REPLICA_OPERATOR_ALLOWLIST")
     if issuer_allowlist is None:
         errors.append("YUKI_REPLICA_ISSUER_ALLOWLIST must be non-empty")

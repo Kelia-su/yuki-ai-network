@@ -553,6 +553,9 @@ class NativeNode:
             rate = float(replica_spot_check_rate)
             if not 0.0 <= rate <= 1.0:
                 raise NativeNodeError("replica_spot_check_rate must be in [0, 1]")
+            if (rate == 0.0
+                    and os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1"):
+                raise NativeNodeError("production replica_spot_check_rate must be positive")
             if 0.0 < rate < replica_protocol.MIN_REPLICA_SPOT_CHECK_RATE:
                 raise NativeNodeError("replica_spot_check_rate is below the protocol minimum")
             self.replica_spot_check_rate = rate
@@ -1590,7 +1593,7 @@ class NativeNode:
             except sqlite3.IntegrityError as exc:
                 raise NativeNodeError("assignment_id or work_key already exists") from exc
             return {"assignment_id": assignment.assignment_id,
-                    "coordinate_digest": assignment.assignment_id,
+                    "coordinate_digest": assignment.coordinate_digest,
                     "work_key": assignment.work_key, "status": "issued",
                     "steps": assignment.steps, "work_units": assignment.work_units}
 
@@ -2433,6 +2436,9 @@ class NativeNode:
             raise NativeNodeError("node has no spot beacon public key")
         try:
             beacon = SpotBeacon.from_body(body)
+            if (beacon.chain_id != self.chain_id
+                    or beacon.network != self.network):
+                raise ValueError("beacon chain/network does not match this node")
             verify_beacon(beacon, signature, self.spot_beacon_public_key)
         except Exception as exc:  # noqa: BLE001
             raise NativeNodeError(f"invalid spot beacon: {exc}") from exc
@@ -2525,8 +2531,9 @@ class NativeNode:
                      int(state["height"])))
             except sqlite3.IntegrityError as exc:
                 raise NativeNodeError("referee already attested this slot") from exc
-            return {"attestation_id": attestation.attestation_id,
-                    "slot": attestation.slot, "passed": attestation.passed}
+            result = {"attestation_id": attestation.attestation_id,
+                      "slot": attestation.slot, "passed": attestation.passed}
+        return result
 
     def apply_referee_attestations(self, coordinate_digest: str, *,
                                    threshold: int = 2) -> dict:
@@ -2599,7 +2606,7 @@ class NativeNode:
                     "UPDATE replica_groups SET accepted_height=COALESCE(accepted_height, ?) "
                     "WHERE coordinate_digest=?", (height, coordinate_digest))
             return {"coordinate_digest": coordinate_digest, "status": status,
-                    "referee_verified": int(accepted_all)}
+                    "referee_verified": int(accepted_all), "verdicts": verdicts}
 
     def record_replica_arbitration(self, coordinate_digest: str,
                                    verdicts: dict[int, bool]) -> dict:

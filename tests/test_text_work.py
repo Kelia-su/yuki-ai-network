@@ -22,6 +22,8 @@ from yuki import SIGNATURE_SUITE, canonical, text_lm, text_work
 from yuki.accounts import registration_message
 from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
+from yuki.replica_assignment import ReplicaAssignment
+from yuki.replica_protocol import make_commitment
 from yuki.native_node import (
     BudgetExceeded,
     FreezeNotAllowed,
@@ -466,3 +468,94 @@ def test_referee_replay_can_run_without_worker_share(tmp_path, text_fixture):
         result_checkpoint_path=text_fixture.worker.checkpoint_path,
         device_override="cpu", referee=True)
     assert audit.passed is True
+
+
+def test_native_node_referee_replay_drill(tmp_path, text_fixture):
+    referee_key = HybridKeyPair.generate()
+    node = NativeNode(
+        tmp_path / "referee-node.db", network="yuki-testnet",
+        producer_key=HybridKeyPair.generate(), referee_key=referee_key)
+    try:
+        register(node, text_fixture.alice_key)
+        register(node, text_fixture.treasury_key)
+        register(node, referee_key)
+        requester_key = HybridKeyPair.generate()
+        requester = register(node, requester_key)
+        header, delta = text_work.parse_evidence(text_fixture.evidence)
+        coordinate = str(header["coordinate_digest"])
+        assignment = ReplicaAssignment(
+            work_key=hashlib.sha256(b"referee-drill-work").hexdigest(),
+            coordinate_digest=coordinate,
+            requester=requester,
+            account=text_fixture.alice,
+            steps=text_fixture.assignment.steps,
+            work_units=text_fixture.assignment.work_units,
+            config_digest=str(header["config_digest"]),
+            corpus_sha256=str(header["corpus_sha256"]),
+            baseline_digest=str(header["baseline_file_sha256"]),
+            layout_digest=hashlib.sha256(
+                canonical.canonical_json(header["tensors"])).hexdigest(),
+            expires_height=100, nonce=1)
+        node.issue_signed_assignment(
+            assignment.body(), assignment.sign(requester_key),
+            requester_key.public_key.to_bytes())
+        worker_keys = [HybridKeyPair.generate() for _ in range(2)]
+        worker_accounts = [register(node, key) for key in worker_keys]
+        payouts = [register(node, HybridKeyPair.generate()) for _ in range(2)]
+        backend_hash = hashlib.sha256(
+            canonical.canonical_json(header["backend"])).hexdigest()
+        for index, (key, account) in enumerate(zip(worker_keys, worker_accounts)):
+            node.enroll_replica_worker(
+                account, worker_public_key=key.public_key.to_bytes(),
+                backend_hash=backend_hash, operator_id=f"ref-{index}")
+        values = [float(value) for name in sorted(delta)
+                  for value in delta[name].reshape(-1)]
+        nonces = [b"A" * 32, b"B" * 32]
+        metadata = {
+            worker_accounts[index].hex(): {
+                "payout_account": payouts[index],
+                "commitment": make_commitment(
+                    payouts[index].hex(), coordinate, values, nonces[index]),
+            }
+            for index in range(2)
+        }
+        node.create_replica_group_from_assignment(
+            assignment.assignment_id, worker_metadata=metadata, replica_count=2,
+            selection_seed=b"ignored", require_commitment=False)
+        with node.store.read() as conn:
+            slots = conn.execute(
+                "SELECT slot, account FROM replica_slots WHERE coordinate_digest=? "
+                "ORDER BY slot", (coordinate,)).fetchall()
+        slot_to_worker = {
+            int(row["slot"]): i for i, row in enumerate(slots)
+            if bytes(row["account"]) == payouts[i]}
+        result_digest = hashlib.sha256(b"referee-result").hexdigest()
+        checkpoint = str(header["result_checkpoint_sha256"])
+        for slot, index in slot_to_worker.items():
+            message = canonical.canonical_json({
+                "domain": "yuki-replica-reveal/v1", "chain_id": node.chain_id,
+                "worker_account": worker_accounts[index].hex(),
+                "payout_account": payouts[index].hex(),
+                "coordinate_digest": coordinate, "slot": slot,
+                "evidence_digest": hashlib.sha256(text_fixture.evidence).hexdigest(),
+                "checkpoint_sha256": checkpoint, "result_digest": result_digest,
+            })
+            node.record_replica_reveal(
+                coordinate, slot,
+                evidence_digest=hashlib.sha256(text_fixture.evidence).hexdigest(),
+                checkpoint_sha256=checkpoint, result_digest=result_digest,
+                worker_signature=worker_keys[index].sign(
+                    message, ctx=canonical.MLDSA_CTX_REPLICA).to_bytes(),
+                evidence=text_fixture.evidence, reveal_nonce=nonces[index].hex())
+        for slot in sorted(slot_to_worker):
+            recorded = node.replay_referee_slot(
+                text_fixture.assignment, slot=slot,
+                baseline_path=text_fixture.baseline_path,
+                corpus_path=text_fixture.corpus_path,
+                result_checkpoint_path=text_fixture.worker.checkpoint_path,
+                auditor_dir=tmp_path / f"referee-replay-{slot}", atol=1e-9)
+            assert recorded["passed"] is True
+        applied = node.apply_referee_attestations(coordinate, threshold=1)
+        assert applied["referee_verified"] == 1, applied
+    finally:
+        node.store.close()

@@ -1258,6 +1258,9 @@ def test_signed_spot_beacon_is_recorded(tmp_path):
         bad = SpotBeacon(height=4, value=b"\x43" * 32)
         with pytest.raises(NativeNodeError, match="invalid spot beacon"):
             node.submit_spot_beacon(bad.body(), beacon.sign(key))
+        wrong_chain = SpotBeacon(height=5, value=b"\x44" * 32, chain_id=999)
+        with pytest.raises(NativeNodeError, match="invalid spot beacon"):
+            node.submit_spot_beacon(wrong_chain.body(), wrong_chain.sign(key))
     finally:
         node.store.close()
 
@@ -1272,3 +1275,11 @@ def test_replica_group_audit_report_classifies_legacy(tmp_path):
         assert report["legacy"][0]["assignment_id"] is None
     finally:
         node.store.close()
+
+
+def test_production_rejects_zero_spot_rate(tmp_path, monkeypatch):
+    monkeypatch.delenv("YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE", raising=False)
+    with pytest.raises(NativeNodeError, match="must be positive"):
+        NativeNode(tmp_path / "zero.db", network="yuki-testnet",
+                   producer_key=HybridKeyPair.generate(),
+                   replica_spot_check_rate=0.0)

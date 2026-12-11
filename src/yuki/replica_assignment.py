@@ -11,7 +11,6 @@ import hashlib
 from dataclasses import dataclass
 
 from . import CHAIN_ID, canonical
-from .crypto.address import address_commitment
 from .crypto.hybrid import HybridKeyPair, HybridPublicKey, HybridSignature
 
 DOMAIN = "yuki-replica-assignment/v1"
@@ -146,10 +145,8 @@ def verify_assignment(
     network: str,
     suite: str,
 ) -> None:
-    if assignment.requester != address_commitment(
-        public_key, network=network, suite=suite
-    ):
-        raise ValueError("assignment requester does not match signing key")
+    # The caller must ensure public_key is the active registry key for the account;
+    # after key rotation the account address is no longer the new key's commitment.
     canonical.verify(
         public_key,
         assignment.signing_message(),

@@ -6,7 +6,6 @@ import hashlib
 from dataclasses import dataclass
 
 from . import canonical
-from .crypto.address import address_commitment
 from .crypto.hybrid import HybridKeyPair, HybridPublicKey, HybridSignature
 
 DOMAIN = "yuki-replica-referee/v1"
@@ -91,10 +90,8 @@ def verify_attestation(
     network: str,
     suite: str,
 ) -> None:
-    if attestation.referee != address_commitment(
-        public_key, network=network, suite=suite
-    ):
-        raise ValueError("referee account does not match signing key")
+    # The caller checks the active registry key; rotation invalidates a direct
+    # address commitment comparison against the new key.
     canonical.verify(
         public_key,
         attestation.signing_message(),
