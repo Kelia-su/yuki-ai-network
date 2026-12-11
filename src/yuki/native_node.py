@@ -2220,6 +2220,55 @@ class NativeNode:
                     "audit_mode": "replicated" if status == "accepted" else "pending",
                     "verdict": verdict_dict}
 
+    def replay_referee_slot(self, assignment, *, slot: int,
+                            baseline_path, corpus_path, result_checkpoint_path,
+                            auditor_dir, rtol: float = 1e-7, atol: float = 1e-4,
+                            device_override: str = "cpu") -> dict:
+        """Run a real CPU replay for a stored slot and record a signed attestation."""
+        if self.referee_key is None:
+            raise NativeNodeError("node has no referee key")
+        with self.store.read() as conn:
+            group = conn.execute(
+                "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                (assignment.coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            slot_row = conn.execute(
+                "SELECT * FROM replica_slots WHERE coordinate_digest=? AND slot=?",
+                (assignment.coordinate_digest, int(slot))).fetchone()
+            if slot_row is None:
+                raise NativeNodeError("unknown replica slot")
+            if not group["assignment_id"]:
+                raise NativeNodeError("replica group has no signed assignment")
+            envelope = conn.execute(
+                "SELECT * FROM replica_assignment_envelopes WHERE assignment_id=?",
+                (str(group["assignment_id"]),)).fetchone()
+            if envelope is None:
+                raise NativeNodeError("assignment envelope is missing")
+            if (bytes(envelope["account"]) != assignment.account
+                    or int(envelope["steps"]) != assignment.steps
+                    or int(envelope["work_units"]) != assignment.work_units
+                    or str(envelope["coordinate_digest"]) != assignment.coordinate_digest):
+                raise NativeNodeError("assignment does not match the signed envelope")
+        evidence = self.replica_evidence(str(slot_row["evidence_digest"]))
+        audit = text_work.audit_worker_result(
+            assignment, evidence_bytes=evidence, signed_share=None, public_key=None,
+            verify_share=False, baseline_path=baseline_path, corpus_path=corpus_path,
+            auditor_dir=auditor_dir, result_checkpoint_path=result_checkpoint_path,
+            rtol=rtol, atol=atol, device_override=device_override, referee=True)
+        referee = address_commitment(
+            self.referee_key.public_key, network=self.network, suite=SIGNATURE_SUITE)
+        attestation = RefereeAttestation(
+            coordinate_digest=assignment.coordinate_digest, slot=int(slot),
+            evidence_digest=str(slot_row["evidence_digest"]),
+            checkpoint_sha256=str(slot_row["checkpoint_sha256"]),
+            result_digest=str(slot_row["result_digest"]),
+            passed=bool(audit.passed), replay_digest=str(audit.audit_digest),
+            referee=referee)
+        return self.record_referee_attestation(
+            attestation.body(), attestation.sign(self.referee_key),
+            self.referee_key.public_key.to_bytes())
+
     def record_referee_attestation(self, body: dict, signature: bytes,
                                    referee_public_key: bytes) -> dict:
         """Verify and store one signed CPU-referee attestation."""

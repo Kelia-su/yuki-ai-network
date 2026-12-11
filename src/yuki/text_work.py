@@ -848,8 +848,9 @@ def audit_worker_result(
     assignment: TextWorkAssignment,
     *,
     evidence_bytes: bytes,
-    signed_share: SignedShare,
-    public_key: HybridPublicKey,
+    signed_share: SignedShare | None = None,
+    public_key: HybridPublicKey | None = None,
+        verify_share: bool = True,
     baseline_path: str | os.PathLike[str],
     corpus_path: str | os.PathLike[str],
     auditor_dir: str | os.PathLike[str],
@@ -862,26 +863,29 @@ def audit_worker_result(
     """Replay the fixed segment and return an auditor verdict (no pass flag)."""
     if not 0.0 <= rtol <= 1.0 or not 0.0 <= atol <= 1.0:
         raise TextWorkError("tolerances must be in [0, 1]")
-    share = signed_share.share
-    if share.version != 2:
-        raise TextWorkBindingError("settlement requires a signed Share v2")
-    if share.account != assignment.account:
-        raise TextWorkBindingError("share account does not match the assignment")
-    if share.task_id != assignment.task_id:
-        raise TextWorkBindingError("share task_id does not match the assignment")
-    if share.spec_digest != assignment.digest:
-        raise TextWorkBindingError("share spec_digest does not match the assignment")
-    if share.work_unit_id != assignment.work_unit_id:
-        raise TextWorkBindingError("share work_unit_id does not match the fixed coordinate")
-    if share.tokens != assignment.work_units:
-        raise TextWorkBindingError("share token count does not match fixed work units")
     actual_evidence_digest = hashlib.sha256(evidence_bytes).hexdigest()
-    if bytes(share.evidence_digest).hex() != actual_evidence_digest:
-        raise TextWorkBindingError("share evidence digest does not match the result bytes")
-    try:
-        signed_share.verify(public_key)
-    except Exception as exc:  # noqa: BLE001 - normalise hybrid verification errors
-        raise TextWorkBindingError(f"share signature rejected: {exc}") from exc
+    if verify_share:
+        if signed_share is None or public_key is None:
+            raise TextWorkBindingError("signed share and public key are required")
+        share = signed_share.share
+        if share.version != 2:
+            raise TextWorkBindingError("settlement requires a signed Share v2")
+        if share.account != assignment.account:
+            raise TextWorkBindingError("share account does not match the assignment")
+        if share.task_id != assignment.task_id:
+            raise TextWorkBindingError("share task_id does not match the assignment")
+        if share.spec_digest != assignment.digest:
+            raise TextWorkBindingError("share spec_digest does not match the assignment")
+        if share.work_unit_id != assignment.work_unit_id:
+            raise TextWorkBindingError("share work_unit_id does not match the fixed coordinate")
+        if share.tokens != assignment.work_units:
+            raise TextWorkBindingError("share token count does not match fixed work units")
+        if bytes(share.evidence_digest).hex() != actual_evidence_digest:
+            raise TextWorkBindingError("share evidence digest does not match the result bytes")
+        try:
+            signed_share.verify(public_key)
+        except Exception as exc:  # noqa: BLE001
+            raise TextWorkBindingError(f"share signature rejected: {exc}") from exc
 
     header, submitted_delta = parse_evidence(evidence_bytes)
     _check_header_assignment(header, assignment)

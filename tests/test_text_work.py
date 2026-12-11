@@ -453,3 +453,16 @@ def test_cpu_referee_can_audit_a_backend_mismatched_evidence(tmp_path, text_fixt
         auditor_dir=tmp_path / "referee", result_checkpoint_path=text_fixture.worker.checkpoint_path,
         device_override="cpu", referee=True)
     assert verdict.passed is True
+
+
+def test_referee_replay_can_run_without_worker_share(tmp_path, text_fixture):
+    audit = text_work.audit_worker_result(
+        text_fixture.assignment,
+        evidence_bytes=text_fixture.evidence,
+        signed_share=None, public_key=None, verify_share=False,
+        baseline_path=text_fixture.baseline_path,
+        corpus_path=text_fixture.corpus_path,
+        auditor_dir=tmp_path / "referee-replay",
+        result_checkpoint_path=text_fixture.worker.checkpoint_path,
+        device_override="cpu", referee=True)
+    assert audit.passed is True
