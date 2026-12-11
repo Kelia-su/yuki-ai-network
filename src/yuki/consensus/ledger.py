@@ -89,6 +89,7 @@ class Ledger:
         self.native_replica_reveals: dict[tuple[str, int], dict] = {}
         self.native_referee_attestations: dict[tuple[str, int, str], dict] = {}
         self.native_replica_weights: dict[str, dict] = {}
+        self.native_replica_finalized: dict[str, dict] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -124,6 +125,8 @@ class Ledger:
             for key, value in self.native_referee_attestations.items()}
         clone.native_replica_weights = {
             key: dict(value) for key, value in self.native_replica_weights.items()}
+        clone.native_replica_finalized = {
+            key: dict(value) for key, value in self.native_replica_finalized.items()}
         clone.settled_total = self.settled_total
         return clone
 
@@ -246,6 +249,12 @@ class Ledger:
                 "total_weight": record["total_weight"],
                 "shares": list(record["shares"]),
             }))
+        for coordinate, record in sorted(self.native_replica_finalized.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-replica-finalized/v1",
+                "coordinate_digest": coordinate,
+                "total_weight": record["total_weight"],
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -277,9 +286,58 @@ class Ledger:
                               "NATIVE_REPLICA_REVEAL",
                               "NATIVE_REFEREE_ATTESTATION",
                               "NATIVE_REPLICA_WEIGHTS",
-                              "NATIVE_CHALLENGE_RESOLVE"):
+                              "NATIVE_CHALLENGE_RESOLVE",
+                              "NATIVE_REPLICA_FINALIZE"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_REPLICA_FINALIZE":
+            if set(payload) != {"coordinate_digest"}:
+                raise LedgerError(
+                    "NATIVE_REPLICA_FINALIZE requires coordinate_digest")
+            coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            group = self.native_replica_groups.get(coordinate)
+            if group is None:
+                raise LedgerError("replica group does not exist")
+            if coordinate in self.native_replica_finalized:
+                raise LedgerError("replica group is already finalized")
+            weights = self.native_replica_weights.get(coordinate)
+            if weights is None:
+                raise LedgerError("replica weights are not set")
+            sender = _account(tx.sender, "sender")
+            if sender != group["creator"]:
+                raise LedgerError("only the roster creator can finalize")
+            for slot in range(len(group["replicas"])):
+                if (coordinate, slot) not in self.native_replica_commits:
+                    raise LedgerError("slot has no commit")
+                if (coordinate, slot) not in self.native_replica_reveals:
+                    raise LedgerError("slot has no reveal")
+                attestations = [
+                    record for (coord, att_slot, _ref), record
+                    in self.native_referee_attestations.items()
+                    if coord == coordinate and att_slot == slot
+                ]
+                if not attestations:
+                    raise LedgerError("slot has no referee attestation")
+                if any(not record["passed"] for record in attestations):
+                    raise LedgerError("slot has a failed referee attestation")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("creator account does not exist")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            if not account.public_key or not tx.signature:
+                raise LedgerError("finalize must be signed")
+            try:
+                public_key = HybridPublicKey.from_bytes(bytes.fromhex(account.public_key))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid creator public key") from exc
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid finalize signature")
+            account.nonce += 1
+            self.native_replica_finalized[coordinate] = {
+                "total_weight": weights["total_weight"]}
+            return
         if tx.tx_type == "NATIVE_REPLICA_WEIGHTS":
             if set(payload) != {"coordinate_digest", "total_weight", "shares"}:
                 raise LedgerError(
