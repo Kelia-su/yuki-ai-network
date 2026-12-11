@@ -1,0 +1,22 @@
+[Unit]
+Description=Yuki read-only node browser
+After=network.target
+
+[Service]
+Type=simple
+User=yuki
+Group=yuki
+WorkingDirectory=/opt/yuki
+Environment=YUKI_NODE_DB=/var/lib/yuki/node.db
+ExecStart=/usr/bin/python3 /opt/yuki/deploy/node-browser/app.py --db ${YUKI_NODE_DB} --host 127.0.0.1 --port 8020
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/var/lib/yuki
+ReadWritePaths=/run
+
+[Install]
+WantedBy=multi-user.target
