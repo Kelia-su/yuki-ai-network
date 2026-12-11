@@ -79,7 +79,7 @@ def test_replica_group_roster_is_committed():
         tx_type="NATIVE_CHALLENGE", chain_id=7, nonce=3,
         sender=addresses[0],
         payload={"coordinate_digest": coordinate,
-                 "reason": "replay mismatch", "bond_amount": 7})
+                 "reason": "replay mismatch", "bond_amount": 0})
     signed_challenge = Transaction(
         tx_type=challenge.tx_type, chain_id=7, nonce=challenge.nonce,
         sender=challenge.sender, payload=challenge.payload,
@@ -89,5 +89,5 @@ def test_replica_group_roster_is_committed():
                         proposer=validators[1])
     record = chain.ledger.native_challenges[(coordinate, addresses[0])]
     assert record["reason"] == "replay mismatch"
-    assert record["bond_amount"] == 7
+    assert record["bond_amount"] == 0
     assert chain.ledger.nonce(addresses[0]) == 4

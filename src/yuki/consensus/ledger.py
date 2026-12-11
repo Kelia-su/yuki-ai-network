@@ -208,6 +208,7 @@ class Ledger:
                 "challenger": challenger,
                 "reason": record["reason"],
                 "bond_amount": record["bond_amount"],
+                "status": record.get("status", "pending"),
             }))
         for (coordinate, slot), record in sorted(
                 self.native_replica_commits.items()):
@@ -275,7 +276,8 @@ class Ledger:
                               "NATIVE_CHALLENGE", "NATIVE_REPLICA_COMMIT",
                               "NATIVE_REPLICA_REVEAL",
                               "NATIVE_REFEREE_ATTESTATION",
-                              "NATIVE_REPLICA_WEIGHTS"):
+                              "NATIVE_REPLICA_WEIGHTS",
+                              "NATIVE_CHALLENGE_RESOLVE"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
         if tx.tx_type == "NATIVE_REPLICA_WEIGHTS":
@@ -503,11 +505,67 @@ class Ledger:
             if not verify_signature(
                     public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
                 raise LedgerError("invalid challenge signature")
+            if bond_amount and account.balance < bond_amount:
+                raise LedgerError("challenger balance cannot cover the bond")
             account.nonce += 1
+            if bond_amount:
+                self.accounts[sender] = Account(
+                    account.balance - bond_amount, account.nonce,
+                    account.public_key)
             self.native_challenges[(coordinate, sender)] = {
                 "reason": reason.strip(),
                 "bond_amount": bond_amount,
+                "status": "pending",
             }
+            return
+        if tx.tx_type == "NATIVE_CHALLENGE_RESOLVE":
+            required = {"coordinate_digest", "challenger", "upheld"}
+            if set(payload) != required:
+                raise LedgerError(
+                    "NATIVE_CHALLENGE_RESOLVE requires coordinate_digest,"
+                    "challenger,upheld")
+            coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            challenger = _account(payload["challenger"], "challenger")
+            upheld = payload["upheld"]
+            if type(upheld) is not bool:
+                raise LedgerError("upheld must be boolean")
+            group = self.native_replica_groups.get(coordinate)
+            if group is None:
+                raise LedgerError("replica group does not exist")
+            record = self.native_challenges.get((coordinate, challenger))
+            if record is None:
+                raise LedgerError("challenge does not exist")
+            if record.get("status") != "pending":
+                raise LedgerError("challenge is already resolved")
+            sender = _account(tx.sender, "sender")
+            if sender != group["creator"]:
+                raise LedgerError("only the roster creator can resolve")
+            resolver = self.accounts.get(sender)
+            if resolver is None:
+                raise LedgerError("resolver account does not exist")
+            if tx.nonce != resolver.nonce:
+                raise LedgerError("bad nonce")
+            if not resolver.public_key or not tx.signature:
+                raise LedgerError("resolution must be signed")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(resolver.public_key))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid resolver public key") from exc
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid resolution signature")
+            bond = record["bond_amount"]
+            challenger_account = self.accounts.get(challenger)
+            if challenger_account is None:
+                raise LedgerError("challenger account does not exist")
+            resolver.nonce += 1
+            if upheld:
+                challenger_account.balance += bond
+                record["status"] = "upheld"
+            else:
+                resolver.balance += bond
+                record["status"] = "rejected"
             return
         if tx.tx_type == "NATIVE_REPLICA_GROUP":
             required = {"coordinate_digest", "assignment_id", "replicas",
