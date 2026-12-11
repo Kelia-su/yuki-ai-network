@@ -235,20 +235,7 @@ class ReplicaRequestHandler(BaseHTTPRequestHandler):
         return data
 
     def _audit(self, method: str, path: str, status: int, role: str | None) -> None:
-        target = self.server.audit_log_path
-        if target is None:
-            return
-        record = {
-            "time": datetime.now(timezone.utc).isoformat(),
-            "method": method,
-            "path": path,
-            "status": int(status),
-            "role": role,
-        }
-        line = json.dumps(record, sort_keys=True) + "\n"
-        with self.server._audit_lock:
-            with open(target, "a", encoding="utf-8") as handle:
-                handle.write(line)
+        self.server._write_audit(method, path, status, role)
 
     def do_GET(self) -> None:  # noqa: N802
         role = self._authenticate_role()
@@ -376,6 +363,23 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
         except BaseException:
             self.server_close()
             raise
+
+    def _write_audit(self, method: str, path: str, status: int,
+                     role: str | None) -> None:
+        target = self.audit_log_path
+        if target is None:
+            return
+        record = {
+            "time": datetime.now(timezone.utc).isoformat(),
+            "method": method,
+            "path": path,
+            "status": int(status),
+            "role": role,
+        }
+        line = json.dumps(record, sort_keys=True) + "\n"
+        with self._audit_lock:
+            with open(target, "a", encoding="utf-8") as handle:
+                handle.write(line)
 
     def _refresh_crl(self) -> bool:
         """Reload on mtime change; fail closed on errors/expiry."""

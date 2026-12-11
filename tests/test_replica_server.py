@@ -373,7 +373,7 @@ def _request(
         conn.close()
 
 
-def _start_server(tmp_path: Path, *, crl_name: str = "crl"):
+def _start_server(tmp_path: Path, *, crl_name: str = "crl", audit_log_path=None):
     pki = _make_pki(tmp_path)
     node = NativeNode(
         tmp_path / "node.db",
