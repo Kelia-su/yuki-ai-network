@@ -11,6 +11,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import ssl
 import sys
 import threading
@@ -87,9 +88,14 @@ def _build_ssl_context(
 def _load_revoked_serials(
     crl_path: str | os.PathLike[str],
     client_ca: str | os.PathLike[str],
-) -> tuple[set[int], datetime, int | None]:
+) -> tuple[set[int], datetime, dict[str, int | None], dict[str, set[int]]]:
     try:
-        crl = x509.load_pem_x509_crl(Path(_require_path(crl_path, "crl_path")).read_bytes())
+        raw = Path(_require_path(crl_path, "crl_path")).read_bytes()
+        blocks = re.findall(
+            rb"-----BEGIN X509 CRL-----.*?-----END X509 CRL-----", raw, re.S)
+        if not blocks:
+            raise ValueError("CRL file contains no PEM CRL")
+        crls = [x509.load_pem_x509_crl(block) for block in blocks]
         ca_bytes = Path(_require_path(client_ca, "client_ca")).read_bytes()
         if hasattr(x509, "load_pem_x509_certificates"):
             authorities = x509.load_pem_x509_certificates(ca_bytes)
@@ -97,52 +103,73 @@ def _load_revoked_serials(
             authorities = [x509.load_pem_x509_certificate(ca_bytes)]
     except (OSError, ValueError) as exc:
         raise ValueError(f"cannot load CRL or client CA: {exc}") from exc
-    if len(authorities) != 1:
-        raise ValueError(
-            "exactly one client CA is supported until per-issuer CRL state exists")
-    matching = [ca for ca in authorities if ca.subject == crl.issuer]
-    if not matching:
-        raise ValueError("CRL issuer does not match the client CA subject")
-    valid_signature = False
-    last_error = None
-    for ca in matching:
+    if not authorities:
+        raise ValueError("client CA bundle is empty")
+    now = datetime.now(timezone.utc)
+    by_issuer: dict[str, set[int]] = {}
+    numbers: dict[str, int | None] = {}
+    next_updates: list[datetime] = []
+    union: set[int] = set()
+    for ca in authorities:
+        issuer_key = ca.subject.rfc4514_string()
+        if issuer_key in by_issuer:
+            raise ValueError("duplicate client CA subject in bundle")
+        matching = [crl for crl in crls if crl.issuer == ca.subject]
+        if not matching:
+            raise ValueError(f"no CRL for client CA issuer {issuer_key}")
+        # Use the highest-numbered CRL if several are present for one issuer.
+        crl = matching[0]
+        best_number = -1
+        for candidate in matching:
+            try:
+                candidate_number = candidate.extensions.get_extension_for_class(
+                    x509.CRLNumber).value.crl_number
+            except x509.ExtensionNotFound:
+                candidate_number = -1
+            if candidate_number >= best_number:
+                best_number = candidate_number
+                crl = candidate
+        valid_signature = False
+        last_error = None
         try:
-            if crl.is_signature_valid(ca.public_key()):
-                valid_signature = True
-                break
+            valid_signature = crl.is_signature_valid(ca.public_key())
         except (TypeError, ValueError, UnsupportedAlgorithm) as exc:
             last_error = exc
-    if not valid_signature:
-        raise ValueError(
-            f"CRL signature is invalid for client CA: {last_error or 'no matching key'}")
-    try:
-        crl.extensions.get_extension_for_class(x509.DeltaCRLIndicator)
-    except x509.ExtensionNotFound:
-        pass
-    else:
-        raise ValueError("delta CRLs are not supported")
-
-    # Older cryptography releases expose naive UTC timestamps only.
-    if hasattr(crl, "last_update_utc"):
-        last_update = crl.last_update_utc
-        next_update = crl.next_update_utc
-    else:
-        last_update = crl.last_update.replace(tzinfo=timezone.utc)
-        next_update = crl.next_update
-        if next_update is not None:
-            next_update = next_update.replace(tzinfo=timezone.utc)
-    now = datetime.now(timezone.utc)
-    if now < last_update:
-        raise ValueError("CRL is not yet valid")
-    if next_update is None:
-        raise ValueError("CRL next_update is required")
-    if now > next_update:
-        raise ValueError("CRL has expired")
-    try:
-        number = crl.extensions.get_extension_for_class(x509.CRLNumber).value.crl_number
-    except x509.ExtensionNotFound:
-        number = None
-    return {entry.serial_number for entry in crl}, next_update, number
+        if not valid_signature:
+            raise ValueError(
+                f"CRL signature is invalid for {issuer_key}: "
+                f"{last_error or 'no matching key'}")
+        try:
+            crl.extensions.get_extension_for_class(x509.DeltaCRLIndicator)
+        except x509.ExtensionNotFound:
+            pass
+        else:
+            raise ValueError("delta CRLs are not supported")
+        if hasattr(crl, "last_update_utc"):
+            last_update = crl.last_update_utc
+            next_update = crl.next_update_utc
+        else:
+            last_update = crl.last_update.replace(tzinfo=timezone.utc)
+            next_update = crl.next_update
+            if next_update is not None:
+                next_update = next_update.replace(tzinfo=timezone.utc)
+        if now < last_update:
+            raise ValueError(f"CRL for {issuer_key} is not yet valid")
+        if next_update is None:
+            raise ValueError(f"CRL for {issuer_key} has no next_update")
+        if now > next_update:
+            raise ValueError(f"CRL for {issuer_key} has expired")
+        try:
+            number = crl.extensions.get_extension_for_class(
+                x509.CRLNumber).value.crl_number
+        except x509.ExtensionNotFound:
+            number = None
+        serials = {entry.serial_number for entry in crl}
+        by_issuer[issuer_key] = serials
+        numbers[issuer_key] = number
+        next_updates.append(next_update)
+        union |= serials
+    return union, min(next_updates), numbers, by_issuer
 
 
 class ReplicaRequestHandler(BaseHTTPRequestHandler):
@@ -346,6 +373,8 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
         client_ca: str | os.PathLike[str] | None = None,
         crl_next_update: datetime | None = None,
         crl_number: int | None = None,
+        revoked_by_issuer: dict[str, set[int]] | None = None,
+        crl_numbers: dict[str, int | None] | None = None,
         audit_log_path: str | os.PathLike[str] | None = None,
     ) -> None:
         if not isinstance(ssl_context, ssl.SSLContext):
@@ -365,6 +394,10 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
         self.client_ca = str(client_ca) if client_ca is not None else None
         self.crl_next_update = crl_next_update
         self.crl_number = crl_number
+        self.revoked_by_issuer = {
+            str(issuer): set(serials)
+            for issuer, serials in (revoked_by_issuer or {}).items()}
+        self.crl_numbers = dict(crl_numbers or {})
         self.audit_log_path = (
             None if audit_log_path is None else str(audit_log_path))
         self._audit_lock = threading.Lock()
@@ -407,14 +440,20 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
             mtime = os.stat(self.crl_path).st_mtime_ns
             with self._crl_lock:
                 if mtime != self._crl_mtime:
-                    serials, next_update, number = _load_revoked_serials(
+                    serials, next_update, numbers, by_issuer = _load_revoked_serials(
                         self.crl_path, self.client_ca)
-                    if self.crl_number is not None and (
-                            number is None or number < self.crl_number):
-                        raise ValueError("CRL number went backwards")
+                    for issuer, number in numbers.items():
+                        previous = self.crl_numbers.get(issuer)
+                        if previous is not None and (
+                                number is None or number < previous):
+                            raise ValueError(
+                                f"CRL number went backwards for {issuer}")
                     self.revoked_serials = serials
                     self.crl_next_update = next_update
-                    self.crl_number = number
+                    self.crl_numbers = numbers
+                    self.crl_number = max(
+                        (n for n in numbers.values() if n is not None), default=None)
+                    self.revoked_by_issuer = by_issuer
                     self._crl_mtime = mtime
                 if self.crl_next_update is None or datetime.now(timezone.utc) > self.crl_next_update:
                     return False
@@ -432,7 +471,17 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
             cert = x509.load_der_x509_certificate(der)
         except ValueError:
             return False
-        return cert.serial_number not in self.revoked_serials
+        if self.revoked_by_issuer:
+            issuer = cert.issuer.rfc4514_string()
+            revoked = self.revoked_by_issuer.get(issuer)
+            if revoked is None or cert.serial_number in revoked:
+                self._write_audit("TLS", "", 403, None)
+                return False
+            return True
+        if cert.serial_number in self.revoked_serials:
+            self._write_audit("TLS", "", 403, None)
+            return False
+        return True
 
     def finish_request(self, request, client_address) -> None:
         if not isinstance(request, ssl.SSLSocket):
@@ -481,10 +530,12 @@ def make_replica_server(
     """Create (but do not start) an mTLS-only HTTP server for ReplicaOperatorAPI."""
     if require_crl and crl_path is None:
         raise ValueError("crl_path is required when require_crl is True")
-    revoked_serials, crl_next_update, crl_number = (
+    revoked_serials, crl_next_update, crl_numbers, revoked_by_issuer = (
         _load_revoked_serials(crl_path, client_ca)
-        if crl_path is not None else (set(), None, None)
+        if crl_path is not None else (set(), None, {}, {})
     )
+    crl_number = max(
+        (n for n in crl_numbers.values() if n is not None), default=None)
     checked_operator_ou = _require_ou(operator_ou, "operator_ou")
     checked_worker_ou = _require_ou(worker_ou, "worker_ou")
     if checked_operator_ou == checked_worker_ou:
@@ -506,5 +557,7 @@ def make_replica_server(
         client_ca=client_ca,
         crl_next_update=crl_next_update,
         crl_number=crl_number,
+        revoked_by_issuer=revoked_by_issuer,
+        crl_numbers=crl_numbers,
         audit_log_path=audit_log_path,
     )

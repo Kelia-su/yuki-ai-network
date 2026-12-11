@@ -321,6 +321,8 @@ def _make_pki(tmp_path: Path) -> dict[str, Path]:
         "write_crl": write_crl,
         "ca": ca_path,
         "wrong_ca": wrong_ca_path,
+        "wrong_ca_cert": wrong_ca_cert,
+        "wrong_ca_key": wrong_ca_key,
         "server_cert": server_cert,
         "server_key": server_key,
         "operator_cert": operator_cert,
@@ -723,19 +725,27 @@ def test_crl_number_cannot_go_backwards(tmp_path: Path):
         node.store.close()
 
 
-def test_client_ca_bundle_is_rejected_until_per_issuer_crl(tmp_path: Path):
+def test_client_ca_bundle_uses_one_crl_per_issuer(tmp_path: Path):
     pki = _make_pki(tmp_path)
     bundle = tmp_path / "ca-bundle.pem"
     bundle.write_bytes(pki["ca"].read_bytes() + pki["wrong_ca"].read_bytes())
+    second = pki["write_crl"](
+        "wrong-crl", issuer=pki["wrong_ca_cert"].subject,
+        signer=pki["wrong_ca_key"], number=1)
+    combined = tmp_path / "crl-bundle.pem"
+    combined.write_bytes(pki["crl"].read_bytes() + second.read_bytes())
     node = NativeNode(tmp_path / "bundle-node.db", network="yuki-testnet",
                       producer_key=HybridKeyPair.generate())
+    server = None
     try:
-        with pytest.raises(ValueError, match="exactly one client CA"):
-            make_replica_server(
-                node, "127.0.0.1", 0,
-                server_cert=pki["server_cert"], server_key=pki["server_key"],
-                client_ca=bundle, crl_path=pki["crl"], require_crl=True)
+        server = make_replica_server(
+            node, "127.0.0.1", 0,
+            server_cert=pki["server_cert"], server_key=pki["server_key"],
+            client_ca=bundle, crl_path=combined, require_crl=True)
+        assert len(server.revoked_by_issuer) == 2
     finally:
+        if server is not None:
+            server.server_close()
         node.store.close()
 
 
@@ -752,3 +762,34 @@ def test_delta_crl_is_rejected(tmp_path: Path):
                 client_ca=pki["ca"], crl_path=delta, require_crl=True)
     finally:
         node.store.close()
+
+
+def test_bundle_revokes_only_the_matching_issuer(tmp_path: Path):
+    pki = _make_pki(tmp_path)
+    bundle = tmp_path / "ca-bundle.pem"
+    bundle.write_bytes(pki["ca"].read_bytes() + pki["wrong_ca"].read_bytes())
+    wrong = x509.load_pem_x509_certificate(pki["wrong_client_cert"].read_bytes())
+    second = pki["write_crl"](
+        "wrong-revoked-crl", issuer=pki["wrong_ca_cert"].subject,
+        signer=pki["wrong_ca_key"], number=1, revoked=(wrong.serial_number,))
+    combined = tmp_path / "crl-bundle.pem"
+    combined.write_bytes(pki["crl"].read_bytes() + second.read_bytes())
+    audit = tmp_path / "bundle-audit.jsonl"
+    node = NativeNode(tmp_path / "bundle2.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    server = make_replica_server(
+        node, "127.0.0.1", 0,
+        server_cert=pki["server_cert"], server_key=pki["server_key"],
+        client_ca=bundle, crl_path=combined, require_crl=True,
+        audit_log_path=audit)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        ctx = _client_context(bundle, pki["wrong_client_cert"], pki["wrong_client_key"])
+        with pytest.raises((OSError, http.client.HTTPException)):
+            _request(server.server_port, "GET", "/replica/group/" + "e" * 64,
+                     context=ctx)
+        assert audit.is_file()
+        assert "TLS" in audit.read_text(encoding="utf-8")
+    finally:
+        _stop_server(node, server, thread)
