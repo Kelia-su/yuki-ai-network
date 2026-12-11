@@ -2017,6 +2017,28 @@ class NativeNode:
             spot_check_rate=spot_check_rate,
         )
 
+    def replica_group_audit_report(self) -> dict:
+        """Classify groups by assignment binding for migration review."""
+        with self.store.read() as conn:
+            rows = conn.execute(
+                "SELECT coordinate_digest, status, assignment_id, created_height, "
+                "finalized_height FROM replica_groups ORDER BY created_height, coordinate_digest"
+            ).fetchall()
+        legacy = []
+        bound = []
+        for row in rows:
+            item = {
+                "coordinate_digest": str(row["coordinate_digest"]),
+                "status": str(row["status"]),
+                "created_height": int(row["created_height"]),
+                "finalized_height": (None if row["finalized_height"] is None
+                                     else int(row["finalized_height"])),
+                "assignment_id": (None if row["assignment_id"] is None
+                                  else str(row["assignment_id"])),
+            }
+            (legacy if row["assignment_id"] is None else bound).append(item)
+        return {"legacy": legacy, "bound": bound}
+
     def replica_evidence(self, evidence_digest: str) -> bytes:
         """Return a persisted replica evidence blob."""
         if not isinstance(evidence_digest, str) or not _HEX64.fullmatch(evidence_digest):

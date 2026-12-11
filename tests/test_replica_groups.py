@@ -1260,3 +1260,15 @@ def test_signed_spot_beacon_is_recorded(tmp_path):
             node.submit_spot_beacon(bad.body(), beacon.sign(key))
     finally:
         node.store.close()
+
+
+def test_replica_group_audit_report_classifies_legacy(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        report = node.replica_group_audit_report()
+        assert len(report["bound"]) == 0
+        assert len(report["legacy"]) == 1
+        assert report["legacy"][0]["assignment_id"] is None
+    finally:
+        node.store.close()
