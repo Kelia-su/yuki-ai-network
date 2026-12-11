@@ -72,6 +72,9 @@ def build_server(environ):
         operator_bond_amount=(
             Decimal(environ["YUKI_REPLICA_OPERATOR_BOND"])
             if environ.get("YUKI_REPLICA_OPERATOR_BOND") else None),
+        spot_beacon_public_key=(
+            bytes.fromhex(environ["YUKI_SPOT_BEACON_PUBLIC_KEY"])
+            if environ.get("YUKI_SPOT_BEACON_PUBLIC_KEY") else None),
     )
     host = environ.get("YUKI_REPLICA_BIND", "127.0.0.1")
     port = int(environ.get("YUKI_REPLICA_PORT", "9443"))

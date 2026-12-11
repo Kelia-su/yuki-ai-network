@@ -9,6 +9,7 @@ from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode, NativeNodeError
 from yuki.replica_protocol import MIN_REPLICA_SPOT_CHECK_RATE, make_commitment
+from yuki.replica_beacon import SpotBeacon
 from yuki.replica_referee import RefereeAttestation
 from yuki.node_store import NodeStore
 
@@ -1240,5 +1241,22 @@ def test_production_requires_referee_allowlist(tmp_path, monkeypatch):
         with pytest.raises(NativeNodeError, match="referee allowlist"):
             node.record_referee_attestation(
                 attestation.body(), attestation.sign(key), key.public_key.to_bytes())
+    finally:
+        node.store.close()
+
+
+def test_signed_spot_beacon_is_recorded(tmp_path):
+    key = HybridKeyPair.generate()
+    node = NativeNode(tmp_path / "beacon.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate(),
+                      spot_beacon_public_key=key.public_key.to_bytes())
+    try:
+        beacon = SpotBeacon(height=3, value=b"\x42" * 32)
+        node.submit_spot_beacon(beacon.body(), beacon.sign(key))
+        with pytest.raises(NativeNodeError, match="already recorded"):
+            node.submit_spot_beacon(beacon.body(), beacon.sign(key))
+        bad = SpotBeacon(height=4, value=b"\x43" * 32)
+        with pytest.raises(NativeNodeError, match="invalid spot beacon"):
+            node.submit_spot_beacon(bad.body(), beacon.sign(key))
     finally:
         node.store.close()

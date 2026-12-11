@@ -51,6 +51,7 @@ from .crypto.hybrid import (
 from .node_store import NodeStore
 from . import replica_protocol
 from .replica_assignment import ReplicaAssignment, verify_assignment
+from .replica_beacon import SpotBeacon, verify_beacon
 from .replica_referee import RefereeAttestation, verify_attestation
 from .replica_protocol import make_commitment
 from .settlement import (
@@ -499,6 +500,7 @@ class NativeNode:
         referee_allowlist: set[str] | None = None,
         replica_spot_check_rate: float | None = None,
         operator_bond_amount: Decimal | None = None,
+        spot_beacon_public_key: bytes | None = None,
     ) -> None:
         if not isinstance(producer_key, HybridKeyPair):
             raise NativeNodeError("producer_key must be a HybridKeyPair")
@@ -563,6 +565,12 @@ class NativeNode:
             self.operator_bond_amount = bond
         else:
             self.operator_bond_amount = None
+        if spot_beacon_public_key is not None:
+            if not isinstance(spot_beacon_public_key, bytes):
+                raise NativeNodeError("spot_beacon_public_key must be bytes")
+            self.spot_beacon_public_key = HybridPublicKey.from_bytes(spot_beacon_public_key)
+        else:
+            self.spot_beacon_public_key = None
         if window_cap is not None:
             cap = units.floor8(units.parse(window_cap, field="window_cap"))
             if cap <= units.ZERO:
@@ -2301,6 +2309,13 @@ class NativeNode:
                 if tip is None:
                     raise NativeNodeError("spot-check sampling block is missing")
                 source = str(tip["hash"])
+                if self.spot_beacon_public_key is not None:
+                    beacon = conn.execute(
+                        "SELECT value FROM replica_beacons WHERE height=?",
+                        (sampling_height,)).fetchone()
+                    if beacon is None:
+                        raise NativeNodeError("spot beacon is missing for sampling height")
+                    source += ":" + bytes(beacon["value"]).hex()
                 seed_domain = b"YUKI/spot-check-seed-block/v1"
             else:
                 source = str(int(group["created_height"]))
@@ -2389,6 +2404,28 @@ class NativeNode:
         return self.record_referee_attestation(
             attestation.body(), attestation.sign(self.referee_key),
             self.referee_key.public_key.to_bytes())
+
+    def submit_spot_beacon(self, body: dict, signature: bytes) -> dict:
+        """Store one signed external spot-check beacon."""
+        if self.spot_beacon_public_key is None:
+            raise NativeNodeError("node has no spot beacon public key")
+        try:
+            beacon = SpotBeacon.from_body(body)
+            verify_beacon(beacon, signature, self.spot_beacon_public_key)
+        except Exception as exc:  # noqa: BLE001
+            raise NativeNodeError(f"invalid spot beacon: {exc}") from exc
+        with self.store.transaction() as conn:
+            state, _ = self._load(conn)
+            try:
+                conn.execute(
+                    "INSERT INTO replica_beacons(height, value, public_key, signature, "
+                    "created_height) VALUES(?, ?, ?, ?, ?)",
+                    (beacon.height, beacon.value,
+                     self.spot_beacon_public_key.to_bytes(), signature,
+                     int(state["height"])))
+            except sqlite3.IntegrityError as exc:
+                raise NativeNodeError("beacon height is already recorded") from exc
+            return {"height": beacon.height, "value": beacon.value.hex()}
 
     def record_referee_attestation(self, body: dict, signature: bytes,
                                    referee_public_key: bytes) -> dict:
