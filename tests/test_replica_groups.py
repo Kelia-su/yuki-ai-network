@@ -1302,3 +1302,34 @@ def test_production_rejects_zero_spot_rate(tmp_path, monkeypatch):
         NativeNode(tmp_path / "zero.db", network="yuki-testnet",
                    producer_key=HybridKeyPair.generate(),
                    replica_spot_check_rate=0.0)
+
+
+def test_reveal_deadline_fails_group(tmp_path):
+    node = NativeNode(tmp_path / "deadline.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    try:
+        coordinate = "d" * 64
+        slots = [
+            {"worker_public_key": _worker(b"\x31" * 32).public_key.to_bytes(),
+             "account": b"\x31" * 32, "backend_hash": _backend_hash(),
+             "commitment": "b" * 64},
+            {"worker_public_key": _worker(b"\x32" * 32).public_key.to_bytes(),
+             "account": b"\x32" * 32, "backend_hash": _backend_hash(),
+             "commitment": "d" * 64},
+        ]
+        node.create_replica_group(
+            coordinate, steps=1, settlement_day=0, window_id="deadline-window",
+            total_weight=10, assignment_account=b"\x11" * 32, slots=slots,
+            allow_unregistered_workers=True, require_commitment=False)
+        for _ in range(4):
+            node.produce_block()
+        expired = node.expire_replica_group(coordinate)
+        assert expired["expired"] is True
+        assert expired["status"] == "disputed"
+        with node.store.read() as conn:
+            status = conn.execute(
+                "SELECT status FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate,)).fetchone()[0]
+        assert status == "disputed"
+    finally:
+        node.store.close()

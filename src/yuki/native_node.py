@@ -1755,13 +1755,14 @@ class NativeNode:
             conn.execute(
                 "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, "
                 "status, verdict_json, created_height, settlement_day, window_id, total_weight, "
-                "require_commitment, spot_check_rate, spot_check_height, assignment_id, "
+                "require_commitment, spot_check_rate, spot_check_height, "
+                    "reveal_deadline_height, assignment_id, "
                     "assignment_account, allow_unregistered_workers) "
-                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES(?, ?, ?, 'collecting', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (coordinate_digest, steps, len(normalized), int(state["height"]),
                  settlement_day, window_id, str(weight), 1 if require_commitment else 0,
                  None if spot_check_rate is None else repr(float(spot_check_rate)),
-                 int(state["height"]) + 1,
+                 int(state["height"]) + 1, int(state["height"]) + 3,
                  _assignment_id, assignment_account, int(allow_unregistered_workers)))
             for index, account, backend, commitment, worker_key, worker_account in normalized:
                 conn.execute(
@@ -2153,6 +2154,12 @@ class NativeNode:
                 raise NativeNodeError("unknown replica group")
             if str(group["status"]) not in ("collecting", "revealing"):
                 raise NativeNodeError("replica group is not collecting reveals")
+            deadline = group["reveal_deadline_height"]
+            height_row = conn.execute(
+                "SELECT height FROM node_state WHERE id=1").fetchone()
+            height = 0 if height_row is None else int(height_row["height"])
+            if deadline is not None and height >= int(deadline):
+                raise NativeNodeError("replica reveal deadline has passed")
             slot_row = conn.execute(
                 "SELECT * FROM replica_slots WHERE coordinate_digest=? AND slot=?",
                 (coordinate_digest, slot)).fetchone()
@@ -2891,6 +2898,34 @@ class NativeNode:
                 raise NativeNodeError(
                     f"slot {index} worker key does not match active registry key"
                 )
+
+    def expire_replica_group(self, coordinate_digest: str) -> dict:
+        """Fail a group that missed its reveal deadline; no work is materialized."""
+        with self.store.transaction() as conn:
+            group = conn.execute(
+                "SELECT * FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate_digest,)).fetchone()
+            if group is None:
+                raise NativeNodeError("unknown replica group")
+            if str(group["status"]) not in ("collecting", "revealing"):
+                return {"coordinate_digest": coordinate_digest,
+                        "status": str(group["status"]), "expired": False}
+            state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
+            height = 0 if state is None else int(state["height"])
+            deadline = group["reveal_deadline_height"]
+            if deadline is None or height < int(deadline):
+                raise NativeNodeError("replica reveal deadline is not reached")
+            conn.execute(
+                "UPDATE replica_slots SET status='missed' "
+                "WHERE coordinate_digest=? AND status != 'revealed'",
+                (coordinate_digest,))
+            conn.execute(
+                "UPDATE replica_groups SET status='disputed', "
+                "verdict_json=? WHERE coordinate_digest=?",
+                (json.dumps({"reason": "reveal deadline"}, sort_keys=True),
+                 coordinate_digest))
+            return {"coordinate_digest": coordinate_digest,
+                    "status": "disputed", "expired": True}
 
     def finalize_replica_group(self, coordinate_digest: str) -> dict:
         """Finalize an accepted group only after the challenge window."""
