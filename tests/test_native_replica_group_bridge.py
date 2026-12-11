@@ -59,3 +59,20 @@ def test_replica_group_roster_is_committed():
     assert record["replicas"] == tuple(replicas)
     assert record["creator"] == addresses[0]
     assert chain.ledger.nonce(addresses[0]) == 2
+
+    challenge = Transaction(
+        tx_type="NATIVE_CHALLENGE", chain_id=7, nonce=2,
+        sender=addresses[0],
+        payload={"coordinate_digest": coordinate,
+                 "reason": "replay mismatch", "bond_amount": 7})
+    signed_challenge = Transaction(
+        tx_type=challenge.tx_type, chain_id=7, nonce=challenge.nonce,
+        sender=challenge.sender, payload=challenge.payload,
+        signature=keys[0].sign(
+            challenge.signing_digest(), ctx=TX_CTX).to_bytes().hex())
+    chain.produce_block((signed_challenge,), timestamp=5,
+                        proposer=validators[1])
+    record = chain.ledger.native_challenges[(coordinate, addresses[0])]
+    assert record["reason"] == "replay mismatch"
+    assert record["bond_amount"] == 7
+    assert chain.ledger.nonce(addresses[0]) == 3

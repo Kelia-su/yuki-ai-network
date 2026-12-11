@@ -82,6 +82,7 @@ class Ledger:
         self.native_anchors: dict[str, str] = {}
         self.native_beacons: dict[int, str] = {}
         self.native_replica_groups: dict[str, dict] = {}
+        self.native_challenges: dict[tuple[str, str], dict] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -106,6 +107,8 @@ class Ledger:
         clone.native_beacons = dict(self.native_beacons)
         clone.native_replica_groups = {
             key: dict(value) for key, value in self.native_replica_groups.items()}
+        clone.native_challenges = {
+            key: dict(value) for key, value in self.native_challenges.items()}
         clone.settled_total = self.settled_total
         return clone
 
@@ -182,6 +185,15 @@ class Ledger:
                 "replicas": list(record["replicas"]),
                 "creator": record["creator"],
             }))
+        for (coordinate, challenger), record in sorted(
+                self.native_challenges.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-challenge/v1",
+                "coordinate_digest": coordinate,
+                "challenger": challenger,
+                "reason": record["reason"],
+                "bond_amount": record["bond_amount"],
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -195,9 +207,49 @@ class Ledger:
     def apply(self, tx: Transaction) -> None:
         if tx.tx_type not in ("TRANSFER", "SETTLE", "AUDIT_SETTLE",
                               "NATIVE_ANCHOR", "NATIVE_REGISTER",
-                              "NATIVE_BEACON", "NATIVE_REPLICA_GROUP"):
+                              "NATIVE_BEACON", "NATIVE_REPLICA_GROUP",
+                              "NATIVE_CHALLENGE"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_CHALLENGE":
+            if set(payload) != {"coordinate_digest", "reason", "bond_amount"}:
+                raise LedgerError(
+                    "NATIVE_CHALLENGE requires coordinate_digest,reason,bond_amount")
+            coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            reason = payload["reason"]
+            if (not isinstance(reason, str) or not reason.strip()
+                    or len(reason) > 256):
+                raise LedgerError("challenge reason must be 1..256 characters")
+            bond_amount = payload["bond_amount"]
+            if (isinstance(bond_amount, bool) or not isinstance(bond_amount, int)
+                    or bond_amount < 0 or bond_amount > MAX_BALANCE):
+                raise LedgerError("bond_amount must be a non-negative integer")
+            sender = _account(tx.sender, "sender")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("challenger account does not exist")
+            if coordinate not in self.native_replica_groups:
+                raise LedgerError("replica group does not exist")
+            if (coordinate, sender) in self.native_challenges:
+                raise LedgerError("challenger already challenged this group")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            if not account.public_key or not tx.signature:
+                raise LedgerError("challenge transaction must be signed")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(account.public_key))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid challenger public key") from exc
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid challenge signature")
+            account.nonce += 1
+            self.native_challenges[(coordinate, sender)] = {
+                "reason": reason.strip(),
+                "bond_amount": bond_amount,
+            }
+            return
         if tx.tx_type == "NATIVE_REPLICA_GROUP":
             required = {"coordinate_digest", "assignment_id", "replicas",
                         "network", "suite", "requester_public_key",
