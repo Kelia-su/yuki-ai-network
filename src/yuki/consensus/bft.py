@@ -38,6 +38,7 @@ class BFTEngine:
     valid_block: Block | None = None
     valid_round: int = -1
     polka: PolkaCertificate | None = None
+    journal: object | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if isinstance(self.chain_id, bool) or not isinstance(self.chain_id, int):
@@ -148,6 +149,21 @@ class BFTEngine:
             if prior != vote.block_hash:
                 raise BFTError("validator equivocated in this round/phase")
             return  # idempotent duplicate
+        if self.journal is not None:
+            try:
+                prior_persisted = self.journal.get(
+                    vote.height, vote.round, vote.phase, vote.validator)
+                if (prior_persisted is not None
+                        and prior_persisted != vote.block_hash):
+                    raise BFTError(
+                        "validator equivocated in the persisted vote journal")
+                self.journal.record(
+                    vote.height, vote.round, vote.phase, vote.validator,
+                    vote.block_hash)
+            except BFTError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise BFTError(f"vote journal rejected the vote: {exc}") from exc
         self._by_validator[key] = vote.block_hash
         self._votes[(vote.height, vote.round, vote.phase,
                      vote.validator, vote.block_hash)] = vote
