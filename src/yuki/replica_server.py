@@ -90,19 +90,28 @@ def _load_revoked_serials(
 ) -> tuple[set[int], datetime, int | None]:
     try:
         crl = x509.load_pem_x509_crl(Path(_require_path(crl_path, "crl_path")).read_bytes())
-        ca = x509.load_pem_x509_certificate(
-            Path(_require_path(client_ca, "client_ca")).read_bytes()
-        )
+        ca_bytes = Path(_require_path(client_ca, "client_ca")).read_bytes()
+        if hasattr(x509, "load_pem_x509_certificates"):
+            authorities = x509.load_pem_x509_certificates(ca_bytes)
+        else:
+            authorities = [x509.load_pem_x509_certificate(ca_bytes)]
     except (OSError, ValueError) as exc:
         raise ValueError(f"cannot load CRL or client CA: {exc}") from exc
-    if crl.issuer != ca.subject:
-        raise ValueError("CRL issuer does not match client CA subject")
-    try:
-        valid_signature = crl.is_signature_valid(ca.public_key())
-    except (TypeError, ValueError, UnsupportedAlgorithm) as exc:
-        raise ValueError(f"cannot verify CRL signature with client CA: {exc}") from exc
+    matching = [ca for ca in authorities if ca.subject == crl.issuer]
+    if not matching:
+        raise ValueError("CRL issuer does not match any client CA subject")
+    valid_signature = False
+    last_error = None
+    for ca in matching:
+        try:
+            if crl.is_signature_valid(ca.public_key()):
+                valid_signature = True
+                break
+        except (TypeError, ValueError, UnsupportedAlgorithm) as exc:
+            last_error = exc
     if not valid_signature:
-        raise ValueError("CRL signature is invalid for client CA")
+        raise ValueError(
+            f"CRL signature is invalid for client CA: {last_error or 'no matching key'}")
 
     # Older cryptography releases expose naive UTC timestamps only.
     if hasattr(crl, "last_update_utc"):
