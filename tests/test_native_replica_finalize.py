@@ -28,7 +28,7 @@ def _signed(tx_type, nonce, sender, payload, key):
 
 
 def test_replica_finalize_requires_commit_reveal_and_referee():
-    keys = [HybridKeyPair.generate() for _ in range(3)]
+    keys = [HybridKeyPair.generate() for _ in range(4)]
     addresses = [native_register_address(
         key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE)
         for key in keys]
@@ -43,7 +43,7 @@ def test_replica_finalize_requires_commit_reveal_and_referee():
             timestamp=index + 1, proposer=validators[1])
     coordinate = digest("final-coordinate")
     assignment = digest("final-assignment")
-    replicas = sorted(addresses[1:])
+    replicas = sorted(addresses[1:3])
     message = native_replica_group_message(coordinate, assignment, replicas)
     group_payload = native_replica_group_payload(
         keys[0].public_key, coordinate_digest=coordinate,
@@ -52,12 +52,12 @@ def test_replica_finalize_requires_commit_reveal_and_referee():
         group_signature=keys[0].sign(message, ctx=TX_CTX).to_bytes().hex())
     chain.produce_block((_signed("NATIVE_REPLICA_GROUP", 1, addresses[0],
                                  group_payload, keys[0]),),
-                        timestamp=4, proposer=validators[1])
+                        timestamp=5, proposer=validators[1])
     chain.produce_block((_signed(
         "NATIVE_REPLICA_WEIGHTS", 2, addresses[0],
         {"coordinate_digest": coordinate, "total_weight": 10,
          "shares": [4, 6]}, keys[0]),),
-        timestamp=5, proposer=validators[1])
+        timestamp=6, proposer=validators[1])
     for index, member in enumerate((1, 2)):
         slot = replicas.index(addresses[member])
         delta_digest = digest(f"delta-{slot}")
@@ -68,12 +68,12 @@ def test_replica_finalize_requires_commit_reveal_and_referee():
             "NATIVE_REPLICA_COMMIT", 1, addresses[member],
             {"coordinate_digest": coordinate, "slot": slot,
              "commitment": commitment}, keys[member]),),
-            timestamp=6 + index * 2, proposer=validators[1])
+            timestamp=7 + index * 2, proposer=validators[1])
         chain.produce_block((_signed(
             "NATIVE_REPLICA_REVEAL", 2, addresses[member],
             {"coordinate_digest": coordinate, "slot": slot,
              "delta_digest": delta_digest, "nonce": nonce}, keys[member]),),
-            timestamp=7 + index * 2, proposer=validators[1])
+            timestamp=8 + index * 2, proposer=validators[1])
     for slot in range(2):
         attestation = RefereeAttestation(
             coordinate_digest=coordinate, slot=slot,
@@ -81,21 +81,21 @@ def test_replica_finalize_requires_commit_reveal_and_referee():
             checkpoint_sha256=digest(f"checkpoint-{slot}"),
             result_digest=digest(f"result-{slot}"), passed=True,
             replay_digest=digest(f"replay-{slot}"),
-            referee=bytes.fromhex(addresses[0]))
+            referee=bytes.fromhex(addresses[3]))
         payload = {
             "coordinate_digest": coordinate, "slot": slot,
             "evidence_digest": attestation.evidence_digest,
             "checkpoint_sha256": attestation.checkpoint_sha256,
             "result_digest": attestation.result_digest,
             "passed": True, "replay_digest": attestation.replay_digest,
-            "referee_public_key": keys[0].public_key.to_bytes().hex(),
+            "referee_public_key": keys[3].public_key.to_bytes().hex(),
             "network": "yuki-testnet", "suite": SIGNATURE_SUITE,
-            "attestation_signature": attestation.sign(keys[0]).hex(),
+            "attestation_signature": attestation.sign(keys[3]).hex(),
         }
-        chain.produce_block((_signed("NATIVE_REFEREE_ATTESTATION", 3 + slot,
-                                     addresses[0], payload, keys[0]),),
-                            timestamp=10 + slot, proposer=validators[1])
-    finalize = _signed("NATIVE_REPLICA_FINALIZE", 5, addresses[0],
+        chain.produce_block((_signed("NATIVE_REFEREE_ATTESTATION", 1 + slot,
+                                     addresses[3], payload, keys[3]),),
+                            timestamp=11 + slot, proposer=validators[1])
+    finalize = _signed("NATIVE_REPLICA_FINALIZE", 3, addresses[0],
                        {"coordinate_digest": coordinate}, keys[0])
-    chain.produce_block((finalize,), timestamp=12, proposer=validators[1])
+    chain.produce_block((finalize,), timestamp=13, proposer=validators[1])
     assert chain.ledger.native_replica_finalized[coordinate]["total_weight"] == 10

@@ -241,6 +241,9 @@ class Ledger:
                 "referee": referee,
                 "passed": record["passed"],
                 "replay_digest": record["replay_digest"],
+                "evidence_digest": record["evidence_digest"],
+                "checkpoint_sha256": record["checkpoint_sha256"],
+                "result_digest": record["result_digest"],
             }))
         for coordinate, record in sorted(self.native_replica_weights.items()):
             items.append(canonical.canonical_json({
@@ -435,6 +438,9 @@ class Ledger:
             sender = _account(tx.sender, "sender")
             if sender != referee:
                 raise LedgerError("referee sender does not match address")
+            if referee == group["creator"] or referee in group["replicas"]:
+                raise LedgerError(
+                    "referee must be independent of creator/replicas")
             account = self.accounts.get(referee)
             if account is None:
                 raise LedgerError("referee account does not exist")
@@ -455,6 +461,9 @@ class Ledger:
             self.native_referee_attestations[(coordinate, slot, referee)] = {
                 "passed": bool(attestation.passed),
                 "replay_digest": attestation.replay_digest,
+                "evidence_digest": attestation.evidence_digest,
+                "checkpoint_sha256": attestation.checkpoint_sha256,
+                "result_digest": attestation.result_digest,
             }
             return
         if tx.tx_type == "NATIVE_REPLICA_COMMIT":
