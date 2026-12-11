@@ -97,6 +97,7 @@ class Ledger:
         self.native_replica_works: dict[str, dict] = {}
         self.native_replica_sealed: dict[str, dict] = {}
         self.native_replica_settlements: dict[str, dict] = {}
+        self.native_replica_slashes: dict[tuple[str, int], dict] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -149,6 +150,8 @@ class Ledger:
             key: dict(value) for key, value in self.native_replica_sealed.items()}
         clone.native_replica_settlements = {
             key: dict(value) for key, value in self.native_replica_settlements.items()}
+        clone.native_replica_slashes = {
+            key: dict(value) for key, value in self.native_replica_slashes.items()}
         clone.settled_total = self.settled_total
         return clone
 
@@ -302,6 +305,15 @@ class Ledger:
                 "total": record["total"],
                 "reserve": record["reserve"],
             }))
+        for (coordinate, slot), record in sorted(
+                self.native_replica_slashes.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-replica-slash/v1",
+                "coordinate_digest": coordinate,
+                "slot": slot,
+                "worker": record["worker"],
+                "amount": record["amount"],
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -337,9 +349,70 @@ class Ledger:
                               "NATIVE_REPLICA_FINALIZE",
                               "NATIVE_REPLICA_MATERIALIZE",
                               "NATIVE_REPLICA_SEAL",
-                              "NATIVE_REPLICA_SETTLE"):
+                              "NATIVE_REPLICA_SETTLE",
+                              "NATIVE_REPLICA_SLASH"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_REPLICA_SLASH":
+            if set(payload) != {"coordinate_digest", "slot"}:
+                raise LedgerError(
+                    "NATIVE_REPLICA_SLASH requires coordinate_digest,slot")
+            coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            group = self.native_replica_groups.get(coordinate)
+            if group is None:
+                raise LedgerError("replica group does not exist")
+            slot = payload["slot"]
+            if (isinstance(slot, bool) or not isinstance(slot, int)
+                    or not 0 <= slot < len(group["replicas"])):
+                raise LedgerError("slash slot is out of range")
+            if (coordinate, slot) in self.native_replica_slashes:
+                raise LedgerError("slot was already slashed")
+            if not any(
+                    coord == coordinate and record.get("status") == "upheld"
+                    for (coord, _challenger), record
+                    in self.native_challenges.items()):
+                raise LedgerError("no upheld challenge for this group")
+            if not self.native_treasury:
+                raise LedgerError("no native treasury is configured")
+            treasury_account = self.accounts.get(self.native_treasury)
+            if treasury_account is None:
+                raise LedgerError("treasury account does not exist")
+            weights = self.native_replica_weights.get(coordinate)
+            if weights is None:
+                raise LedgerError("replica weights are not set")
+            amount = int(weights["shares"][slot])
+            if amount <= 0:
+                raise LedgerError("slot share is zero")
+            worker = group["replicas"][slot]
+            worker_account = self.accounts.get(worker)
+            if worker_account is None:
+                raise LedgerError("worker account does not exist")
+            if worker_account.balance < amount:
+                raise LedgerError("worker balance cannot cover the slash")
+            sender = _account(tx.sender, "sender")
+            if sender != group["creator"]:
+                raise LedgerError("only the roster creator can slash")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("creator account does not exist")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            if not account.public_key or not tx.signature:
+                raise LedgerError("slash must be signed")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(account.public_key))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid creator public key") from exc
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid slash signature")
+            worker_account.balance -= amount
+            treasury_account.balance += amount
+            account.nonce += 1
+            self.native_replica_slashes[(coordinate, slot)] = {
+                "worker": worker, "amount": amount}
+            return
         if tx.tx_type == "NATIVE_REPLICA_SETTLE":
             if set(payload) != {"coordinate_digest"}:
                 raise LedgerError(

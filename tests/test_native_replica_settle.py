@@ -40,11 +40,11 @@ def _setup(reserve_balance=100):
         tx_type=unsigned.tx_type, chain_id=7, nonce=unsigned.nonce,
         sender=creator, payload=unsigned.payload,
         signature=key.sign(unsigned.signing_digest(), ctx=TX_CTX).to_bytes().hex())
-    return ledger, tx, coordinate, reserve, replicas
+    return ledger, tx, coordinate, reserve, replicas, key
 
 
 def test_settle_transfers_sealed_shares_from_reserve():
-    ledger, tx, coordinate, reserve, replicas = _setup()
+    ledger, tx, coordinate, reserve, replicas, _key = _setup()
     ledger.apply(tx)
     assert ledger.balance(reserve) == 90
     assert ledger.balance(replicas[0]) == 5
@@ -59,3 +59,22 @@ def test_settle_rejects_insufficient_reserve():
     ledger, tx, *_ = _setup(reserve_balance=9)
     with pytest.raises(LedgerError, match="insufficient"):
         ledger.apply(tx)
+
+
+def test_worker_slot_can_be_slashed_back_to_treasury_after_upheld_challenge():
+    ledger, tx, coordinate, reserve, replicas, key = _setup()
+    ledger.apply(tx)
+    ledger.native_challenges[(coordinate, digest("challenger"))] = {
+        "reason": "bad", "bond_amount": 0, "status": "upheld"}
+    unsigned = Transaction(
+        tx_type="NATIVE_REPLICA_SLASH", chain_id=7, nonce=1,
+        sender=digest("settle-creator"),
+        payload={"coordinate_digest": coordinate, "slot": 0})
+    slash = Transaction(
+        tx_type=unsigned.tx_type, chain_id=7, nonce=unsigned.nonce,
+        sender=unsigned.sender, payload=unsigned.payload,
+        signature=key.sign(unsigned.signing_digest(), ctx=TX_CTX).to_bytes().hex())
+    ledger.apply(slash)
+    assert ledger.balance(replicas[0]) == 1
+    assert ledger.balance(reserve) == 94
+    assert ledger.native_replica_slashes[(coordinate, 0)]["amount"] == 4
