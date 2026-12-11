@@ -1497,23 +1497,34 @@ class NativeNode:
                 raise NativeNodeError("assignment requester key does not match the active key")
             if not registry.exists(assignment.account):
                 raise NativeNodeError("assignment account is not registered")
+            if assignment.chain_id != self.chain_id:
+                raise NativeNodeError("assignment chain_id does not match this node")
+            if assignment.network != self.network:
+                raise NativeNodeError("assignment network does not match this node")
+            if assignment.requester_key_version != registry.account(assignment.requester).key_version:
+                raise NativeNodeError("assignment requester key version is stale")
             if conn.execute(
-                    "SELECT 1 FROM replica_assignment_envelopes WHERE work_key=?",
-                    (assignment.work_key,)).fetchone() is not None:
-                raise NativeNodeError("assignment work_key is already issued")
+                    "SELECT 1 FROM replica_assignment_envelopes WHERE work_key=? "
+                    "OR work_fingerprint=?",
+                    (assignment.work_key, assignment.work_fingerprint)).fetchone() is not None:
+                raise NativeNodeError(
+                    "assignment work_key/work fingerprint is already issued")
             try:
                 conn.execute(
                     "INSERT INTO replica_assignment_envelopes("
                     "assignment_id, work_key, coordinate_digest, requester, account, steps, "
                     "work_units, config_digest, corpus_sha256, baseline_digest, layout_digest, "
-                    "expires_height, nonce, signature, status, created_height) "
-                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)",
+                    "expires_height, nonce, chain_id, network, requester_key_version, "
+                    "work_fingerprint, signature, status, created_height) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)",
                     (assignment.assignment_id, assignment.work_key,
                      assignment.coordinate_digest,
                      assignment.requester, assignment.account, assignment.steps,
                      str(assignment.work_units), assignment.config_digest,
                      assignment.corpus_sha256, assignment.baseline_digest,
                      assignment.layout_digest, assignment.expires_height, assignment.nonce,
+                     assignment.chain_id, assignment.network,
+                     assignment.requester_key_version, assignment.work_fingerprint,
                      signature, height))
             except sqlite3.IntegrityError as exc:
                 raise NativeNodeError("assignment_id or work_key already exists") from exc
@@ -1747,6 +1758,9 @@ class NativeNode:
                     layout_digest=str(row["layout_digest"]),
                     expires_height=int(row["expires_height"]),
                     nonce=int(row["nonce"]),
+                    chain_id=int(row["chain_id"]),
+                    network=str(row["network"]),
+                    requester_key_version=int(row["requester_key_version"]),
                 )
                 if assignment.assignment_id != assignment_id:
                     raise ValueError("assignment digest does not match row")

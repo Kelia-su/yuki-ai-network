@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -199,6 +199,10 @@ CREATE TABLE IF NOT EXISTS replica_assignment_envelopes (
     layout_digest TEXT NOT NULL,
     expires_height INTEGER NOT NULL,
     nonce INTEGER NOT NULL,
+    chain_id INTEGER NOT NULL DEFAULT 0,
+    network TEXT NOT NULL DEFAULT '',
+    requester_key_version INTEGER NOT NULL DEFAULT 0,
+    work_fingerprint TEXT NOT NULL DEFAULT '',
     signature BLOB NOT NULL,
     status TEXT NOT NULL DEFAULT 'issued'
         CHECK (status IN ('issued', 'active', 'settled', 'expired')),
@@ -1081,6 +1085,25 @@ class NodeStore:
             );
         """)
 
+    @staticmethod
+    def _migrate_to_31(conn: sqlite3.Connection) -> None:
+        """Version 31: assignment chain/key binding and unique work fingerprint."""
+        columns = {row["name"] for row in conn.execute(
+            "PRAGMA table_info(replica_assignment_envelopes)")}
+        for name, ddl in (
+            ("chain_id", "INTEGER NOT NULL DEFAULT 0"),
+            ("network", "TEXT NOT NULL DEFAULT ''"),
+            ("requester_key_version", "INTEGER NOT NULL DEFAULT 0"),
+            ("work_fingerprint", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if name not in columns:
+                conn.execute(
+                    f"ALTER TABLE replica_assignment_envelopes ADD COLUMN {name} {ddl}")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS replica_work_fingerprint "
+            "ON replica_assignment_envelopes(work_fingerprint) "
+            "WHERE work_fingerprint != ''")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -1096,7 +1119,8 @@ class NodeStore:
                  22: cls._migrate_to_22, 23: cls._migrate_to_23,
                  24: cls._migrate_to_24, 25: cls._migrate_to_25, 26: cls._migrate_to_26,
                  27: cls._migrate_to_27, 28: cls._migrate_to_28,
-                 29: cls._migrate_to_29, 30: cls._migrate_to_30}
+                 29: cls._migrate_to_29, 30: cls._migrate_to_30,
+                 31: cls._migrate_to_31}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -1167,6 +1191,7 @@ class NodeStore:
             self._migrate_to_28(conn)
             self._migrate_to_29(conn)
             self._migrate_to_30(conn)
+            self._migrate_to_31(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),

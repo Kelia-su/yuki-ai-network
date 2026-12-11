@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
-from . import canonical
+from . import CHAIN_ID, canonical
 from .crypto.address import address_commitment
 from .crypto.hybrid import HybridKeyPair, HybridPublicKey, HybridSignature
 
@@ -45,6 +45,9 @@ class ReplicaAssignment:
     layout_digest: str
     expires_height: int
     nonce: int
+    chain_id: int = CHAIN_ID
+    network: str = "yuki-testnet"
+    requester_key_version: int = 1
 
     def __post_init__(self) -> None:
         _digest(self.work_key, "work_key")
@@ -61,6 +64,12 @@ class ReplicaAssignment:
             raise ValueError("expires_height must be positive")
         if type(self.nonce) is not int or self.nonce < 0:
             raise ValueError("nonce must be non-negative")
+        if type(self.chain_id) is not int or self.chain_id < 0:
+            raise ValueError("chain_id must be non-negative")
+        if not isinstance(self.network, str) or not self.network:
+            raise ValueError("network is required")
+        if type(self.requester_key_version) is not int or self.requester_key_version < 0:
+            raise ValueError("requester_key_version must be non-negative")
 
     def body(self) -> dict:
         return {
@@ -77,6 +86,9 @@ class ReplicaAssignment:
             "layout_digest": self.layout_digest,
             "expires_height": self.expires_height,
             "nonce": self.nonce,
+            "chain_id": self.chain_id,
+            "network": self.network,
+            "requester_key_version": self.requester_key_version,
         }
 
     def signing_message(self) -> bytes:
@@ -85,6 +97,18 @@ class ReplicaAssignment:
     @property
     def assignment_id(self) -> str:
         return hashlib.sha256(self.signing_message()).hexdigest()
+
+    @property
+    def work_fingerprint(self) -> str:
+        return hashlib.sha256(canonical.canonical_json({
+            "domain": "yuki-replica-work/v1",
+            "config_digest": self.config_digest,
+            "corpus_sha256": self.corpus_sha256,
+            "baseline_digest": self.baseline_digest,
+            "layout_digest": self.layout_digest,
+            "steps": self.steps,
+            "work_units": self.work_units,
+        })).hexdigest()
 
     def sign(self, key_pair: HybridKeyPair) -> bytes:
         return key_pair.sign(
@@ -108,6 +132,9 @@ class ReplicaAssignment:
             layout_digest=str(body["layout_digest"]),
             expires_height=body["expires_height"],
             nonce=body["nonce"],
+            chain_id=body.get("chain_id", CHAIN_ID),
+            network=str(body.get("network", "yuki-testnet")),
+            requester_key_version=body.get("requester_key_version", 1),
         )
 
 
