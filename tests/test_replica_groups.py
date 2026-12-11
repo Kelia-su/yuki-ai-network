@@ -1195,3 +1195,28 @@ def test_duplicate_bonded_challenge_rolls_back(tmp_path):
             assert conn.execute("SELECT COUNT(*) FROM replica_challenges").fetchone()[0] == 1
     finally:
         node.store.close()
+
+
+def test_conflicting_referee_attestations_dispute_slot(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        keys = [HybridKeyPair.generate() for _ in range(2)]
+        referees = [_register_worker(node, key) for key in keys]
+        with node.store.read() as conn:
+            slot = conn.execute("SELECT * FROM replica_slots WHERE slot=0").fetchone()
+        for key, referee, passed in zip(keys, referees, (True, False)):
+            attestation = RefereeAttestation(
+                coordinate_digest=assignment.coordinate_digest, slot=0,
+                evidence_digest=str(slot["evidence_digest"]),
+                checkpoint_sha256=str(slot["checkpoint_sha256"]),
+                result_digest=str(slot["result_digest"]), passed=passed,
+                replay_digest=hashlib.sha256(b"replay-conflict").hexdigest(),
+                referee=referee)
+            node.record_referee_attestation(
+                attestation.body(), attestation.sign(key), key.public_key.to_bytes())
+        applied = node.apply_referee_attestations(assignment.coordinate_digest, threshold=1)
+        assert applied["status"] == "disputed"
+        assert applied["referee_verified"] == 0
+    finally:
+        node.store.close()
