@@ -10,7 +10,7 @@ question does not belong in the second.
 
 
 
-Current baseline: commit `PLACEHOLDER`. The working tree is clean and
+Current baseline: commit `89021e8`. The working tree is clean and
 
 `pyflakes src scripts tests` reports nothing.
 
@@ -343,6 +343,7 @@ in any public material.
 No live network, no value, no users, no independent security review, no legal
 
 entity, no real training corpus, no consensus. Test YUKI has no value.
+
 
 
 
