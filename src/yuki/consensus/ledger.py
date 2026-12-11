@@ -339,8 +339,10 @@ class Ledger:
                 ]
                 if not attestations:
                     raise LedgerError("slot has no referee attestation")
-                if any(not record["passed"] for record in attestations):
-                    raise LedgerError("slot has a failed referee attestation")
+                failed = [record for record in attestations
+                          if not record["passed"]]
+                if len(failed) >= 2:
+                    raise LedgerError("slot has threshold failed attestations")
             account = self.accounts.get(sender)
             if account is None:
                 raise LedgerError("creator account does not exist")
