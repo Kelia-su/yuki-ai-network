@@ -12,7 +12,6 @@ import base64
 import hashlib
 from decimal import Decimal
 import hmac
-import ipaddress
 import json
 import math
 import os
@@ -37,6 +36,14 @@ from .native_node import _assignment_key
 from .native_rpc import NativeRequestHandler, make_server as make_native_server
 from .node_store import validate_database_path
 from .shares import Share, SignedShare
+from .text_protocol import (
+    CHALLENGE_CONTEXT, CHALLENGE_WINDOW_BLOCKS, COMMIT_CONTEXT, DispatchError,
+    MINING_CONTEXT, PROMOTE_CONTEXT, READ_CONTEXT, RESULT_CONTEXT,
+    check_lan_token, checked_digest,
+    challenge_message, commitment_message, digest, mining_message,
+    promote_message, read_lan_token, read_message, result_message,
+    validate_endpoint, would_sample,
+)
 
 MAX_RESULT_BODY = 64 * 1024 * 1024
 MAX_INPUT_BYTES = 64 * 1024 * 1024
@@ -48,12 +55,9 @@ MAX_CONCURRENT_RESULTS = 2
 RESULT_READ_DEADLINE = 180.0
 # Signed request timestamps must be within this many seconds of server time.
 MAX_CLOCK_SKEW = 120
-READ_CONTEXT = b"YUKI/v1/text-dispatch-read"
-MINING_CONTEXT = b"YUKI/v1/mining-job"
 # Header-only pre-authorization of a result upload, checked before any body
 # byte is read.  It binds the declared Content-Length, so a captured header
 # cannot be replayed with a larger body.
-RESULT_CONTEXT = b"YUKI/v1/text-result"
 BODY_SHA256_HEADER = "X-Yuki-Body-Sha256"
 # Token buckets (requests per second, burst).  A miner needs well under 1 req/s
 # in steady state (job poll, task, two inputs, one result per segment); the
@@ -66,18 +70,12 @@ IP_RATE, IP_BURST = 60.0, 60
 ACCOUNT_RATE, ACCOUNT_BURST = 30.0, 30
 REGISTER_RATE, REGISTER_BURST = 0.2, 5
 MAX_TRACKED_BUCKETS = 4096
-LAN_NETWORKS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 # LAN mode puts the unsigned native RPC routes (/health, /network, /head,
 # /block, /account, /transaction, /register, /transfer) behind this shared
 # token.  The text routes keep their own per-request hybrid signatures.
 LAN_TOKEN_HEADER = "X-Yuki-Lan-Token"
-MIN_LAN_TOKEN_LENGTH = 32
 LAN_WARNING = ("WARNING: LAN mode serves plaintext HTTP on {host}:{port}. Traffic and the "
                "shared LAN token are not encrypted; use only on a trusted private network.")
-
-
-class DispatchError(ValueError):
-    pass
 
 
 class DispatchConflict(DispatchError):
@@ -177,99 +175,11 @@ class RequestLimits:
             self._inflight.discard(account)
 
 
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def checked_digest(value):
-    if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
-        raise DispatchError("lowercase SHA256 required")
-    return value
-
-
-def read_message(path, assignment_digest, timestamp):
-    return canonical.tagged(READ_CONTEXT, canonical.canonical_json({
-        "path": path, "assignment_digest": assignment_digest, "timestamp": timestamp}))
-
-
-def mining_message(path, account, timestamp):
-    return canonical.tagged(MINING_CONTEXT, canonical.canonical_json({
-        "path": path, "account": bytes(account).hex(), "timestamp": timestamp}))
-
-
 #: A challenge must be filed by accepted_height + this many blocks.  With the audit
 #: deadline at +3 and unlock at +4, B+2 is the last safe filing block.
-CHALLENGE_WINDOW_BLOCKS = 2
-
-COMMIT_CONTEXT = b"YUKI/v1/text-commit"
-PROMOTE_CONTEXT = b"YUKI/v1/promote-pending"
 
 
-def commitment_message(assignment_digest: str, checkpoint_sha256: str,
-                       evidence_sha256: str, timestamp: int) -> bytes:
-    return canonical.tagged(COMMIT_CONTEXT, canonical.canonical_json({
-        "path": "/text-commit", "assignment_digest": assignment_digest,
-        "checkpoint_sha256": checkpoint_sha256, "evidence_sha256": evidence_sha256,
-        "timestamp": int(timestamp)}))
 
-
-def promote_message(timestamp: int) -> bytes:
-    return canonical.tagged(PROMOTE_CONTEXT, canonical.canonical_json({
-        "path": "/promote-pending", "timestamp": int(timestamp)}))
-
-
-CHALLENGE_CONTEXT = b"yuki-challenge-v1"
-
-
-def challenge_message(work_id, timestamp):
-    """What a challenger signs: the work id and a timestamp, nothing else."""
-    return canonical.tagged(CHALLENGE_CONTEXT, canonical.canonical_json({
-        "path": "/challenge", "work_id": work_id, "timestamp": int(timestamp)}))
-
-
-def result_message(assignment_digest, timestamp, content_length, body_sha256):
-    """Header pre-authorization for one exact result body.
-
-    Binding ``body_sha256`` (not only the length) means a captured header can
-    only ever carry the very bytes it was signed for."""
-    return canonical.tagged(RESULT_CONTEXT, canonical.canonical_json({
-        "path": "/text-result", "assignment_digest": assignment_digest,
-        "timestamp": timestamp, "content_length": content_length,
-        "body_sha256": body_sha256}))
-
-
-def validate_endpoint(url, allow_lan=False):
-    parsed = urlsplit(url)
-    try:
-        ip = ipaddress.ip_address(parsed.hostname or "")
-        port = parsed.port
-    except ValueError as exc:
-        raise DispatchError("literal IPv4 endpoint required") from exc
-    if (parsed.scheme not in ("http", "https") or ip.version != 4 or parsed.username or parsed.password or
-        parsed.path not in ("", "/") or parsed.query or parsed.fragment or
-        (not ip.is_loopback and not (allow_lan and any(ip in n for n in LAN_NETWORKS)))):
-        raise DispatchError("use loopback HTTP(S); explicit --allow-lan permits RFC1918 IPv4 only")
-    if port is not None and not 1 <= port <= 65535:
-        raise DispatchError("invalid endpoint port")
-    return url.rstrip("/")
-
-
-def check_lan_token(token):
-    """Return a usable shared LAN token or raise: printable ASCII, no spaces."""
-    if (not isinstance(token, str) or len(token) < MIN_LAN_TOKEN_LENGTH or
-            any(not ("!" <= c <= "~") for c in token)):
-        raise DispatchError(f"LAN token must be at least {MIN_LAN_TOKEN_LENGTH} printable "
-                            "ASCII characters without whitespace")
-    return token
-
-
-def read_lan_token(path):
-    """Read a token file (surrounding whitespace ignored); never echo the value."""
-    try:
-        text = Path(path).read_text(encoding="ascii").strip()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise DispatchError(f"cannot read LAN token file: {exc.__class__.__name__}") from exc
-    return check_lan_token(text)
 
 
 CLAIMABLE_TASK_SQL = (
@@ -327,22 +237,6 @@ def atomic_blob(path, data):
                 pass  # preserve the primary write/replace error
 
 
-
-
-def would_sample(assignment_digest: str, rate: float) -> bool:
-    """Deterministic decision for a *post-submission* sampling seed.
-
-    The argument is a 32-byte hex sampling seed, not the assignment digest.
-    The seed is derived only after the evidence and checkpoint have been
-    received, using a fresh coordinator nonce.  A miner therefore cannot
-    compute the audit draw before doing the work.
-    """
-    if not 0.0 < rate <= 1.0:
-        raise DispatchError("audit rate must be in (0, 1]")
-    if rate >= 1.0:
-        return True
-    bucket = int(hashlib.sha256(bytes.fromhex(assignment_digest)).hexdigest()[:8], 16)
-    return bucket / 0xFFFFFFFF < rate
 
 
 def _log_audit_stats(runtime: Path, result: dict) -> None:
