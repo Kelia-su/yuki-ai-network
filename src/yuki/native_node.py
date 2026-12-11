@@ -493,6 +493,8 @@ class NativeNode:
         window_cap: Decimal | None = None,
         treasury_account: bytes | None = None,
         founder_account: bytes | None = None,
+        referee_key: HybridKeyPair | None = None,
+        operator_allowlist: set[str] | None = None,
     ) -> None:
         if not isinstance(producer_key, HybridKeyPair):
             raise NativeNodeError("producer_key must be a HybridKeyPair")
@@ -513,6 +515,17 @@ class NativeNode:
                 bytes(founder_account), 32, field="founder_account"
             )
         )
+        if referee_key is not None and not isinstance(referee_key, HybridKeyPair):
+            raise NativeNodeError("referee_key must be a HybridKeyPair")
+        self.referee_key = referee_key
+        if operator_allowlist is not None:
+            if (not isinstance(operator_allowlist, set)
+                    or any(not isinstance(item, str) or not item
+                           for item in operator_allowlist)):
+                raise NativeNodeError("operator_allowlist must be a set of names")
+            self.operator_allowlist = set(operator_allowlist)
+        else:
+            self.operator_allowlist = None
         if window_cap is not None:
             cap = units.floor8(units.parse(window_cap, field="window_cap"))
             if cap <= units.ZERO:
@@ -1688,15 +1701,23 @@ class NativeNode:
                     "slots": len(normalized), "status": "collecting"}
 
     def enroll_replica_worker(self, account: bytes, *,
-                               worker_public_key: bytes,
-                               backend_hash: str) -> dict:
-        """Enroll a registered worker for registry-driven selection."""
+                              worker_public_key: bytes,
+                              backend_hash: str,
+                              operator_id: str = "unassigned") -> dict:
+        """Enroll a registered worker under an auditable operator identity."""
         if not isinstance(account, bytes) or len(account) != 32:
             raise NativeNodeError("worker account must be 32 bytes")
         if not isinstance(worker_public_key, bytes):
             raise NativeNodeError("worker_public_key must be bytes")
         if not isinstance(backend_hash, str) or not _HEX64.fullmatch(backend_hash):
             raise NativeNodeError("backend_hash must be 64 lowercase hex")
+        if (not isinstance(operator_id, str) or not operator_id
+                or len(operator_id) > 64
+                or not all(c.isalnum() or c in "._:-" for c in operator_id)):
+            raise NativeNodeError("operator_id must be 1..64 safe characters")
+        if (self.operator_allowlist is not None
+                and operator_id not in self.operator_allowlist):
+            raise NativeNodeError("operator is not in the replica allowlist")
         with self.store.transaction() as conn:
             state, registry = self._load(conn)
             if not registry.exists(account):
@@ -1711,12 +1732,14 @@ class NativeNode:
                 raise NativeNodeError("worker account is enrolled with a different key")
             conn.execute(
                 "INSERT INTO replica_workers(account, worker_public_key, backend_hash, "
-                "enrolled_height, active) VALUES(?, ?, ?, ?, 1) "
+                "operator_id, enrolled_height, active) VALUES(?, ?, ?, ?, ?, 1) "
                 "ON CONFLICT(account) DO UPDATE SET backend_hash=excluded.backend_hash, "
-                "active=1",
-                (account, worker_public_key, backend_hash, int(state["height"])))
+                "operator_id=excluded.operator_id, active=1",
+                (account, worker_public_key, backend_hash, operator_id,
+                 int(state["height"])))
             return {"account": account.hex(), "backend_hash": backend_hash,
-                    "active": True, "enrolled_height": int(state["height"])}
+                    "operator_id": operator_id, "active": True,
+                    "enrolled_height": int(state["height"])}
 
     def create_replica_group_from_assignment(
         self,
@@ -1790,6 +1813,7 @@ class NativeNode:
                 allow_unregistered_workers=allow_unregistered_workers,
                 require_commitment=require_commitment,
                 assignment_id=assignment_id,
+                require_distinct_operators=True,
             )
             with self.store.transaction() as write_conn:
                 write_conn.execute(
@@ -1855,6 +1879,7 @@ class NativeNode:
         allow_unregistered_workers: bool = False,
         require_commitment: bool = True,
         assignment_id: str | None = None,
+        require_distinct_operators: bool = False,
     ) -> dict:
         """Select replicas from the active account registry.
 
@@ -1879,11 +1904,16 @@ class NativeNode:
                     "account": account,
                     "worker_public_key": active_key,
                     "backend_hash": str(row["backend_hash"]),
+                    "operator_id": str(row["operator_id"]),
                     "commitment": "0" * 64,
                 })
         if len(candidates) < replica_count:
             raise NativeNodeError("not enough enrolled replica workers")
         selected = select_replica_workers(candidates, replica_count, selection_seed)
+        if require_distinct_operators:
+            operators = {str(worker["operator_id"]) for worker in selected}
+            if len(operators) != len(selected):
+                raise NativeNodeError("selected replica workers are not operator-independent")
         slots = []
         for worker in selected:
             account_hex = bytes(worker["account"]).hex()

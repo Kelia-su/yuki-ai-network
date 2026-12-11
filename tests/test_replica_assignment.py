@@ -116,10 +116,10 @@ def test_group_is_created_from_signed_assignment(assignment_setup):
         assignment.body(), assignment.sign(requester_key), requester_key.public_key.to_bytes())
     workers = [HybridKeyPair.generate() for _ in range(2)]
     worker_accounts = [_register(node, key) for key in workers]
-    for worker, worker_account in zip(workers, worker_accounts):
+    for index, (worker, worker_account) in enumerate(zip(workers, worker_accounts)):
         node.enroll_replica_worker(
             worker_account, worker_public_key=worker.public_key.to_bytes(),
-            backend_hash=_digest("backend"))
+            backend_hash=_digest("backend"), operator_id=f"operator-{index}")
     payouts = [_register(node, HybridKeyPair.generate()) for _ in range(2)]
     metadata = {
         worker_account.hex(): {
@@ -153,10 +153,10 @@ def test_http_operator_can_create_group_from_assignment(assignment_setup):
         assignment.body(), assignment.sign(requester_key), requester_key.public_key.to_bytes())
     workers = [HybridKeyPair.generate() for _ in range(2)]
     worker_accounts = [_register(node, key) for key in workers]
-    for worker, worker_account in zip(workers, worker_accounts):
+    for index, (worker, worker_account) in enumerate(zip(workers, worker_accounts)):
         node.enroll_replica_worker(
             worker_account, worker_public_key=worker.public_key.to_bytes(),
-            backend_hash=_digest("backend"))
+            backend_hash=_digest("backend"), operator_id=f"operator-{index}")
     payouts = [_register(node, HybridKeyPair.generate()) for _ in range(2)]
     metadata = {
         worker_account.hex(): {
@@ -173,5 +173,24 @@ def test_http_operator_can_create_group_from_assignment(assignment_setup):
             "selection_seed_hex": "11" * 8,
             "require_commitment": True,
         })
-    assert status == 200
+    assert status == 200, body
     assert body["slots"] == 2
+
+
+def test_replica_operator_allowlist_is_enforced(tmp_path):
+    node = NativeNode(tmp_path / "allow.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate(),
+                      operator_allowlist={"allowed"})
+    try:
+        worker = HybridKeyPair.generate()
+        account = _register(node, worker)
+        with pytest.raises(Exception, match="allowlist"):
+            node.enroll_replica_worker(
+                account, worker_public_key=worker.public_key.to_bytes(),
+                backend_hash=_digest("backend"), operator_id="evil")
+        enrolled = node.enroll_replica_worker(
+            account, worker_public_key=worker.public_key.to_bytes(),
+            backend_hash=_digest("backend"), operator_id="allowed")
+        assert enrolled["operator_id"] == "allowed"
+    finally:
+        node.store.close()
