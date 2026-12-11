@@ -1220,3 +1220,25 @@ def test_conflicting_referee_attestations_dispute_slot(tmp_path):
         assert applied["referee_verified"] == 0
     finally:
         node.store.close()
+
+
+def test_production_requires_referee_allowlist(tmp_path, monkeypatch):
+    assignment, honest, _ = _evidence(tmp_path)
+    node = _group(tmp_path, assignment, honest)
+    try:
+        monkeypatch.delenv("YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE", raising=False)
+        key = HybridKeyPair.generate()
+        referee = _register_worker(node, key)
+        with node.store.read() as conn:
+            slot = conn.execute("SELECT * FROM replica_slots WHERE slot=0").fetchone()
+        attestation = RefereeAttestation(
+            coordinate_digest=assignment.coordinate_digest, slot=0,
+            evidence_digest=str(slot["evidence_digest"]),
+            checkpoint_sha256=str(slot["checkpoint_sha256"]),
+            result_digest=str(slot["result_digest"]), passed=True,
+            replay_digest=hashlib.sha256(b"replay").hexdigest(), referee=referee)
+        with pytest.raises(NativeNodeError, match="referee allowlist"):
+            node.record_referee_attestation(
+                attestation.body(), attestation.sign(key), key.public_key.to_bytes())
+    finally:
+        node.store.close()
