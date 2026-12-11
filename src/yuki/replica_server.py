@@ -97,9 +97,12 @@ def _load_revoked_serials(
             authorities = [x509.load_pem_x509_certificate(ca_bytes)]
     except (OSError, ValueError) as exc:
         raise ValueError(f"cannot load CRL or client CA: {exc}") from exc
+    if len(authorities) != 1:
+        raise ValueError(
+            "exactly one client CA is supported until per-issuer CRL state exists")
     matching = [ca for ca in authorities if ca.subject == crl.issuer]
     if not matching:
-        raise ValueError("CRL issuer does not match any client CA subject")
+        raise ValueError("CRL issuer does not match the client CA subject")
     valid_signature = False
     last_error = None
     for ca in matching:
@@ -268,8 +271,8 @@ class ReplicaRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "GET does not accept a body"})
             return
         status, payload = self.server.api.dispatch("GET", path, None)
-        self._send_json(status, payload)
         self._audit("GET", path, status, role)
+        self._send_json(status, payload)
 
     def do_POST(self) -> None:  # noqa: N802
         role = self._authenticate_role()
@@ -300,8 +303,8 @@ class ReplicaRequestHandler(BaseHTTPRequestHandler):
         if body is None:
             return
         status, payload = self.server.api.dispatch("POST", path, body)
-        self._send_json(status, payload)
         self._audit("POST", path, status, role)
+        self._send_json(status, payload)
 
     def _method_not_allowed(self) -> None:
         role = self._authenticate_role()

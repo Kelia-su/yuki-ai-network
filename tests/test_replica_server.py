@@ -721,18 +721,17 @@ def test_crl_number_cannot_go_backwards(tmp_path: Path):
         node.store.close()
 
 
-def test_client_ca_bundle_accepts_matching_crl(tmp_path: Path):
+def test_client_ca_bundle_is_rejected_until_per_issuer_crl(tmp_path: Path):
     pki = _make_pki(tmp_path)
     bundle = tmp_path / "ca-bundle.pem"
     bundle.write_bytes(pki["ca"].read_bytes() + pki["wrong_ca"].read_bytes())
     node = NativeNode(tmp_path / "bundle-node.db", network="yuki-testnet",
                       producer_key=HybridKeyPair.generate())
-    server = make_replica_server(
-        node, "127.0.0.1", 0,
-        server_cert=pki["server_cert"], server_key=pki["server_key"],
-        client_ca=bundle, crl_path=pki["crl"], require_crl=True)
     try:
-        assert server.crl_number is None
+        with pytest.raises(ValueError, match="exactly one client CA"):
+            make_replica_server(
+                node, "127.0.0.1", 0,
+                server_cert=pki["server_cert"], server_key=pki["server_key"],
+                client_ca=bundle, crl_path=pki["crl"], require_crl=True)
     finally:
-        server.server_close()
         node.store.close()

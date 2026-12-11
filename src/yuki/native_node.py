@@ -496,6 +496,7 @@ class NativeNode:
         referee_key: HybridKeyPair | None = None,
         operator_allowlist: set[str] | None = None,
         assignment_issuer_allowlist: set[str] | None = None,
+        referee_allowlist: set[str] | None = None,
     ) -> None:
         if not isinstance(producer_key, HybridKeyPair):
             raise NativeNodeError("producer_key must be a HybridKeyPair")
@@ -536,6 +537,14 @@ class NativeNode:
                 item.lower() for item in assignment_issuer_allowlist}
         else:
             self.assignment_issuer_allowlist = None
+        if referee_allowlist is not None:
+            if (not isinstance(referee_allowlist, set)
+                    or any(not isinstance(item, str) or not item
+                           for item in referee_allowlist)):
+                raise NativeNodeError("referee_allowlist must be a set of names")
+            self.referee_allowlist = {item.lower() for item in referee_allowlist}
+        else:
+            self.referee_allowlist = None
         if window_cap is not None:
             cap = units.floor8(units.parse(window_cap, field="window_cap"))
             if cap <= units.ZERO:
@@ -2367,6 +2376,25 @@ class NativeNode:
                 raise NativeNodeError("unknown replica group")
             if group["finalized_height"] is not None:
                 raise NativeNodeError("replica group is already finalized")
+            production = (os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1")
+            if production and self.referee_allowlist is None:
+                raise NativeNodeError("referee allowlist is required in production")
+            if (self.referee_allowlist is not None
+                    and attestation.referee.hex() not in self.referee_allowlist):
+                raise NativeNodeError("referee is not authorized")
+            if conn.execute(
+                    "SELECT 1 FROM replica_slots WHERE coordinate_digest=? "
+                    "AND (worker_account=? OR account=?)",
+                    (attestation.coordinate_digest, attestation.referee,
+                     attestation.referee)).fetchone() is not None:
+                raise NativeNodeError("referee is a replica participant")
+            if group["assignment_id"]:
+                requester = conn.execute(
+                    "SELECT requester FROM replica_assignment_envelopes "
+                    "WHERE assignment_id=?", (str(group["assignment_id"]),)).fetchone()
+                if (requester is not None
+                        and bytes(requester["requester"]) == attestation.referee):
+                    raise NativeNodeError("referee is the assignment requester")
             slot = conn.execute(
                 "SELECT * FROM replica_slots WHERE coordinate_digest=? AND slot=?",
                 (attestation.coordinate_digest, attestation.slot)).fetchone()
@@ -2409,12 +2437,34 @@ class NativeNode:
                 raise NativeNodeError("unknown replica group")
             if group["finalized_height"] is not None:
                 raise NativeNodeError("replica group is already finalized")
+            production = (os.environ.get(INSECURE_REPLICA_TEST_MODE_ENV) != "1")
+            if production:
+                if str(group["status"]) != "disputed":
+                    raise NativeNodeError("referee arbitration requires a disputed group")
+                if threshold < 2:
+                    raise NativeNodeError("production referee threshold must be at least 2")
+                if self.referee_allowlist is None:
+                    raise NativeNodeError("referee allowlist is required in production")
+                state, registry = self._load(conn)
             slots = conn.execute(
                 "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
                 (coordinate_digest,)).fetchall()
             accepted_all = True
             verdicts = {}
             for slot in slots:
+                referees = conn.execute(
+                    "SELECT DISTINCT referee FROM replica_referee_attestations "
+                    "WHERE coordinate_digest=? AND slot=?",
+                    (coordinate_digest, int(slot["slot"]))).fetchall()
+                if production:
+                    for referee_row in referees:
+                        referee = bytes(referee_row["referee"])
+                        if (not registry.exists(referee)
+                                or registry.is_revoked(referee)):
+                            raise NativeNodeError("referee is no longer active")
+                        if (self.referee_allowlist is not None
+                                and referee.hex() not in self.referee_allowlist):
+                            raise NativeNodeError("referee is not authorized")
                 rows = conn.execute(
                     "SELECT DISTINCT passed FROM replica_referee_attestations "
                     "WHERE coordinate_digest=? AND slot=?",

@@ -36,6 +36,20 @@ def build_server(environ):
     network = environ.get("YUKI_NETWORK", "")
     if not network:
         errors.append("YUKI_NETWORK is required")
+    def allowlist(name):
+        raw = environ.get(name, "")
+        values = {item.strip().lower() for item in raw.split(",") if item.strip()}
+        return values or None
+
+    issuer_allowlist = allowlist("YUKI_REPLICA_ISSUER_ALLOWLIST")
+    referee_allowlist = allowlist("YUKI_REPLICA_REFEREE_ALLOWLIST")
+    operator_allowlist = allowlist("YUKI_REPLICA_OPERATOR_ALLOWLIST")
+    if issuer_allowlist is None:
+        errors.append("YUKI_REPLICA_ISSUER_ALLOWLIST must be non-empty")
+    if referee_allowlist is None:
+        errors.append("YUKI_REPLICA_REFEREE_ALLOWLIST must be non-empty")
+    if operator_allowlist is None:
+        errors.append("YUKI_REPLICA_OPERATOR_ALLOWLIST must be non-empty")
     seeds = []
     for name in SEED_ENV:
         try:
@@ -48,15 +62,11 @@ def build_server(environ):
     treasury = None
     if environ.get("YUKI_TREASURY_ACCOUNT_HEX"):
         treasury = _required_hex(environ, "YUKI_TREASURY_ACCOUNT_HEX", 32)
-    def allowlist(name):
-        raw = environ.get(name, "")
-        values = {item.strip().lower() for item in raw.split(",") if item.strip()}
-        return values or None
-
     node = NativeNode(
         db_path, network=network, producer_key=producer, treasury_account=treasury,
-        operator_allowlist=allowlist("YUKI_REPLICA_OPERATOR_ALLOWLIST"),
-        assignment_issuer_allowlist=allowlist("YUKI_REPLICA_ISSUER_ALLOWLIST"),
+        operator_allowlist=operator_allowlist,
+        assignment_issuer_allowlist=issuer_allowlist,
+        referee_allowlist=referee_allowlist,
     )
     host = environ.get("YUKI_REPLICA_BIND", "127.0.0.1")
     port = int(environ.get("YUKI_REPLICA_PORT", "9443"))
