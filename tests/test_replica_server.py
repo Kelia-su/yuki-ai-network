@@ -793,3 +793,21 @@ def test_bundle_revokes_only_the_matching_issuer(tmp_path: Path):
         assert "TLS" in audit.read_text(encoding="utf-8")
     finally:
         _stop_server(node, server, thread)
+
+
+def test_assignment_route_is_reachable_through_mtls(tmp_path: Path):
+    node, server, thread, pki = _start_server(tmp_path)
+    try:
+        op_ctx = _client_context(pki["ca"], pki["operator_cert"], pki["operator_key"])
+        wk_ctx = _client_context(pki["ca"], pki["worker_cert"], pki["worker_key"])
+        status, body = _request(
+            server.server_port, "POST", "/replica/group/from-assignment",
+            context=wk_ctx, payload={})
+        assert status == 403
+        status, body = _request(
+            server.server_port, "POST", "/replica/group/from-assignment",
+            context=op_ctx, payload={})
+        assert status == 400
+        assert "assignment_id" in body["error"]
+    finally:
+        _stop_server(node, server, thread)

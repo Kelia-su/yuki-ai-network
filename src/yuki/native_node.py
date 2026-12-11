@@ -1644,6 +1644,25 @@ class NativeNode:
                 "use create_replica_group_from_assignment")
         if _assignment_id is not None and not _HEX64.fullmatch(str(_assignment_id)):
             raise NativeNodeError("assignment_id must be 64 lowercase hex")
+        if _assignment_id is not None:
+            with self.store.read() as check_conn:
+                envelope = check_conn.execute(
+                    "SELECT * FROM replica_assignment_envelopes WHERE assignment_id=?",
+                    (str(_assignment_id),)).fetchone()
+                state_row = check_conn.execute(
+                    "SELECT height FROM node_state WHERE id=1").fetchone()
+            if envelope is None:
+                raise NativeNodeError("unknown replica assignment")
+            if str(envelope["status"]) not in ("issued", "active"):
+                raise NativeNodeError("replica assignment is not consumable")
+            if (state_row is not None
+                    and int(envelope["expires_height"]) <= int(state_row["height"])):
+                raise NativeNodeError("replica assignment has expired")
+            if (str(envelope["coordinate_digest"]) != str(coordinate_digest)
+                    or int(envelope["steps"]) != int(steps)
+                    or int(envelope["work_units"]) != int(total_weight)
+                    or bytes(envelope["account"]) != bytes(assignment_account)):
+                raise NativeNodeError("group parameters do not match the signed assignment")
         if isinstance(total_weight, str):
             if not re.fullmatch(r"[0-9]{1,19}", total_weight):
                 raise NativeNodeError("total_weight must be a positive integer <= 2**63 - 1")

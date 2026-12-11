@@ -58,6 +58,25 @@ class ReplicaOperatorAPI:
                 if len(encoded) > MAX_BODY:
                     raise ValueError("request body too large")
 
+            if method == "POST" and path == "/replica/referee":
+                if body is None:
+                    raise ValueError("body is required")
+                attestation = body["attestation"]
+                if not isinstance(attestation, dict):
+                    raise ValueError("attestation must be an object")
+                signature = bytes.fromhex(body["signature_hex"])
+                public_key = bytes.fromhex(body["referee_public_key_hex"])
+                return 200, self.node.record_referee_attestation(
+                    attestation, signature, public_key)
+
+            if method == "POST" and path == "/replica/referee/apply":
+                if body is None:
+                    raise ValueError("body is required")
+                coordinate = _digest(body["coordinate_digest"], "coordinate_digest")
+                threshold = body.get("threshold", 2)
+                return 200, self.node.apply_referee_attestations(
+                    coordinate, threshold=threshold)
+
             if method == "POST" and path == "/replica/beacon":
                 if body is None:
                     raise ValueError("body is required")

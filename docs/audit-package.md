@@ -17,8 +17,8 @@ calibration, OCSP, automated PKI, and multi-region orchestration.
 
 ## Evidence bundle
 
-- Commit under review: `e48698b`.
-- Full suite: 818 tests.
+- Commit under review: `PLACEHOLDER`.
+- Full suite: 838 tests.
 - Replica tests: `tests/test_replica_groups.py`, `test_replica_http.py`,
   `test_replica_server.py`, `test_replica_selection.py`.
 - Config tests: `tests/test_production_config.py`.

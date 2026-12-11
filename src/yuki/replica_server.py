@@ -317,7 +317,8 @@ class ReplicaRequestHandler(BaseHTTPRequestHandler):
         path = self._parse_path()
         if path is None:
             return
-        if path in ("/replica/group", "/replica/beacon"):
+        if path in ("/replica/group", "/replica/group/from-assignment",
+                    "/replica/beacon", "/replica/referee", "/replica/referee/apply"):
             if role != "operator":
                 self.close_connection = True
                 self._send_json(403, {"error": "forbidden: operator OU required"})
