@@ -12,13 +12,13 @@ should inspect and what is explicitly out of scope.
 5. mTLS server authentication and CRL revocation.
 6. Settlement inclusion of `replayed` and `replicated` work only.
 
-Out of scope for this candidate: production BFT consensus (four OS-process app_hash consistency is tested; view-change/state-sync remain prototype) (a persistent vote journal now exists for double-sign protection), economic bond
+Out of scope for this candidate: production BFT consensus (four OS-process app_hash consistency plus offline-leader/state-sync rejoin are tested; view-change/state-sync remain prototype) (a persistent vote journal now exists for double-sign protection), economic bond
 calibration, OCSP, automated PKI, and multi-region orchestration.
 
 ## Evidence bundle
 
 - Commit under review: `b06857c`.
-- Full suite: 888 tests.
+- Full suite: 889 tests.
 - Replica tests: `tests/test_replica_groups.py`, `test_replica_http.py`,
   `test_replica_server.py`, `test_replica_selection.py`.
 - Config tests: `tests/test_production_config.py`.
