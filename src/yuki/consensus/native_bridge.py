@@ -11,6 +11,7 @@ from decimal import Decimal, ROUND_FLOOR
 import hashlib
 
 from .. import canonical
+from .types import Transaction
 
 UNIT = 10 ** 12
 DOMAIN_SETTLE_WORK_ID = b"YUKI/consensus/settle-work-id/v1"
@@ -67,6 +68,26 @@ def _entry_allocation(entry: dict) -> int:
     if has_allocation:
         return _units(entry["allocation"], "allocation")
     return _units(entry["amount"], "amount")
+
+
+def native_anchor_payload(export: dict) -> dict:
+    """Build a NATIVE_ANCHOR payload from a native_export result."""
+    if not isinstance(export, dict):
+        raise BridgeError("export must be an object")
+    digest = _hex64(export.get("state_digest"), "state_digest")
+    anchor_id = hashlib.sha256(
+        canonical.tagged(b"YUKI/consensus/native-anchor-id/v1",
+                         digest.encode())).hexdigest()
+    return {"anchor_id": anchor_id, "digest": digest}
+
+
+def native_anchor_transaction(export: dict, *, sender: str, chain_id: int,
+                              nonce: int, signature: str = "") -> Transaction:
+    """Create a signed-ready NATIVE_ANCHOR transaction (signature optional)."""
+    payload = native_anchor_payload(export)
+    return Transaction(
+        tx_type="NATIVE_ANCHOR", chain_id=int(chain_id), nonce=int(nonce),
+        sender=_hex64(sender, "sender"), payload=payload, signature=signature)
 
 
 def derive_work_id(manifest_digest: str, work_unit_id: str, account: str) -> str:

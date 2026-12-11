@@ -77,6 +77,7 @@ class Ledger:
         self.settled_works: set[str] = set()
         self.settled_audits: set[str] = set()
         self.manifest_audit_modes: dict[str, str] = {}
+        self.native_anchors: dict[str, str] = {}
         self.settled_total = 0
         if settlement_cap is not None and (
                 isinstance(settlement_cap, bool)
@@ -97,6 +98,7 @@ class Ledger:
         clone.settled_works = set(self.settled_works)
         clone.settled_audits = set(self.settled_audits)
         clone.manifest_audit_modes = dict(self.manifest_audit_modes)
+        clone.native_anchors = dict(self.native_anchors)
         clone.settled_total = self.settled_total
         return clone
 
@@ -153,6 +155,12 @@ class Ledger:
                 "manifest_digest": digest,
                 "mode": mode,
             }))
+        for anchor_id, digest in sorted(self.native_anchors.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-anchor/v1",
+                "anchor_id": anchor_id,
+                "digest": digest,
+            }))
         if self.settled_total:
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-settled-total/v1",
@@ -164,9 +172,28 @@ class Ledger:
         return self.root().hex()
 
     def apply(self, tx: Transaction) -> None:
-        if tx.tx_type not in ("TRANSFER", "SETTLE", "AUDIT_SETTLE"):
+        if tx.tx_type not in ("TRANSFER", "SETTLE", "AUDIT_SETTLE",
+                              "NATIVE_ANCHOR"):
             raise LedgerError(f"unsupported transaction type: {tx.tx_type}")
         payload = tx.payload
+        if tx.tx_type == "NATIVE_ANCHOR":
+            required = {"anchor_id", "digest"}
+            if set(payload) != required:
+                raise LedgerError(
+                    "NATIVE_ANCHOR requires anchor_id,digest")
+            anchor_id = _account(payload["anchor_id"], "anchor_id")
+            digest = _account(payload["digest"], "digest")
+            sender = _account(tx.sender, "sender")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("sender account does not exist")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            if anchor_id in self.native_anchors:
+                raise LedgerError("anchor_id was already recorded")
+            account.nonce += 1
+            self.native_anchors[anchor_id] = digest
+            return
         if tx.tx_type == "AUDIT_SETTLE":
             required = {"manifest_digest", "audit_id", "auditor", "amount"}
             if set(payload) != required:
