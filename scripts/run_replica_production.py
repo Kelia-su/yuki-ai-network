@@ -64,11 +64,21 @@ def build_server(environ):
     if errors:
         raise ValueError("; ".join(errors))
     producer = HybridKeyPair.from_seeds(seeds[0], seeds[1])
+    referee_key = None
+    if (environ.get("YUKI_REFEREE_SEED_ED")
+            or environ.get("YUKI_REFEREE_SEED_ML")):
+        try:
+            referee_key = HybridKeyPair.from_seeds(
+                _required_hex(environ, "YUKI_REFEREE_SEED_ED", 32),
+                _required_hex(environ, "YUKI_REFEREE_SEED_ML", 32))
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
     treasury = None
     if environ.get("YUKI_TREASURY_ACCOUNT_HEX"):
         treasury = _required_hex(environ, "YUKI_TREASURY_ACCOUNT_HEX", 32)
     node = NativeNode(
         db_path, network=network, producer_key=producer, treasury_account=treasury,
+        referee_key=referee_key,
         operator_allowlist=operator_allowlist,
         assignment_issuer_allowlist=issuer_allowlist,
         referee_allowlist=referee_allowlist,
