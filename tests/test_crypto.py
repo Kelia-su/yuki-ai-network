@@ -162,3 +162,45 @@ def test_backup_rejects_absurd_parameters():
 def test_backup_rejects_garbage():
     with pytest.raises(BackupError):
         decrypt_backup(b"not a backup at all", "passphrase")
+
+
+def test_mldsa_keygen_internal_seed_stability():
+    """Regression guard: ML_DSA_44._keygen_internal must map a fixed seed to a
+    stable public key.  If dilithium_py ever changes this behaviour, the wallet
+    restore path silently breaks — this test catches that.  (M3 fix)"""
+    from yuki.crypto.hybrid import HybridKeyPair
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    # Fixed test seeds — never used for real keys.
+    ed_seed = b"\xab" * 32
+    ml_seed = b"\xcd" * 32
+
+    pair1 = HybridKeyPair.from_seeds(ed_seed, ml_seed)
+    pair2 = HybridKeyPair.from_seeds(ed_seed, ml_seed)
+
+    # Same seeds must always produce identical public keys in the same process.
+    assert pair1.public_key.to_bytes() == pair2.public_key.to_bytes(), \
+        "from_seeds is not deterministic within the same process"
+
+    pk_bytes = pair1.public_key.to_bytes()
+    ed_pub = pk_bytes[:32]
+    ml_pub_prefix = pk_bytes[32:48]
+
+    # Ed25519: verify deterministic derivation from seed.
+    expected_ed = Ed25519PrivateKey.from_private_bytes(ed_seed).public_key().public_bytes(
+        Encoding.Raw, PublicFormat.Raw)
+    assert ed_pub == expected_ed, \
+        f"Ed25519 public key derivation changed. Got: {ed_pub.hex()}"
+
+    # ML-DSA: hard-code the first 16 bytes of the public key produced by the
+    # current dilithium_py build.  If _keygen_internal changes its seed→sk
+    # mapping in a future version, this assertion fires, alerting maintainers to
+    # review the wallet recovery path before merging the upgrade.
+    KNOWN_ML_PUB_PREFIX = bytes.fromhex("b0c358c713b566537a173fc4eb22234a")
+    assert ml_pub_prefix == KNOWN_ML_PUB_PREFIX, (
+        f"ML-DSA public key prefix changed after a dilithium_py upgrade!\n"
+        f"  Expected : {KNOWN_ML_PUB_PREFIX.hex()}\n"
+        f"  Got      : {ml_pub_prefix.hex()}\n"
+        "Review hybrid.py::from_seeds and the wallet recovery path before merging."
+    )

@@ -192,6 +192,8 @@ class HybridKeyPair:
         canonical.fixed(ml_seed, MLDSA44_SEED_BYTES, field="ml-dsa seed")
         ed = Ed25519PrivateKey.from_private_bytes(ed_seed)
         with _ML_DSA_LOCK:
+            # M3: _keygen_internal is a private dilithium_py API; see
+            # tests/test_crypto.py::test_mldsa_keygen_internal_seed_stability.
             _pk, ml_sk = ML_DSA_44._keygen_internal(ml_seed)
         pair = cls(ed, ml_sk)
         pair._seeds = (bytes(ed_seed), bytes(ml_seed))

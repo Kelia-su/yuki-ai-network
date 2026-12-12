@@ -869,14 +869,58 @@ class AccountRegistry:
                 )
                 for record in history_items
             ]
+            # M1 fix: validate imported state before trusting it.
+            # 1. Address commitment integrity.  The commitment is computed once
+            #    from the registration key and stays stable across rotation, so
+            #    recompute it from the earliest key-history record (the
+            #    registration key), not from the possibly-rotated current key.
+            initial_record = min(
+                history,
+                key=lambda record: (record.key_version, record.activated_at),
+            )
+            expected_address = address_commitment(
+                initial_record.public_key,
+                network=registry.network,
+                suite=registry.suite,
+            )
+            if address != expected_address:
+                raise AccountError(
+                    f"import_state: address {format_address(address)} does not match "
+                    f"address_commitment for public_key {item['public_key'][:16]}..."
+                )
+            active_records = [
+                record for record in history
+                if record.key_version == int(item["key_version"])
+            ]
+            if len(active_records) != 1 or active_records[0].public_key.to_bytes() != public_key.to_bytes():
+                raise AccountError(
+                    "import_state: current public_key must match the active "
+                    "key-history record"
+                )
+            # 2. Balance must be a finite, non-negative decimal.
+            balance = Decimal(item["balance"])
+            if not balance.is_finite():
+                raise AccountError(
+                    f"import_state: balance must be finite, got {item['balance']!r}"
+                )
+            if balance < Decimal("0"):
+                raise AccountError(
+                    f"import_state: balance must be non-negative, got {balance}"
+                )
+            # 3. Nonce must be non-negative.
+            next_nonce = int(item["nonce"])
+            if next_nonce < 0:
+                raise AccountError(
+                    f"import_state: nonce must be non-negative, got {next_nonce}"
+                )
             registry._accounts[address] = _Account(
                 address=address,
                 network=registry.network,
                 suite=registry.suite,
                 key_version=int(item["key_version"]),
                 public_key=public_key,
-                next_nonce=int(item["nonce"]),
-                balance=Decimal(item["balance"]),
+                next_nonce=next_nonce,
+                balance=balance,
                 created_at=int(item.get("created_at", 0)),
                 revoked=bool(item.get("revoked", False)),
                 key_history=history,

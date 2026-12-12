@@ -43,8 +43,11 @@ SALT_BYTES = 16
 KEY_BYTES = 32
 
 # Hard ceilings so a hostile file cannot make us allocate gigabytes.
-MAX_MEMORY_KIB = 4 * 1024 * 1024
-MAX_ITERATIONS = 32
+# M4 fix: 4 GiB x 32 iterations allowed a crafted-but-authentic-looking header
+# to force a multi-gigabyte, CPU-heavy derivation on open.  256 MiB x 8 is still
+# generous for honest wallets (defaults below) and caps hostile-file cost.
+MAX_MEMORY_KIB = 256 * 1024
+MAX_ITERATIONS = 8
 MAX_PARALLELISM = 64
 
 
@@ -54,8 +57,12 @@ class BackupError(ValueError):
 
 @dataclass(frozen=True)
 class Argon2Params:
-    memory_kib: int = 65_536
-    iterations: int = 3
+    # M4 fix: raise the default profile from m=64 MiB, t=3 to m=256 MiB, t=4.
+    # The master seed encrypted here authorises the whole wallet; the previous
+    # default was cheap to attack with commodity GPU cracking.  Tests use
+    # ``test_profile`` so this cost stays out of the suite.
+    memory_kib: int = 262_144
+    iterations: int = 4
     parallelism: int = 4
 
     def __post_init__(self) -> None:
