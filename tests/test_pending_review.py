@@ -219,3 +219,121 @@ def test_promotion_after_a_seal_is_refused(tmp_path):
             assert row["status"] == "pending_review"
     finally:
         node.store.close()
+
+
+# ---------------------------------------------------------------------------
+# CPU referee path tests
+# ---------------------------------------------------------------------------
+
+def _fixture_cuda_simulated(tmp_path):
+    """Like _fixture but records a 'cuda' backend in the evidence header.
+
+    We cannot actually run CUDA in CI, so we post-process the CPU evidence to
+    make it look like it came from a CUDA worker.  This exercises the referee
+    fallback path without needing a GPU.  The signed share is rebuilt over the
+    forged bytes so the evidence digest binding still holds.
+    """
+    import hashlib
+    import json
+
+    node, assignment, worker, share, key, corpus_path, baseline = _fixture(tmp_path)
+    evidence_cpu = Path(worker.evidence_path).read_bytes()
+    magic = text_work.EVIDENCE_MAGIC
+    offset = len(magic)
+    hlen = int.from_bytes(evidence_cpu[offset:offset + 4], "big")
+    header = json.loads(evidence_cpu[offset + 4: offset + 4 + hlen])
+    header["backend"] = {
+        "device": "cuda",
+        "device_name": "FakeGPU",
+        "capability": "8.6",
+        "torch": header.get("backend", {}).get("torch", "2.0.0"),
+        "cuda": "12.0",
+        "cudnn": "8.9",
+    }
+    from yuki import canonical
+    new_header = canonical.canonical_json(header)
+    tail = evidence_cpu[offset + 4 + hlen:]
+    evidence_cuda = magic + len(new_header).to_bytes(4, "big") + new_header + tail
+    cuda_digest = hashlib.sha256(evidence_cuda).hexdigest()
+    share_cuda = text_work.build_signed_share(
+        assignment, evidence_digest=cuda_digest, key_pair=key)
+    return node, assignment, worker, share_cuda, key, corpus_path, baseline, evidence_cuda
+
+
+def test_cpu_referee_tolerance_lookup():
+    from yuki.text_work import referee_tolerance_for_steps, TextWorkError
+    t32 = referee_tolerance_for_steps(32)
+    assert t32["atol"] == 2e-4
+    assert t32["rtol"] == 1e-4
+    t64 = referee_tolerance_for_steps(64)
+    assert t64["atol"] == 3e-4
+    t128 = referee_tolerance_for_steps(128)
+    assert t128["atol"] == 5e-4
+    with pytest.raises(TextWorkError, match="no CPU-referee"):
+        referee_tolerance_for_steps(129)
+
+
+def test_cpu_referee_fallback_promotes_cuda_evidence(tmp_path):
+    """GPU evidence (simulated) must be promoted via CPU referee when
+    the same-backend audit raises BackendMismatch."""
+    node, assignment, worker, share, key, corpus_path, baseline, evidence_cuda = \
+        _fixture_cuda_simulated(tmp_path)
+    try:
+        # Store as pending (backend mismatch prevents immediate audit)
+        result = node.record_pending_review_work(
+            assignment, evidence_bytes=evidence_cuda, signed_share=share,
+            public_key=key.public_key, settlement_day=0, window_id="w0",
+            reason="backend mismatch: cuda evidence, cpu auditor")
+        assert result["work"]["status"] == "pending_review"
+
+        # promote_pending_review_work with cpu_referee=True should succeed
+        outcome = node.promote_pending_review_work(
+            result["work"]["work_id"],
+            assignment=assignment,
+            evidence_bytes=evidence_cuda,
+            signed_share=share,
+            public_key=key.public_key,
+            baseline_path=baseline,
+            corpus_path=corpus_path,
+            auditor_dir=tmp_path / "referee-audit",
+            result_checkpoint_path=Path(worker.checkpoint_path),
+            cpu_referee=True,
+        )
+        assert outcome["promoted"] is True
+        assert outcome["referee"] is True
+        assert outcome["work"]["status"] == "audited"
+        # Must settle
+        node.advance_test_clock(15)
+        node.resolve_disputes(0)
+        sealed = node.seal_training_window(0, "w0", window_cap=units_cap())
+        ids = [entry["work_unit_id"] for entry in sealed["manifest"]["entries"]]
+        assert result["work"]["work_id"] in ids
+    finally:
+        node.store.close()
+
+
+def test_cpu_referee_disabled_re_raises_backend_mismatch(tmp_path):
+    """With cpu_referee=False the BackendMismatch bubbles up unchanged."""
+    from yuki.text_work import BackendMismatch
+    node, assignment, worker, share, key, corpus_path, baseline, evidence_cuda = \
+        _fixture_cuda_simulated(tmp_path)
+    try:
+        result = node.record_pending_review_work(
+            assignment, evidence_bytes=evidence_cuda, signed_share=share,
+            public_key=key.public_key, settlement_day=0, window_id="w0",
+            reason="backend mismatch")
+        with pytest.raises(BackendMismatch):
+            node.promote_pending_review_work(
+                result["work"]["work_id"],
+                assignment=assignment,
+                evidence_bytes=evidence_cuda,
+                signed_share=share,
+                public_key=key.public_key,
+                baseline_path=baseline,
+                corpus_path=corpus_path,
+                auditor_dir=tmp_path / "no-referee-audit",
+                result_checkpoint_path=Path(worker.checkpoint_path),
+                cpu_referee=False,
+            )
+    finally:
+        node.store.close()

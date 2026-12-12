@@ -3686,15 +3686,22 @@ class NativeNode:
         result_checkpoint_path,
         rtol: float = 1e-7,
         atol: float = 1e-9,
+        cpu_referee: bool = True,
     ) -> dict:
         """Replay a stored pending work and promote it to audited when it passes.
 
-        Only a caller that holds the archived bytes can call this, and the replay
-        itself checks that the auditor's backend matches the evidence.  A work is
-        promoted only inside its unsealed window: a late promotion would change a
-        denominator that settlement has already fixed.
+        When ``cpu_referee=True`` (default), a ``BackendMismatch`` from the
+        same-backend audit is automatically retried with a CPU fp32 referee
+        replay using the calibrated cross-backend tolerance envelope.  This
+        lets GPU-produced evidence settle on a coordinator that runs a
+        different GPU or only a CPU, without requiring a matching-fingerprint
+        auditor to be online.  Set ``cpu_referee=False`` to disable the
+        fallback and keep the old same-backend-only behaviour.
         """
-        from .text_work import TextWorkAssignment, audit_worker_result
+        from .text_work import (
+            TextWorkAssignment, BackendMismatch,
+            audit_worker_result, audit_worker_result_cpu_referee,
+        )
 
         if not isinstance(assignment, TextWorkAssignment):
             raise NativeNodeError("assignment must be a TextWorkAssignment")
@@ -3708,18 +3715,36 @@ class NativeNode:
                         "reason": "already audited"}
             if str(work["status"]) != "pending_review":
                 raise NativeNodeError(f"work is {work['status']}, not pending review")
-        verdict = audit_worker_result(
-            assignment,
-            evidence_bytes=evidence_bytes,
-            signed_share=signed_share,
-            public_key=public_key,
-            baseline_path=baseline_path,
-            corpus_path=corpus_path,
-            auditor_dir=auditor_dir,
-            result_checkpoint_path=result_checkpoint_path,
-            rtol=rtol,
-            atol=atol,
-        )
+        # Try same-backend audit first; fall back to CPU referee on mismatch.
+        referee_used = False
+        try:
+            verdict = audit_worker_result(
+                assignment,
+                evidence_bytes=evidence_bytes,
+                signed_share=signed_share,
+                public_key=public_key,
+                baseline_path=baseline_path,
+                corpus_path=corpus_path,
+                auditor_dir=auditor_dir,
+                result_checkpoint_path=result_checkpoint_path,
+                rtol=rtol,
+                atol=atol,
+            )
+        except BackendMismatch:
+            if not cpu_referee:
+                raise
+            # Same-backend auditor unavailable; try CPU referee path.
+            verdict = audit_worker_result_cpu_referee(
+                assignment,
+                evidence_bytes=evidence_bytes,
+                signed_share=signed_share,
+                public_key=public_key,
+                baseline_path=baseline_path,
+                corpus_path=corpus_path,
+                auditor_dir=auditor_dir,
+                result_checkpoint_path=result_checkpoint_path,
+            )
+            referee_used = True
         if not verdict.passed:
             raise NativeNodeError(f"pending work replay rejected: {verdict.reason}")
         with self.store.transaction() as conn:
@@ -3751,7 +3776,7 @@ class NativeNode:
             promoted = conn.execute(
                 "SELECT * FROM works WHERE work_id = ?", (work_id,)).fetchone()
             return {"work": self._work_dict(promoted), "promoted": True,
-                    "audit": verdict.to_dict()}
+                    "referee": referee_used, "audit": verdict.to_dict()}
 
     def seal_training_window(
         self,
@@ -3817,11 +3842,18 @@ class NativeNode:
                 stored_works = sorted(
                     str(entry["work_unit_id"]) for entry in manifest.get("entries", [])
                 )
+                # P0.5 fix: add status = 'audited' so the idempotent retry
+                # denominator matches the primary seal query at line ~3902.
+                # Without it, a 'reverted' or 'pending_review' row with
+                # audit_mode='replayed' (created then reverted within the same
+                # window) would appear in the retry set but not in the manifest,
+                # causing a spurious "denominator changed" error.
                 current_works = sorted(
                     str(row["work_id"])
                     for row in conn.execute(
                         "SELECT work_id FROM works WHERE settlement_day = ? AND window_id = ? "
-                        "AND pool = ? AND audit_mode IN ('replayed', 'replicated')",
+                        "AND pool = ? AND status = 'audited' "
+                        "AND audit_mode IN ('replayed', 'replicated')",
                         (day, window, pool),
                     ).fetchall()
                 )

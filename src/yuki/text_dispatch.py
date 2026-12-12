@@ -1354,12 +1354,20 @@ class TextDispatchHandler(NativeRequestHandler):
                     auditor_dir=run / "auditor",
                     result_checkpoint_path=checkpoint_path)
                 if outcome.get("promoted"):
-                    promoted.append({"work_id": work_id, "audit": outcome.get("audit")})
+                    promoted.append({
+                        "work_id": work_id,
+                        "referee": bool(outcome.get("referee", False)),
+                        "audit": outcome.get("audit"),
+                    })
                 else:
                     skipped.append({"work_id": work_id,
                                     "reason": str(outcome.get("reason", "not promoted"))})
             except text_work.BackendMismatch as exc:
-                skipped.append({"work_id": work_id, "reason": str(exc)[:200]})
+                # cpu_referee=True is the default; getting here means the
+                # referee path itself failed (uncalibrated steps or CPU not
+                # available).  Log and skip — do not mark the work as failed.
+                skipped.append({"work_id": work_id,
+                                 "reason": f"cpu_referee unavailable: {exc}"[:200]})
             except Exception as exc:  # noqa: BLE001 - one bad work must not stop the sweep
                 failed.append({"work_id": work_id, "reason": str(exc)[:200]})
             finally:

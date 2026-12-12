@@ -65,6 +65,21 @@ MIN_DELTA_COSINE = 0.9999
 _CUDA_DELTA_RELATIVE_L2 = 1e-4
 _CUDA_DELTA_COSINE = 0.999
 
+# ---------------------------------------------------------------------------
+# Cross-backend CPU-referee tolerances
+# ---------------------------------------------------------------------------
+# Calibrated on this testnet (d_model=256, batch=32, float32, deterministic):
+#   CPU fp32 vs RTX 3070 fp32, 64 steps:  max_abs = 1.287e-04
+#   1-step skip at 32 steps:              max_abs = 6.44e-04  (~5× headroom)
+#   1-step skip at 64 steps:              max_abs ~ 1.3e-03   (~4× headroom)
+# The 128-step bound is inferred; re-measure before enabling on segments
+# longer than 64 steps.  Values are (max_steps, atol, rtol).
+_REFEREE_ENVELOPE: tuple[tuple[int, float, float], ...] = (
+    (32,  2e-4, 1e-4),
+    (64,  3e-4, 1e-4),
+    (128, 5e-4, 1e-4),
+)
+
 
 @dataclass(frozen=True)
 class DeltaTolerance:
@@ -109,6 +124,28 @@ def delta_tolerance_for_backend(
     if not math.isfinite(cosine) or not 0 < cosine <= 1:
         raise TextWorkError("cosine tolerance must be in (0, 1]")
     return DeltaTolerance(relative_l2, cosine)
+
+
+def referee_tolerance_for_steps(steps: int) -> dict:
+    """Return CPU-referee tolerances for a GPU-produced segment.
+
+    Looser than same-backend tolerances because a CPU fp32 replay produces
+    slightly different float32 results than a CUDA fp32 worker on the same
+    data (measured: ~1.287e-04 at 64 steps, 5× below the 1-step skip signal).
+    Raises ``TextWorkError`` for segment lengths beyond the calibrated range.
+
+    Update ``_REFEREE_ENVELOPE`` from real measurements before enabling on
+    segments longer than 64 steps.
+    """
+    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
+        raise TextWorkError("steps must be a positive integer")
+    for max_steps, atol, rtol in _REFEREE_ENVELOPE:
+        if steps <= max_steps:
+            return {"steps": steps, "atol": atol, "rtol": rtol, "supported": True}
+    raise TextWorkError(
+        f"no CPU-referee tolerance calibrated for {steps} steps: "
+        "re-run calibration before enabling referee mode on longer segments"
+    )
 
 
 class TextWorkError(ValueError):
@@ -1100,6 +1137,46 @@ def audit_worker_result(
 
 def load_evidence_file(path: str | os.PathLike[str]) -> bytes:
     return Path(path).read_bytes()
+
+
+def audit_worker_result_cpu_referee(
+    assignment: "TextWorkAssignment",
+    *,
+    evidence_bytes: bytes,
+    signed_share: "SignedShare | None" = None,
+    public_key: "HybridPublicKey | None" = None,
+    baseline_path: "str | os.PathLike[str]",
+    corpus_path: "str | os.PathLike[str]",
+    auditor_dir: "str | os.PathLike[str]",
+    result_checkpoint_path: "str | os.PathLike[str] | None" = None,
+) -> "TextWorkAudit":
+    """CPU referee replay for a result produced on any CUDA backend.
+
+    Uses ``device_override='cpu'`` and ``referee=True`` to bypass the
+    backend-fingerprint equality check, then applies the cross-backend
+    tolerance envelope calibrated from real CPU-vs-GPU measurements.
+
+    Call this when ``audit_worker_result`` raises ``BackendMismatch`` and
+    the assignment is within the calibrated segment-length range.  The
+    returned ``TextWorkAudit`` carries ``audit_mode='replayed'`` because a
+    passing CPU replay is a genuine independent verification, just on a
+    different device than the worker.
+    """
+    tol = referee_tolerance_for_steps(assignment.steps)
+    return audit_worker_result(
+        assignment,
+        evidence_bytes=evidence_bytes,
+        signed_share=signed_share,
+        public_key=public_key,
+        baseline_path=baseline_path,
+        corpus_path=corpus_path,
+        auditor_dir=auditor_dir,
+        result_checkpoint_path=result_checkpoint_path,
+        rtol=tol["rtol"],
+        atol=tol["atol"],
+        device_override="cpu",
+        referee=True,
+    )
 
 
 def write_evidence_file(path: str | os.PathLike[str], evidence: bytes) -> None:
