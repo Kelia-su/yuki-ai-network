@@ -11,7 +11,7 @@ from yuki.accounts import registration_message
 from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.native_node import NativeNode, NativeNodeError
-from yuki.replica_assignment import ReplicaAssignment
+from yuki.replica_assignment import ReplicaAssignment, verify_assignment
 from yuki.replica_http import ReplicaOperatorAPI
 from yuki.replica_protocol import MIN_REPLICA_SPOT_CHECK_RATE
 
@@ -233,6 +233,46 @@ def test_assignment_issuer_allowlist_is_enforced(tmp_path):
                 requester_key.public_key.to_bytes())
     finally:
         denied.store.close()
+
+
+def test_verify_assignment_checks_chain_network_and_suite():
+    key = HybridKeyPair.generate()
+    requester = address_commitment(
+        key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE)
+    assignment = _assignment(b"\x11" * 32, requester)
+    signature = assignment.sign(key)
+
+    verify_assignment(
+        assignment, signature, key.public_key,
+        chain_id=assignment.chain_id, network=assignment.network,
+        suite=SIGNATURE_SUITE)
+
+    with pytest.raises(ValueError, match="chain_id"):
+        verify_assignment(
+            assignment, signature, key.public_key,
+            chain_id=assignment.chain_id + 1, network=assignment.network,
+            suite=SIGNATURE_SUITE)
+    with pytest.raises(ValueError, match="network"):
+        verify_assignment(
+            assignment, signature, key.public_key,
+            chain_id=assignment.chain_id, network="other-network",
+            suite=SIGNATURE_SUITE)
+    with pytest.raises(ValueError, match="suite"):
+        verify_assignment(
+            assignment, signature, key.public_key,
+            chain_id=assignment.chain_id, network=assignment.network,
+            suite="legacy-suite")
+
+
+def test_issue_signed_assignment_rejects_foreign_chain_binding(assignment_setup):
+    node, requester_key, requester, account = assignment_setup
+    assignment = _assignment(account, requester, chain_id=7)
+    # A valid signature over an assignment for another chain must be refused
+    # with the node's expected chain id instead of being persisted.
+    with pytest.raises(Exception, match="chain_id"):
+        node.issue_signed_assignment(
+            assignment.body(), assignment.sign(requester_key),
+            requester_key.public_key.to_bytes())
 
 
 def test_operator_admission_bond_is_required(tmp_path):

@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 
+from .http_limits import limit_http_server
 from .native_node import NativeNode
 from .replica_http import MAX_BODY, ReplicaOperatorAPI
 
@@ -390,6 +391,7 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
         revoked_by_issuer: dict[str, set[int]] | None = None,
         crl_numbers: dict[str, int | None] | None = None,
         audit_log_path: str | os.PathLike[str] | None = None,
+        max_concurrent: int | None = None,
     ) -> None:
         if not isinstance(ssl_context, ssl.SSLContext):
             raise ValueError("ssl_context must be an ssl.SSLContext")
@@ -425,6 +427,11 @@ class ReplicaMTLSServer(ThreadingHTTPServer):
                 server_side=True,
                 do_handshake_on_connect=False,
             )
+            # Bound the accept path before any connection is served.  The TLS
+            # listener defers its handshake to the handler thread (see
+            # finish_request), and an overloaded accept loop closes excess
+            # connections without ever driving a handshake in place.
+            limit_http_server(self, max_concurrent=max_concurrent)
         except BaseException:
             self.server_close()
             raise
@@ -540,6 +547,7 @@ def make_replica_server(
     operator_ou: str = DEFAULT_OPERATOR_OU,
     worker_ou: str = DEFAULT_WORKER_OU,
     audit_log_path: str | os.PathLike[str] | None = None,
+    max_concurrent: int | None = None,
 ) -> ReplicaMTLSServer:
     """Create (but do not start) an mTLS-only HTTP server for ReplicaOperatorAPI."""
     if require_crl and crl_path is None:
@@ -574,4 +582,5 @@ def make_replica_server(
         revoked_by_issuer=revoked_by_issuer,
         crl_numbers=crl_numbers,
         audit_log_path=audit_log_path,
+        max_concurrent=max_concurrent,
     )

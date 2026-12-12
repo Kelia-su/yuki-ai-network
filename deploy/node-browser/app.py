@@ -5,12 +5,40 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import sqlite3
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 DEFAULT_DB = "yuki-node.db"
+BASE_DIR = Path(__file__).resolve().parent
+#: The page renders one inline style block and no script, so it can send a
+#: strict CSP itself.  Every snapshot field is escaped before it reaches HTML.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; style-src 'unsafe-inline'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+#: Bound request-line/header reads so an idle client cannot pin a worker.
+REQUEST_TIMEOUT = 15
+
+
+def _source_dir() -> Path:
+    """Find the repository ``src/`` copy or the Docker ``/app/src`` copy."""
+    candidates = []
+    override = os.environ.get("YUKI_SRC")
+    if override:
+        candidates.append(Path(override))
+    candidates.extend((BASE_DIR / "src", BASE_DIR.parents[1] / "src"))
+    for candidate in candidates:
+        if (candidate / "yuki" / "__init__.py").is_file():
+            return candidate
+    return candidates[0]
+
+
+SRC_DIR = _source_dir()
+sys.path.insert(0, str(SRC_DIR))
 
 
 def connect(path: str | Path) -> sqlite3.Connection:
@@ -28,7 +56,11 @@ def _json_default(value):
 
 
 def _dumps(value) -> bytes:
-    return json.dumps(value, sort_keys=True, default=_json_default).encode()
+    # allow_nan=False: NaN/Infinity are not valid JSON, so fail closed instead
+    # of serving a body a browser's JSON parser must reject.
+    return json.dumps(
+        value, sort_keys=True, default=_json_default, allow_nan=False
+    ).encode()
 
 
 def _one(conn, sql: str, params=()):
@@ -96,11 +128,18 @@ def _html(title: str, body: str) -> bytes:
 
 class Handler(BaseHTTPRequestHandler):
     db_path = DEFAULT_DB
+    # Bound the request line and headers; a stalled connection must not hold a
+    # worker until the process runs out of bounded handler slots.
+    timeout = REQUEST_TIMEOUT
 
     def _send(self, status: int, payload: bytes, content_type: str) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
         self.end_headers()
         self.wfile.write(payload)
 
@@ -145,9 +184,27 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
 
 
+def configure_server(server):
+    """Apply the shared bounded-transport limits to an already bound server.
+
+    ``src/yuki/http_limits.py`` is stdlib-only, so the browser gets the same
+    handler cap and retryable 503 as the node RPC even in the dependency-free
+    Docker image.
+    """
+    from yuki.http_limits import limit_http_server
+    return limit_http_server(server)
+
+
 def serve(db_path: str, host: str, port: int) -> None:
     Handler.db_path = db_path
     server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    try:
+        configure_server(server)
+    except ImportError as exc:
+        print(f"fatal: bounded HTTP transport unavailable: {exc}", file=sys.stderr)
+        server.server_close()
+        raise SystemExit(1) from None
     server.serve_forever()
 
 

@@ -12,6 +12,9 @@ import hashlib
 
 from .. import canonical, job_bundle
 from ..crypto.address import address_commitment
+from ..crypto.hybrid import HybridPublicKey
+from ..replica_beacon import SpotBeacon
+from ..replica_referee import RefereeAttestation
 from .types import Transaction
 
 UNIT = 10 ** 12
@@ -92,8 +95,12 @@ def _entry_allocation(entry: dict) -> int:
 
 def native_register_payload(public_key, *, network: str, suite: str) -> dict:
     """Build a NATIVE_REGISTER payload and its address-commitment sender."""
-    if not network or not suite:
-        raise BridgeError("network and suite must be non-empty")
+    if not isinstance(public_key, HybridPublicKey):
+        raise BridgeError("public_key must be a HybridPublicKey")
+    if not isinstance(network, str) or not network:
+        raise BridgeError("network must be a non-empty string")
+    if not isinstance(suite, str) or not suite:
+        raise BridgeError("suite must be a non-empty string")
     return {"public_key": public_key.to_bytes().hex(),
             "network": network, "suite": suite}
 
@@ -180,6 +187,12 @@ def native_replica_group_payload(public_key, *, coordinate_digest: str,
                                  network: str, suite: str,
                                  group_signature: str,
                                  bundle_digest: str | None = None) -> dict:
+    if not isinstance(public_key, HybridPublicKey):
+        raise BridgeError("public_key must be a HybridPublicKey")
+    if not isinstance(network, str) or not network:
+        raise BridgeError("network must be a non-empty string")
+    if not isinstance(suite, str) or not suite:
+        raise BridgeError("suite must be a non-empty string")
     payload = {
         "coordinate_digest": coordinate_digest,
         "assignment_id": assignment_id,
@@ -192,6 +205,77 @@ def native_replica_group_payload(public_key, *, coordinate_digest: str,
     if bundle_digest is not None:
         payload["bundle_digest"] = _hex64(bundle_digest, "bundle_digest")
     return payload
+
+
+def native_beacon_payload(beacon: SpotBeacon, *, public_key: HybridPublicKey,
+                          suite: str, signature: bytes) -> dict:
+    """Build a NATIVE_BEACON payload from a signed ``SpotBeacon`` body.
+
+    ``chain_id`` and ``network`` are copied from the signed beacon instead of
+    being supplied separately, so the transaction payload cannot claim a
+    different chain/network than the signature covers.  The ledger requires the
+    payload ``chain_id`` to equal the transaction's and, when the chain
+    configures ``native_network``, the payload network to equal it.
+    """
+    if not isinstance(beacon, SpotBeacon):
+        raise BridgeError("beacon must be a SpotBeacon")
+    if not isinstance(public_key, HybridPublicKey):
+        raise BridgeError("public_key must be a HybridPublicKey")
+    if not isinstance(suite, str) or not suite:
+        raise BridgeError("suite must be a non-empty string")
+    if not isinstance(signature, bytes) or not signature:
+        raise BridgeError("signature must be non-empty bytes")
+    return {
+        "height": beacon.height,
+        "value": beacon.value.hex(),
+        "chain_id": beacon.chain_id,
+        "network": beacon.network,
+        "suite": suite,
+        "public_key": public_key.to_bytes().hex(),
+        "beacon_signature": signature.hex(),
+    }
+
+
+def native_referee_attestation_payload(
+    attestation: RefereeAttestation,
+    *,
+    referee_public_key: HybridPublicKey,
+    suite: str,
+    signature: bytes,
+) -> dict:
+    """Build a NATIVE_REFEREE_ATTESTATION payload from a signed attestation.
+
+    The ``chain_id``/``network`` expected by the ledger live inside the signed
+    attestation body; the builder refuses a body whose ``referee`` field is not
+    the commitment of ``referee_public_key`` under that network and suite.
+    """
+    if not isinstance(attestation, RefereeAttestation):
+        raise BridgeError("attestation must be a RefereeAttestation")
+    if not isinstance(referee_public_key, HybridPublicKey):
+        raise BridgeError("referee_public_key must be a HybridPublicKey")
+    if not isinstance(suite, str) or not suite:
+        raise BridgeError("suite must be a non-empty string")
+    if not isinstance(signature, bytes) or not signature:
+        raise BridgeError("signature must be non-empty bytes")
+    expected_referee = address_commitment(
+        referee_public_key, network=attestation.network, suite=suite)
+    if expected_referee != attestation.referee:
+        raise BridgeError(
+            "referee address is not the public key/network/suite commitment")
+    return {
+        "coordinate_digest": attestation.coordinate_digest,
+        "slot": attestation.slot,
+        "evidence_digest": attestation.evidence_digest,
+        "checkpoint_sha256": attestation.checkpoint_sha256,
+        "result_digest": attestation.result_digest,
+        "passed": attestation.passed,
+        "replay_digest": attestation.replay_digest,
+        "referee_public_key": referee_public_key.to_bytes().hex(),
+        "network": attestation.network,
+        "chain_id": attestation.chain_id,
+        "suite": suite,
+        "attestation_signature": signature.hex(),
+    }
 
 
 def native_anchor_payload(export: dict) -> dict:

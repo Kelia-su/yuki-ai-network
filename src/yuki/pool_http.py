@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .crypto import HybridSignature
+from .http_limits import limit_http_server
 from .pool import (
     DuplicateWork,
     PoolError,
@@ -146,9 +147,13 @@ class PoolHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address: tuple[str, int], service: PoolService) -> None:
+    def __init__(self, address: tuple[str, int], service: PoolService, *,
+                 max_concurrent: int | None = None) -> None:
         super().__init__(address, PoolRequestHandler)
         self.service = service
+        # Same bounded accept path as the node RPC: excess connections get a
+        # retryable 503 instead of an unbounded handler thread.
+        limit_http_server(self, max_concurrent=max_concurrent)
 
 
 def make_server(
@@ -156,6 +161,7 @@ def make_server(
     *,
     host: str = "127.0.0.1",
     port: int = 0,
+    max_concurrent: int | None = None,
 ) -> PoolHTTPServer:
     """Create (but do not start) a server; ``port=0`` asks the OS for one."""
-    return PoolHTTPServer((host, port), service)
+    return PoolHTTPServer((host, port), service, max_concurrent=max_concurrent)

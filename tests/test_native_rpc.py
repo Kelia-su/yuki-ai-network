@@ -1,6 +1,7 @@
 """Exercise the real socket boundary and canonical inclusion after rollback."""
 import json
 import socket
+import ssl
 import threading
 import time
 from decimal import Decimal
@@ -12,6 +13,11 @@ import pytest
 from yuki import SIGNATURE_SUITE, canonical, units
 from yuki.accounts import TransferEnvelope, registration_message
 from yuki.crypto.hybrid import HybridKeyPair
+from yuki.http_limits import (
+    REJECT_WRITE_TIMEOUT,
+    RequestGate as TransportRequestGate,
+    _reject_overloaded,
+)
 from yuki.native_node import NativeNode
 from yuki.native_rpc import (
     DEFAULT_MAX_CONCURRENT_REQUESTS,
@@ -253,6 +259,8 @@ def test_concurrent_handler_cap_rejects_excess_with_503(tmp_path):
             excess.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
             status_line = excess.makefile("rb").readline().decode("ascii")
         assert " 503 " in status_line, status_line
+        # The rejected connection never acquired a slot: only the stalled one.
+        assert server.request_gate.in_flight == 1
         stalled.close()
         stalled = None
         deadline = time.monotonic() + 10
@@ -315,8 +323,175 @@ def test_limit_http_server_handles_a_non_socketserver_double():
         pass
 
     server = limit_http_server(FakeServer(), max_concurrent=3, queue_size=8)
+    assert isinstance(server.request_gate, TransportRequestGate)
     assert server.request_gate.max_concurrent == 3
     assert server.request_gate.in_flight == 0
     assert server.request_queue_size == 8
     with pytest.raises(ValueError):
         limit_http_server(FakeServer(), max_concurrent=1, queue_size=0)
+
+
+# -- overload rejection must never stall the accept loop -------------------
+
+
+def test_reject_write_timeout_is_short_enough_for_the_accept_loop():
+    assert 0 < REJECT_WRITE_TIMEOUT <= 0.2
+
+
+def test_overload_rejection_writes_a_retryable_503_with_a_bounded_timeout():
+    class RecordingRequest:
+        def __init__(self):
+            self.timeout = None
+            self.written = b""
+
+        def settimeout(self, value):
+            self.timeout = value
+
+        def sendall(self, data):
+            self.written = data
+
+    class RecordingServer:
+        def __init__(self):
+            self.shutdown = []
+
+        def shutdown_request(self, request):
+            self.shutdown.append(request)
+
+    request, server = RecordingRequest(), RecordingServer()
+    started = time.monotonic()
+    _reject_overloaded(server, request)
+    assert time.monotonic() - started < 1.0
+    assert request.timeout is not None
+    assert 0 < request.timeout <= 0.2
+    assert request.written.startswith(b"HTTP/1.1 503 Service Unavailable\r\n")
+    assert b"Retry-After: 2\r\n" in request.written
+    assert b"Connection: close\r\n" in request.written
+    assert b'"retry_after": 2' in request.written
+    assert server.shutdown == [request]
+
+
+def test_overload_rejection_swallows_a_stalled_or_broken_plaintext_write():
+    class StalledRequest:
+        def settimeout(self, value):
+            self.timeout = value
+
+        def sendall(self, data):
+            raise TimeoutError("peer is not reading")
+
+    class BrokenRequest:
+        def settimeout(self, value):
+            pass
+
+        def sendall(self, data):
+            raise ConnectionResetError("peer is gone")
+
+    class RecordingServer:
+        def __init__(self):
+            self.shutdown = []
+
+        def shutdown_request(self, request):
+            self.shutdown.append(request)
+
+    for request in (StalledRequest(), BrokenRequest()):
+        server = RecordingServer()
+        started = time.monotonic()
+        _reject_overloaded(server, request)  # must not raise or block
+        assert time.monotonic() - started < 1.0
+        assert server.shutdown == [request]
+
+
+def test_overload_rejection_closes_a_tls_socket_without_write_or_handshake(monkeypatch):
+    """Regression: writing here used to drive the TLS handshake on the accept loop."""
+    server_socket, client_socket = socket.socketpair()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls_request = context.wrap_socket(
+        server_socket, server_side=True, do_handshake_on_connect=False)
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError(
+            "an overloaded TLS connection must not be written to or handshaken")
+
+    monkeypatch.setattr(ssl.SSLSocket, "sendall", forbidden)
+    monkeypatch.setattr(ssl.SSLSocket, "do_handshake", forbidden)
+
+    class RecordingServer:
+        def __init__(self):
+            self.shutdown = []
+
+        def shutdown_request(self, request):
+            self.shutdown.append(request)
+            request.shutdown(socket.SHUT_WR)
+            request.close()
+
+    server = RecordingServer()
+    try:
+        started = time.monotonic()
+        _reject_overloaded(server, tls_request)
+        assert time.monotonic() - started < 1.0
+        assert calls == []
+        assert server.shutdown == [tls_request]
+        # The peer sees an immediate EOF, not a 503 and not a TLS record.
+        assert client_socket.recv(1024) == b""
+    finally:
+        client_socket.close()
+
+
+def test_overload_rejection_closes_a_dead_plaintext_socket_without_raising():
+    request_socket, peer = socket.socketpair()
+    peer.close()
+
+    class ClosingServer:
+        def shutdown_request(self, request):
+            try:
+                request.shutdown(socket.SHUT_WR)
+            finally:
+                request.close()
+
+    try:
+        started = time.monotonic()
+        _reject_overloaded(ClosingServer(), request_socket)  # must not raise
+        assert time.monotonic() - started < 1.0
+    finally:
+        try:
+            request_socket.close()
+        except OSError:
+            pass
+
+
+def test_overload_rejection_drain_is_bounded_against_a_continuous_sender():
+    """A peer that keeps sending must not extend the accept-loop budget."""
+    request_socket, peer = socket.socketpair()
+    stop = threading.Event()
+
+    def flood():
+        try:
+            while not stop.is_set():
+                peer.send(b"x" * 4096)
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=flood, daemon=True)
+    thread.start()
+
+    class ClosingServer:
+        def shutdown_request(self, request):
+            request.close()
+
+    try:
+        started = time.monotonic()
+        _reject_overloaded(ClosingServer(), request_socket)
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.0, f"the drain blocked for {elapsed:.3f}s"
+    finally:
+        stop.set()
+        try:
+            request_socket.close()
+        except OSError:
+            pass
+        try:
+            peer.close()
+        except OSError:
+            pass
+        thread.join(5)

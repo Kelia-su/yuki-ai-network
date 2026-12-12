@@ -327,3 +327,25 @@ def test_signed_share_round_trips_through_bytes():
     assert restored.share == share
     assert restored.to_bytes() == blob, "encoding must be stable"
     restored.verify(wallet.public_key)
+
+
+def test_pool_http_server_applies_bounded_transport(tmp_path):
+    from yuki.http_limits import (
+        DEFAULT_MAX_CONCURRENT_REQUESTS,
+        DEFAULT_REQUEST_QUEUE_SIZE,
+    )
+
+    pool, store = build(tmp_path)
+    server = make_server(pool, max_concurrent=3)
+    try:
+        assert server.request_gate.max_concurrent == 3
+        assert server.request_queue_size == DEFAULT_REQUEST_QUEUE_SIZE
+        assert server.request_gate.in_flight == 0
+        assert server.daemon_threads is True
+    finally:
+        server.server_close()
+    server = make_server(pool)
+    try:
+        assert server.request_gate.max_concurrent == DEFAULT_MAX_CONCURRENT_REQUESTS
+    finally:
+        server.server_close()

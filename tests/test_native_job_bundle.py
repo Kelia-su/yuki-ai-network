@@ -15,6 +15,7 @@ import pytest
 
 from yuki import SIGNATURE_SUITE, canonical
 from yuki.consensus.chain import Chain, ChainError, ChainParams, params_hash
+from yuki.consensus.ledger import Ledger
 from yuki.consensus.native_bridge import (
     BridgeError,
     native_job_bundle_payload,
@@ -396,6 +397,14 @@ def test_configured_native_network_is_enforced():
     chain.produce_block((_bundle_tx(keys[0], addresses[0], envelope, 1),),
                         timestamp=4, proposer=validators[1])
     assert bundle_digest(envelope["bundle"]) in chain.ledger.native_job_bundles
+
+
+def test_ledger_clone_preserves_native_network():
+    ledger = Ledger(native_network=NETWORK)
+    clone = ledger.clone()
+    assert clone.native_network == NETWORK
+    # An unset network is threaded through the clone unchanged as well.
+    assert Ledger().clone().native_network == ""
 
 
 def test_native_network_changes_params_hash_only_when_set():

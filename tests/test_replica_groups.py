@@ -1143,7 +1143,7 @@ def test_signed_referee_attestations_apply_threshold(tmp_path):
                     result_digest=str(slot["result_digest"]),
                     passed=True,
                     replay_digest=hashlib.sha256(b"replay").hexdigest(),
-                    referee=referee)
+                    referee=referee, chain_id=node.chain_id, network=node.network)
                 node.record_referee_attestation(
                     attestation.body(), attestation.sign(key), key.public_key.to_bytes())
         applied = node.apply_referee_attestations(assignment.coordinate_digest, threshold=2)
@@ -1170,7 +1170,8 @@ def test_referee_threshold_is_required(tmp_path):
             evidence_digest=str(slot["evidence_digest"]),
             checkpoint_sha256=str(slot["checkpoint_sha256"]),
             result_digest=str(slot["result_digest"]), passed=True,
-            replay_digest=hashlib.sha256(b"replay").hexdigest(), referee=referee)
+            replay_digest=hashlib.sha256(b"replay").hexdigest(), referee=referee,
+            chain_id=node.chain_id, network=node.network)
         node.record_referee_attestation(
             attestation.body(), attestation.sign(key), key.public_key.to_bytes())
         applied = node.apply_referee_attestations(assignment.coordinate_digest, threshold=2)
@@ -1215,7 +1216,7 @@ def test_conflicting_referee_attestations_dispute_slot(tmp_path):
                 checkpoint_sha256=str(slot["checkpoint_sha256"]),
                 result_digest=str(slot["result_digest"]), passed=passed,
                 replay_digest=hashlib.sha256(b"replay-conflict").hexdigest(),
-                referee=referee)
+                referee=referee, chain_id=node.chain_id, network=node.network)
             node.record_referee_attestation(
                 attestation.body(), attestation.sign(key), key.public_key.to_bytes())
         applied = node.apply_referee_attestations(assignment.coordinate_digest, threshold=1)
@@ -1239,7 +1240,8 @@ def test_production_requires_referee_allowlist(tmp_path, monkeypatch):
             evidence_digest=str(slot["evidence_digest"]),
             checkpoint_sha256=str(slot["checkpoint_sha256"]),
             result_digest=str(slot["result_digest"]), passed=True,
-            replay_digest=hashlib.sha256(b"replay").hexdigest(), referee=referee)
+            replay_digest=hashlib.sha256(b"replay").hexdigest(), referee=referee,
+            chain_id=node.chain_id, network=node.network)
         with pytest.raises(NativeNodeError, match="referee allowlist"):
             node.record_referee_attestation(
                 attestation.body(), attestation.sign(key), key.public_key.to_bytes())
@@ -1399,48 +1401,239 @@ def test_replica_group_accepts_128_step_policy(share_node):
 # -- hardening: referee arbitration and replica-evidence DoS -----------------
 
 
-def _disputed_referee_group(tmp_path):
-    """A revealed two-slot group in ``disputed`` state, ready for arbitration."""
+def _disputed_referee_group(tmp_path, slot_count=2):
+    """A revealed group in ``disputed`` state, ready for arbitration."""
     node = NativeNode(tmp_path / "referee-arb.db", network="yuki-testnet",
                       producer_key=HybridKeyPair.generate())
     coordinate = "a" * 64
     node.create_replica_group(
         coordinate, assignment_account=b"\x11" * 32, steps=1, settlement_day=0,
-        window_id="referee-arb", slots=_share_slots(2), total_weight=10,
+        window_id="referee-arb", slots=_share_slots(slot_count), total_weight=10,
         allow_unregistered_workers=True, require_commitment=False)
-    for index in range(2):
+    for index in range(slot_count):
         _signed_reveal(
             node, coordinate, index,
             evidence_digest=hashlib.sha256(f"evidence-{index}".encode()).hexdigest(),
             checkpoint_sha256=hashlib.sha256(b"cp" + bytes([index])).hexdigest(),
             result_digest=hashlib.sha256(b"res" + bytes([index])).hexdigest())
+    verdicts = {index: index != slot_count - 1 for index in range(slot_count)}
     assert node.record_replica_arbitration(
-        coordinate, {0: True, 1: False})["status"] == "disputed"
+        coordinate, verdicts)["status"] == "disputed"
     return node, coordinate
 
 
-def _record_referee_attestations(node, coordinate, keys):
-    """Register referee keys and record a passing attestation for every slot."""
+def _record_referee_attestations(node, coordinate, keys, *, verdicts=None):
+    """Register referee keys and record an attestation for every slot.
+
+    ``verdicts`` optionally maps a slot index to one ``passed`` flag per key.
+    Slots omitted from the mapping are attested as passed by every key.
+    """
     with node.store.read() as conn:
         slots = conn.execute(
             "SELECT slot, evidence_digest, checkpoint_sha256, result_digest "
             "FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
             (coordinate,)).fetchall()
     referees = []
-    for key in keys:
+    for index, key in enumerate(keys):
         referee = _register_worker(node, key)
         referees.append(referee)
         for slot in slots:
+            passed = bool(verdicts.get(int(slot["slot"]),
+                                       [True] * len(keys))[index]) if verdicts else True
             attestation = RefereeAttestation(
                 coordinate_digest=coordinate, slot=int(slot["slot"]),
                 evidence_digest=str(slot["evidence_digest"]),
                 checkpoint_sha256=str(slot["checkpoint_sha256"]),
-                result_digest=str(slot["result_digest"]), passed=True,
+                result_digest=str(slot["result_digest"]), passed=passed,
                 replay_digest=hashlib.sha256(b"replay-" + referee).hexdigest(),
-                referee=referee)
+                referee=referee, chain_id=node.chain_id, network=node.network)
             node.record_referee_attestation(
                 attestation.body(), attestation.sign(key), key.public_key.to_bytes())
     return referees
+
+
+def test_arbitrated_group_settles_only_accepted_slots(tmp_path):
+    treasury_key = HybridKeyPair.generate()
+    treasury = address_commitment(treasury_key.public_key, network="yuki-testnet",
+                                  suite=SIGNATURE_SUITE)
+    node = NativeNode(tmp_path / "arbitrated-settle.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate(),
+                      treasury_account=treasury)
+    coordinate = "a" * 64
+    try:
+        message = registration_message(
+            treasury_key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE,
+            activation_height=node.status()["height"])
+        node.register(treasury_key.public_key,
+                      treasury_key.sign(message, ctx=canonical.MLDSA_CTX_POP))
+        payout_keys = [HybridKeyPair.generate() for _ in range(3)]
+        accounts = []
+        for key in payout_keys:
+            message = registration_message(
+                key.public_key, network="yuki-testnet", suite=SIGNATURE_SUITE,
+                activation_height=node.status()["height"])
+            accounts.append(node.register(
+                key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP)))
+        slots = [
+            {"worker_public_key": _worker(account).public_key.to_bytes(),
+             "account": account, "backend_hash": _backend_hash(),
+             "commitment": str(index + 1) * 64}
+            for index, account in enumerate(accounts)
+        ]
+        node.create_replica_group(
+            coordinate, assignment_account=b"\x11" * 32, steps=1, settlement_day=0,
+            window_id="arbitrated-settle", slots=slots, total_weight=10,
+            allow_unregistered_workers=True, require_commitment=False)
+        for index in range(3):
+            _signed_reveal(
+                node, coordinate, index,
+                evidence_digest=hashlib.sha256(f"evidence-{index}".encode()).hexdigest(),
+                checkpoint_sha256=hashlib.sha256(b"cp" + bytes([index])).hexdigest(),
+                result_digest=hashlib.sha256(b"res" + bytes([index])).hexdigest())
+        assert node.record_replica_arbitration(
+            coordinate, {0: True, 1: True, 2: False})["status"] == "disputed"
+        keys = [HybridKeyPair.generate() for _ in range(2)]
+        _record_referee_attestations(node, coordinate, keys, verdicts={
+            0: [True, True], 1: [True, True], 2: [False, False]})
+        applied = node.apply_referee_attestations(coordinate, threshold=2)
+        assert applied["status"] == "arbitrated"
+        assert applied["referee_verified"] == 1
+        assert applied["verdicts"] == {"0": True, "1": True, "2": False}
+        with node.store.read() as conn:
+            assert [str(row["status"]) for row in conn.execute(
+                "SELECT status FROM replica_slots WHERE coordinate_digest=? "
+                "ORDER BY slot", (coordinate,))] == [
+                    "accepted", "accepted", "outlier"]
+        node.produce_block()
+        node.produce_block()
+        node.finalize_replica_group(coordinate)
+        materialized = node.materialize_replica_works(coordinate)
+        assert [work["account"] for work in materialized["works"]] == [
+            accounts[0].hex(), accounts[1].hex()]
+        # The cheater's 3-unit share is excluded instead of failing the group.
+        assert [int(work["weight"]) for work in materialized["works"]] == [4, 3]
+        node.advance_test_clock(8)
+        node.resolve_disputes(0)
+        sealed = node.seal_training_window(0, "arbitrated-settle", window_cap=10)
+        paid = {entry["account"] for entry in sealed["entries"]}
+        assert paid == {accounts[0].hex(), accounts[1].hex()}
+        with node.store.read() as conn:
+            rewards = conn.execute(
+                "SELECT account, amount FROM rewards ORDER BY account").fetchall()
+            works = conn.execute(
+                "SELECT account FROM works ORDER BY account").fetchall()
+        assert {bytes(row["account"]) for row in rewards} == {
+            accounts[0], accounts[1]}
+        assert {bytes(row["account"]) for row in works} == {
+            accounts[0], accounts[1]}
+        assert sum(Decimal(str(row["amount"])) for row in rewards) > Decimal("9")
+    finally:
+        node.store.close()
+
+
+def test_contradictory_referee_attestations_leave_slot_undecided(tmp_path):
+    node, coordinate = _disputed_referee_group(tmp_path, slot_count=3)
+    try:
+        keys = [HybridKeyPair.generate() for _ in range(2)]
+        _record_referee_attestations(node, coordinate, keys, verdicts={
+            0: [True, False], 1: [True, True], 2: [True, True]})
+        applied = node.apply_referee_attestations(coordinate, threshold=2)
+        assert applied["status"] == "disputed"
+        assert applied["referee_verified"] == 0
+        # Slot 0's eligible referees contradict each other: no final verdict.
+        assert applied["verdicts"] == {"0": False, "1": True, "2": True}
+        with node.store.read() as conn:
+            assert str(conn.execute(
+                "SELECT status FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate,)).fetchone()["status"]) == "disputed"
+            assert str(conn.execute(
+                "SELECT status FROM replica_slots WHERE coordinate_digest=? AND slot=0",
+                (coordinate,)).fetchone()["status"]) != "accepted"
+    finally:
+        node.store.close()
+
+
+def test_insufficient_referee_attestations_keep_group_disputed(tmp_path):
+    node, coordinate = _disputed_referee_group(tmp_path, slot_count=3)
+    try:
+        # One eligible attestation per slot is below threshold=2 for every slot.
+        keys = [HybridKeyPair.generate()]
+        _record_referee_attestations(node, coordinate, keys, verdicts={
+            index: [True] for index in range(3)})
+        applied = node.apply_referee_attestations(coordinate, threshold=2)
+        assert applied["status"] == "disputed"
+        assert applied["referee_verified"] == 0
+        assert applied["verdicts"] == {"0": False, "1": False, "2": False}
+        with node.store.read() as conn:
+            assert str(conn.execute(
+                "SELECT status FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate,)).fetchone()["status"]) == "disputed"
+            assert conn.execute(
+                "SELECT COUNT(*) FROM replica_slots WHERE coordinate_digest=? "
+                "AND status='accepted'", (coordinate,)).fetchone()[0] == 0
+    finally:
+        node.store.close()
+
+
+def test_unanimous_referee_failures_keep_group_disputed(tmp_path):
+    node, coordinate = _disputed_referee_group(tmp_path, slot_count=3)
+    try:
+        keys = [HybridKeyPair.generate() for _ in range(2)]
+        _record_referee_attestations(node, coordinate, keys, verdicts={
+            index: [False, False] for index in range(3)})
+        applied = node.apply_referee_attestations(coordinate, threshold=2)
+        assert applied["status"] == "disputed"
+        assert applied["referee_verified"] == 0
+        assert applied["verdicts"] == {"0": False, "1": False, "2": False}
+        with node.store.read() as conn:
+            assert str(conn.execute(
+                "SELECT status FROM replica_groups WHERE coordinate_digest=?",
+                (coordinate,)).fetchone()["status"]) == "disputed"
+            assert [str(row["status"]) for row in conn.execute(
+                "SELECT status FROM replica_slots WHERE coordinate_digest=? "
+                "ORDER BY slot", (coordinate,))] == ["outlier", "outlier", "outlier"]
+    finally:
+        node.store.close()
+
+
+def test_single_cheater_cannot_block_two_honest_replicas(tmp_path):
+    assignment, honest, tampered = _evidence(tmp_path)
+    node = NativeNode(tmp_path / "cheater-block.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    coordinate = assignment.coordinate_digest
+    accounts = [bytes([0x31 + index]) * 32 for index in range(3)]
+    try:
+        _three_slot_group(node, assignment, [honest, honest, tampered])
+        evaluated = node.evaluate_replica_group(
+            coordinate, [honest, honest, tampered])
+        assert evaluated["status"] == "disputed"
+        keys = [HybridKeyPair.generate() for _ in range(2)]
+        _record_referee_attestations(node, coordinate, keys, verdicts={
+            0: [True, True], 1: [True, True], 2: [False, False]})
+        applied = node.apply_referee_attestations(coordinate, threshold=2)
+        assert applied["status"] == "arbitrated"
+        assert applied["referee_verified"] == 1
+        with node.store.read() as conn:
+            assert [str(row["status"]) for row in conn.execute(
+                "SELECT status FROM replica_slots WHERE coordinate_digest=? "
+                "ORDER BY slot", (coordinate,))] == [
+                    "accepted", "accepted", "outlier"]
+        node.produce_block()
+        node.produce_block()
+        node.finalize_replica_group(coordinate)
+        materialized = node.materialize_replica_works(coordinate)
+        assert [work["account"] for work in materialized["works"]] == [
+            accounts[0].hex(), accounts[1].hex()]
+        with node.store.read() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM works").fetchone()[0] == 2
+            assert conn.execute(
+                "SELECT COUNT(*) FROM works WHERE account=?",
+                (accounts[2],)).fetchone()[0] == 0
+            assert conn.execute(
+                "SELECT COUNT(*) FROM rewards").fetchone()[0] == 0
+    finally:
+        node.store.close()
 
 
 def test_unauthorized_referee_attestation_does_not_block_arbitration(
@@ -1503,8 +1696,63 @@ def test_malformed_referee_attestation_is_still_rejected_at_record_time(tmp_path
     node, coordinate = _disputed_referee_group(tmp_path)
     try:
         with pytest.raises(NativeNodeError, match="invalid referee attestation"):
-            node.record_referee_attestation({"domain": "yuki-replica-referee/v1"},
+            node.record_referee_attestation({"domain": "yuki-replica-referee/v2"},
                                             b"", b"")
+        with node.store.read() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM replica_referee_attestations").fetchone()[0] == 0
+    finally:
+        node.store.close()
+
+
+def _attestation_for_first_slot(node, coordinate, *, chain_id=None, network=None):
+    """Build a signed attestation for slot 0 with optional foreign bindings."""
+    settled_network = node.network if network is None else network
+    settled_chain = node.chain_id if chain_id is None else chain_id
+    key = HybridKeyPair.generate()
+    _register_worker(node, key)
+    with node.store.read() as conn:
+        slot = conn.execute(
+            "SELECT slot, evidence_digest, checkpoint_sha256, result_digest "
+            "FROM replica_slots WHERE coordinate_digest=? ORDER BY slot LIMIT 1",
+            (coordinate,)).fetchone()
+    attestation = RefereeAttestation(
+        coordinate_digest=coordinate, slot=int(slot["slot"]),
+        evidence_digest=str(slot["evidence_digest"]),
+        checkpoint_sha256=str(slot["checkpoint_sha256"]),
+        result_digest=str(slot["result_digest"]), passed=True,
+        replay_digest=hashlib.sha256(b"replay-bindings").hexdigest(),
+        referee=address_commitment(
+            key.public_key, network=settled_network, suite=SIGNATURE_SUITE),
+        chain_id=settled_chain, network=settled_network)
+    return attestation, key
+
+
+def test_referee_attestation_chain_id_must_match_the_node(tmp_path):
+    node, coordinate = _disputed_referee_group(tmp_path)
+    try:
+        attestation, key = _attestation_for_first_slot(
+            node, coordinate, chain_id=node.chain_id + 1)
+        with pytest.raises(NativeNodeError, match="chain_id"):
+            node.record_referee_attestation(
+                attestation.body(), attestation.sign(key),
+                key.public_key.to_bytes())
+        with node.store.read() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM replica_referee_attestations").fetchone()[0] == 0
+    finally:
+        node.store.close()
+
+
+def test_referee_attestation_network_must_match_the_node(tmp_path):
+    node, coordinate = _disputed_referee_group(tmp_path)
+    try:
+        attestation, key = _attestation_for_first_slot(
+            node, coordinate, network="other-network")
+        with pytest.raises(NativeNodeError, match="network"):
+            node.record_referee_attestation(
+                attestation.body(), attestation.sign(key),
+                key.public_key.to_bytes())
         with node.store.read() as conn:
             assert conn.execute(
                 "SELECT COUNT(*) FROM replica_referee_attestations").fetchone()[0] == 0

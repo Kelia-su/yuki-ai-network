@@ -5,10 +5,14 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
-from . import canonical
+from . import SIGNATURE_SUITE, canonical
 from .crypto.hybrid import HybridKeyPair, HybridPublicKey, HybridSignature
 
-DOMAIN = "yuki-replica-referee/v1"
+#: Version 2 binds the consensus chain id and the account network into the
+#: signed body.  Version 1 bodies carried neither, so an attestation produced
+#: for one chain/network could be replayed on another; those bodies are rejected
+#: outright rather than accepted with an unverifiable default.
+DOMAIN = "yuki-replica-referee/v2"
 
 
 def _hex64(value: object, label: str) -> str:
@@ -16,6 +20,18 @@ def _hex64(value: object, label: str) -> str:
         raise ValueError(f"{label} must be 64 lowercase hex")
     if any(c not in "0123456789abcdef" for c in value):
         raise ValueError(f"{label} must be lowercase hex")
+    return value
+
+
+def _chain_id(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("chain_id must be a non-negative integer")
+    return value
+
+
+def _network(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("network must be a non-empty string")
     return value
 
 
@@ -29,6 +45,8 @@ class RefereeAttestation:
     passed: bool
     replay_digest: str
     referee: bytes
+    chain_id: int
+    network: str
 
     def __post_init__(self) -> None:
         for name in ("coordinate_digest", "evidence_digest", "checkpoint_sha256",
@@ -40,10 +58,14 @@ class RefereeAttestation:
             raise ValueError("passed must be boolean")
         if not isinstance(self.referee, bytes) or len(self.referee) != 32:
             raise ValueError("referee must be 32 bytes")
+        _chain_id(self.chain_id)
+        _network(self.network)
 
     def body(self) -> dict:
         return {
             "domain": DOMAIN,
+            "chain_id": self.chain_id,
+            "network": self.network,
             "coordinate_digest": self.coordinate_digest,
             "slot": self.slot,
             "evidence_digest": self.evidence_digest,
@@ -70,6 +92,9 @@ class RefereeAttestation:
     def from_body(cls, body: dict) -> "RefereeAttestation":
         if not isinstance(body, dict) or body.get("domain") != DOMAIN:
             raise ValueError("wrong referee attestation domain")
+        for required in ("chain_id", "network"):
+            if required not in body:
+                raise ValueError(f"referee attestation is missing {required}")
         return cls(
             coordinate_digest=str(body["coordinate_digest"]),
             slot=body["slot"],
@@ -79,6 +104,8 @@ class RefereeAttestation:
             passed=body["passed"],
             replay_digest=str(body["replay_digest"]),
             referee=bytes.fromhex(str(body["referee"])),
+            chain_id=body["chain_id"],
+            network=body["network"],
         )
 
 
@@ -87,11 +114,26 @@ def verify_attestation(
     signature: bytes,
     public_key: HybridPublicKey,
     *,
+    chain_id: int,
     network: str,
     suite: str,
 ) -> None:
     # The caller checks the active registry key; rotation invalidates a direct
     # address commitment comparison against the new key.
+    if not isinstance(attestation, RefereeAttestation):
+        raise ValueError("attestation must be a RefereeAttestation")
+    expected_chain_id = _chain_id(chain_id)
+    if attestation.chain_id != expected_chain_id:
+        raise ValueError(
+            "referee attestation chain_id does not match the expected chain: "
+            f"{attestation.chain_id} != {expected_chain_id}")
+    expected_network = _network(network)
+    if attestation.network != expected_network:
+        raise ValueError(
+            "referee attestation network does not match the expected network: "
+            f"{attestation.network!r} != {expected_network!r}")
+    if suite != SIGNATURE_SUITE:
+        raise ValueError(f"unsupported signature suite: {suite!r}")
     canonical.verify(
         public_key,
         attestation.signing_message(),

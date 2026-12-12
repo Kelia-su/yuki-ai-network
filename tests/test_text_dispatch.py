@@ -774,6 +774,25 @@ def test_failed_result_signature_leaves_database_unchanged(tmp_path, fixture):
         stop(context)
 
 
+def test_banned_worker_cannot_submit_a_local_unsigned_result(tmp_path, fixture):
+    """The loopback legacy path has no signed pre-check, so submit() must recheck."""
+    context = setup(tmp_path, fixture)  # loopback legacy: unsigned body reaches submit()
+    try:
+        context.node.ban_account(fixture.wallet.address(), "test ban")
+        before = _db_fingerprint(context.node)
+        with pytest.raises(HTTPError) as rejected:
+            post(context.url, fixture.payload)
+        assert rejected.value.code == 403
+        assert "banned" in rejected.value.read().decode("utf-8")
+        assert _db_fingerprint(context.node) == before
+        assert context.node.status()["works"] == 0
+        # Lifting the ban makes the same unsigned upload valid again.
+        context.node.unban_account(fixture.wallet.address())
+        assert post(context.url, fixture.payload)["status"] == "audited_pass"
+    finally:
+        stop(context)
+
+
 def test_one_result_upload_per_account_at_a_time(tmp_path, fixture, body_reads):
     context = setup(tmp_path, fixture, require_result_auth=True)
     limits = context.server.limits

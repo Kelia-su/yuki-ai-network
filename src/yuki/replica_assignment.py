@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
-from . import CHAIN_ID, canonical
+from . import CHAIN_ID, SIGNATURE_SUITE, canonical
 from .crypto.hybrid import HybridKeyPair, HybridPublicKey, HybridSignature
 
 DOMAIN = "yuki-replica-assignment/v1"
@@ -142,11 +142,28 @@ def verify_assignment(
     signature: bytes,
     public_key: HybridPublicKey,
     *,
+    chain_id: int,
     network: str,
     suite: str,
 ) -> None:
     # The caller must ensure public_key is the active registry key for the account;
     # after key rotation the account address is no longer the new key's commitment.
+    if not isinstance(assignment, ReplicaAssignment):
+        raise ValueError("assignment must be a ReplicaAssignment")
+    if isinstance(chain_id, bool) or not isinstance(chain_id, int) or chain_id < 0:
+        raise ValueError("expected chain_id must be a non-negative integer")
+    if assignment.chain_id != chain_id:
+        raise ValueError(
+            "assignment chain_id does not match the expected chain: "
+            f"{assignment.chain_id} != {chain_id}")
+    if not isinstance(network, str) or not network:
+        raise ValueError("expected network must be a non-empty string")
+    if assignment.network != network:
+        raise ValueError(
+            "assignment network does not match the expected network: "
+            f"{assignment.network!r} != {network!r}")
+    if suite != SIGNATURE_SUITE:
+        raise ValueError(f"unsupported signature suite: {suite!r}")
     canonical.verify(
         public_key,
         assignment.signing_message(),

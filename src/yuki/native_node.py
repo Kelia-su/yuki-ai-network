@@ -1573,7 +1573,8 @@ class NativeNode:
         try:
             verify_assignment(
                 assignment, signature, HybridPublicKey.from_bytes(requester_public_key),
-                network=self.network, suite=SIGNATURE_SUITE)
+                chain_id=self.chain_id, network=self.network,
+                suite=SIGNATURE_SUITE)
         except Exception as exc:  # noqa: BLE001 - auth failure is a refusal
             raise NativeNodeError(f"assignment signature rejected: {exc}") from exc
         with self.store.transaction() as conn:
@@ -1952,7 +1953,8 @@ class NativeNode:
                 verify_assignment(
                     assignment, bytes(row["signature"]),
                     registry.account(assignment.requester).public_key,
-                    network=self.network, suite=SIGNATURE_SUITE)
+                    chain_id=self.chain_id, network=self.network,
+                    suite=SIGNATURE_SUITE)
             except Exception as exc:  # noqa: BLE001
                 raise NativeNodeError(f"assignment verification failed: {exc}") from exc
             issue_block = conn.execute(
@@ -2608,7 +2610,7 @@ class NativeNode:
             checkpoint_sha256=str(slot_row["checkpoint_sha256"]),
             result_digest=str(slot_row["result_digest"]),
             passed=bool(audit.passed), replay_digest=str(audit.audit_digest),
-            referee=referee)
+            referee=referee, chain_id=self.chain_id, network=self.network)
         return self.record_referee_attestation(
             attestation.body(), attestation.sign(self.referee_key),
             self.referee_key.public_key.to_bytes())
@@ -2649,11 +2651,18 @@ class NativeNode:
             raise NativeNodeError(f"invalid referee attestation: {exc}") from exc
         if not isinstance(signature, bytes) or not isinstance(referee_public_key, bytes):
             raise NativeNodeError("referee signature/key must be bytes")
+        if attestation.chain_id != self.chain_id:
+            raise NativeNodeError(
+                "referee attestation chain_id does not match this node")
+        if attestation.network != self.network:
+            raise NativeNodeError(
+                "referee attestation network does not match this node")
         try:
             verify_attestation(
                 attestation, signature,
                 HybridPublicKey.from_bytes(referee_public_key),
-                network=self.network, suite=SIGNATURE_SUITE)
+                chain_id=self.chain_id, network=self.network,
+                suite=SIGNATURE_SUITE)
         except Exception as exc:  # noqa: BLE001
             raise NativeNodeError(f"referee signature rejected: {exc}") from exc
         with self.store.transaction() as conn:
@@ -2736,7 +2745,16 @@ class NativeNode:
 
     def apply_referee_attestations(self, coordinate_digest: str, *,
                                    threshold: int = 2) -> dict:
-        """Apply per-slot referee attestations with a distinct-referee threshold."""
+        """Apply per-slot referee attestations with a distinct-referee threshold.
+
+        A slot has a final verdict only when at least ``threshold`` distinct
+        eligible referees attested and every one of those attestations agrees.
+        Contradictory or too-few attestations leave the slot undecided.  The
+        group is ``arbitrated`` only when every slot is decided and at least one
+        slot passed; a decided failure marks that slot ``outlier`` and excludes
+        it from settlement materialization, so a single bad replica cannot keep
+        the honest replicas disputed forever.
+        """
         if type(threshold) is not int or threshold < 1:
             raise NativeNodeError("referee threshold must be positive")
         self.store.sync()
@@ -2760,8 +2778,9 @@ class NativeNode:
             slots = conn.execute(
                 "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
                 (coordinate_digest,)).fetchall()
-            accepted_all = True
             verdicts = {}
+            undecided = False
+            any_passed = False
             for slot in slots:
                 attestations = conn.execute(
                     "SELECT referee, passed FROM replica_referee_attestations "
@@ -2779,33 +2798,46 @@ class NativeNode:
                     ]
                 else:
                     eligible = attestations
-                passed_count = len({
-                    bytes(row["referee"]) for row in eligible
-                    if int(row["passed"]) == 1})
-                passed_values = {bool(int(row["passed"])) for row in eligible}
-                if passed_count < threshold or passed_values != {True}:
-                    accepted_all = False
-                    verdicts[str(slot["slot"])] = False
+                votes: dict[bytes, bool] = {
+                    bytes(row["referee"]): bool(int(row["passed"]))
+                    for row in eligible}
+                # A slot is decided only when the distinct eligible referees that
+                # meet the threshold are unanimous.  A contradictory or too-small
+                # set of attestations leaves the slot undecided instead of being
+                # treated as a failure: a single conflicting referee must not be
+                # able to deny a threshold pass.
+                final = None
+                if len(votes) >= threshold and len(set(votes.values())) == 1:
+                    final = next(iter(votes.values()))
+                key = str(slot["slot"])
+                if final is None:
+                    undecided = True
+                    verdicts[key] = False
                 else:
-                    verdicts[str(slot["slot"])] = True
+                    verdicts[key] = final
+                    any_passed = any_passed or final
                 conn.execute(
                     "UPDATE replica_slots SET status=? WHERE coordinate_digest=? AND slot=?",
-                    ("accepted" if verdicts[str(slot["slot"])] else "outlier",
+                    ("accepted" if final else "outlier",
                      coordinate_digest, int(slot["slot"])))
-            status = "arbitrated" if accepted_all else "disputed"
+            # The group settles only when every slot reached a final verdict and
+            # at least one of them passed.  Outlier slots stay ``outlier`` and are
+            # excluded by ``materialize_replica_works``.
+            arbitrated = not undecided and any_passed
+            status = "arbitrated" if arbitrated else "disputed"
             state = conn.execute("SELECT height FROM node_state WHERE id=1").fetchone()
             height = 0 if state is None else int(state["height"])
             conn.execute(
                 "UPDATE replica_groups SET status=?, verdict_json=?, referee_verified=? "
                 "WHERE coordinate_digest=?",
                 (status, json.dumps({"referee": True, "verdicts": verdicts}, sort_keys=True),
-                 int(accepted_all), coordinate_digest))
-            if accepted_all:
+                 int(arbitrated), coordinate_digest))
+            if arbitrated:
                 conn.execute(
                     "UPDATE replica_groups SET accepted_height=COALESCE(accepted_height, ?) "
                     "WHERE coordinate_digest=?", (height, coordinate_digest))
             return {"coordinate_digest": coordinate_digest, "status": status,
-                    "referee_verified": int(accepted_all), "verdicts": verdicts}
+                    "referee_verified": int(arbitrated), "verdicts": verdicts}
 
     def record_replica_arbitration(self, coordinate_digest: str,
                                    verdicts: dict[int, bool]) -> dict:
@@ -3185,14 +3217,27 @@ class NativeNode:
             slots = conn.execute(
                 "SELECT * FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
                 (coordinate_digest,)).fetchall()
-            if any(str(slot["status"]) != "accepted" for slot in slots):
+            # A disputed group that referees resolved may contain decided
+            # outliers.  Only accepted slots become works, so an outlier is never
+            # paid; it stays ``outlier`` and its operator bond stays slashable
+            # instead of keeping the honest replicas from settling.
+            if str(group["status"]) == "arbitrated":
+                if any(str(slot["status"]) not in ("accepted", "outlier")
+                       for slot in slots):
+                    raise NativeNodeError(
+                        "arbitrated replica group has undecided slots")
+            elif any(str(slot["status"]) != "accepted" for slot in slots):
                 raise NativeNodeError("all replica slots must be accepted")
-            self._verify_replica_workers(conn, group, slots)
+            accepted = [slot for slot in slots
+                        if str(slot["status"]) == "accepted"]
+            self._verify_replica_workers(conn, group, accepted)
             total = sum(int(slot["share_weight"]) for slot in slots)
             if total != int(group["total_weight"]):
                 raise NativeNodeError("replica share weights do not sum to total_weight")
+            if not any(int(slot["share_weight"]) > 0 for slot in accepted):
+                raise NativeNodeError("replica group has no payable accepted slot")
             created = []
-            for slot in slots:
+            for slot in accepted:
                 share = int(slot["share_weight"])
                 if share <= 0:
                     continue

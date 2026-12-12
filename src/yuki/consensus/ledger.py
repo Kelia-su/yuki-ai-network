@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Iterable, Mapping
 from urllib.parse import urlsplit
 
-from .. import canonical, job_bundle, merkle
+from .. import SIGNATURE_SUITE, canonical, job_bundle, merkle
 from ..crypto.address import address_commitment
 from ..datafetch import MAX_SLICE_BYTES
 from ..replica_beacon import SpotBeacon, verify_beacon
@@ -70,6 +70,20 @@ def _lower_hex(value, field_name: str) -> str:
     if len(value) % 2 or any(char not in _HEX_LOWER for char in value):
         raise LedgerError(
             f"{field_name} must be lowercase hex with an even number of characters")
+    return value
+
+
+def _payload_chain_id(value, field_name: str = "chain_id") -> int:
+    """Validate a payload chain id that must equal the transaction chain id."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise LedgerError(f"{field_name} must be a non-negative integer")
+    return value
+
+
+def _payload_text(value, field_name: str) -> str:
+    """Validate a non-empty string payload field used in signed bindings."""
+    if not isinstance(value, str) or not value:
+        raise LedgerError(f"{field_name} must be a non-empty string")
     return value
 
 
@@ -782,13 +796,13 @@ class Ledger:
             required = {"coordinate_digest", "slot", "evidence_digest",
                         "checkpoint_sha256", "result_digest", "passed",
                         "replay_digest", "referee_public_key", "network",
-                        "suite", "attestation_signature"}
+                        "chain_id", "suite", "attestation_signature"}
             if set(payload) != required:
                 raise LedgerError(
                     "NATIVE_REFEREE_ATTESTATION requires coordinate_digest,"
                     "slot,evidence_digest,checkpoint_sha256,result_digest,"
-                    "passed,replay_digest,referee_public_key,network,suite,"
-                    "attestation_signature")
+                    "passed,replay_digest,referee_public_key,network,chain_id,"
+                    "suite,attestation_signature")
             coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
             if coordinate in self.native_replica_finalized:
                 raise LedgerError("replica group is already finalized")
@@ -799,22 +813,31 @@ class Ledger:
             if (isinstance(slot, bool) or not isinstance(slot, int)
                     or not 0 <= slot < len(group["replicas"])):
                 raise LedgerError("referee slot is out of range")
+            network = _payload_text(payload["network"], "referee network")
+            suite = _payload_text(payload["suite"], "referee suite")
+            attestation_chain_id = _payload_chain_id(
+                payload["chain_id"], "referee chain_id")
+            if attestation_chain_id != tx.chain_id:
+                raise LedgerError("referee chain_id mismatch")
+            if self.native_network and network != self.native_network:
+                raise LedgerError(
+                    "referee network does not match the native network")
             try:
                 public_key = HybridPublicKey.from_bytes(
                     bytes.fromhex(str(payload["referee_public_key"])))
-                attestation = RefereeAttestation.from_body({
-                    "domain": "yuki-replica-referee/v1",
-                    "coordinate_digest": coordinate,
-                    "slot": slot,
-                    "evidence_digest": str(payload["evidence_digest"]),
-                    "checkpoint_sha256": str(payload["checkpoint_sha256"]),
-                    "result_digest": str(payload["result_digest"]),
-                    "passed": payload["passed"],
-                    "replay_digest": str(payload["replay_digest"]),
-                    "referee": address_commitment(
-                        public_key, network=str(payload["network"]),
-                        suite=str(payload["suite"])).hex(),
-                })
+                attestation = RefereeAttestation(
+                    coordinate_digest=coordinate,
+                    slot=slot,
+                    evidence_digest=str(payload["evidence_digest"]),
+                    checkpoint_sha256=str(payload["checkpoint_sha256"]),
+                    result_digest=str(payload["result_digest"]),
+                    passed=payload["passed"],
+                    replay_digest=str(payload["replay_digest"]),
+                    referee=address_commitment(
+                        public_key, network=network, suite=suite),
+                    chain_id=attestation_chain_id,
+                    network=network,
+                )
             except (KeyError, TypeError, ValueError) as exc:
                 raise LedgerError("invalid referee attestation payload") from exc
             referee = attestation.referee.hex()
@@ -839,8 +862,8 @@ class Ledger:
             try:
                 verify_attestation(
                     attestation, bytes.fromhex(str(payload["attestation_signature"])),
-                    public_key, network=str(payload["network"]),
-                    suite=str(payload["suite"]))
+                    public_key, chain_id=tx.chain_id,
+                    network=self.native_network or network, suite=suite)
             except Exception as exc:  # noqa: BLE001
                 raise LedgerError(f"invalid referee signature: {exc}") from exc
             if not tx.signature:
@@ -1151,6 +1174,14 @@ class Ledger:
             for replica in cleaned:
                 if replica not in self.accounts:
                     raise LedgerError("replica account does not exist")
+            network = _payload_text(payload["network"], "replica group network")
+            suite = _payload_text(payload["suite"], "replica group suite")
+            if suite != SIGNATURE_SUITE:
+                raise LedgerError(
+                    "replica group suite is not the supported signature suite")
+            if self.native_network and network != self.native_network:
+                raise LedgerError(
+                    "replica group network does not match the native network")
             sender = _account(tx.sender, "sender")
             try:
                 public_key = HybridPublicKey.from_bytes(
@@ -1158,8 +1189,7 @@ class Ledger:
             except (TypeError, ValueError) as exc:
                 raise LedgerError("invalid requester_public_key") from exc
             expected = address_commitment(
-                public_key, network=str(payload["network"]),
-                suite=str(payload["suite"])).hex()
+                public_key, network=network, suite=suite).hex()
             if expected != sender:
                 raise LedgerError("requester address does not match public key")
             account = self.accounts.get(sender)
@@ -1215,23 +1245,28 @@ class Ledger:
                     "NATIVE_BEACON requires height,value,chain_id,network,"
                     "suite,public_key,beacon_signature")
             sender = _account(tx.sender, "sender")
-            if int(payload["chain_id"]) != tx.chain_id:
+            beacon_chain_id = _payload_chain_id(payload["chain_id"], "beacon chain_id")
+            if beacon_chain_id != tx.chain_id:
                 raise LedgerError("beacon chain_id mismatch")
+            network = _payload_text(payload["network"], "beacon network")
+            suite = _payload_text(payload["suite"], "beacon suite")
+            if self.native_network and network != self.native_network:
+                raise LedgerError(
+                    "beacon network does not match the native network")
             try:
                 beacon = SpotBeacon.from_body({
                     "domain": "yuki-spot-beacon/v1",
                     "height": int(payload["height"]),
                     "value": str(payload["value"]),
-                    "chain_id": int(payload["chain_id"]),
-                    "network": str(payload["network"]),
+                    "chain_id": beacon_chain_id,
+                    "network": network,
                 })
                 public_key = HybridPublicKey.from_bytes(
                     bytes.fromhex(str(payload["public_key"])))
             except (KeyError, TypeError, ValueError) as exc:
                 raise LedgerError("invalid native beacon payload") from exc
             expected = address_commitment(
-                public_key, network=beacon.network,
-                suite=str(payload["suite"])).hex()
+                public_key, network=beacon.network, suite=suite).hex()
             if (self.native_beacon_operator
                     and expected != self.native_beacon_operator):
                 raise LedgerError("beacon operator is not allowlisted")
@@ -1273,6 +1308,9 @@ class Ledger:
                 raise LedgerError("network must be a non-empty string")
             if not isinstance(payload["suite"], str) or not payload["suite"]:
                 raise LedgerError("suite must be a non-empty string")
+            if self.native_network and payload["network"] != self.native_network:
+                raise LedgerError(
+                    "registration network does not match the native network")
             try:
                 expected = address_commitment(
                     public_key, network=payload["network"],

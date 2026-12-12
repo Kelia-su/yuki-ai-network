@@ -722,6 +722,12 @@ class TextCoordinator:
                     raise LookupError("unknown fixed assignment")
                 row = dict(row)
             assignment = assignment_from_dict(json.loads(row["descriptor"]))
+            # The authenticated HTTP path checks the ban before the body is
+            # read; the loopback legacy path reaches submit() without that
+            # pre-check, so a banned account must not get its result replayed
+            # and recorded here either.
+            if self.node.is_banned(assignment.account):
+                raise DispatchAuthError("worker account is banned from submitting work")
             with self.node.store.read() as conn:
                 _, registry = self.node._load(conn)
                 if registry.is_revoked(assignment.account):

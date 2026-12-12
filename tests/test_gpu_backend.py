@@ -10,13 +10,16 @@ import hashlib
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
 
-from yuki import SIGNATURE_SUITE, text_lm, text_work
+from yuki import SIGNATURE_SUITE, canonical, text_lm, text_work
 from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
+
+_MISSING = object()
 
 
 def _config(precision="float64"):
@@ -48,6 +51,43 @@ def _build(tmp_path, *, device="cpu", precision="float64"):
         baseline_weights_digest=str(loaded.payload["weights_digest"]),
         start_step=1, end_step=2, device=device)
     return assignment, corpus_path, baseline_path, key
+
+
+def _fake_evidence(assignment, *, backend=_MISSING) -> bytes:
+    """A syntactically valid evidence file; the backend guard runs before replay."""
+    header = {
+        "format": text_work.FORMAT_EVIDENCE,
+        "version": 1,
+        "domain": "yuki-text-work-evidence/v1",
+        "assignment_digest": assignment.digest,
+        "coordinate_digest": assignment.coordinate_digest,
+        "task_id": assignment.task_id,
+        "account": assignment.account.hex(),
+        "work_unit_id": assignment.work_unit_id,
+        "config_digest": assignment.config.digest(),
+        "corpus_sha256": assignment.corpus_sha256,
+        "baseline_file_sha256": assignment.baseline_file_sha256,
+        "baseline_weights_digest": assignment.baseline_weights_digest,
+        "start_step": assignment.start_step,
+        "end_step": assignment.end_step,
+        "steps": assignment.steps,
+        "batch": assignment.config.batch,
+        "context": assignment.config.context,
+        "work_units": assignment.work_units,
+        "optimizer": assignment.optimizer,
+        "precision": assignment.config.precision,
+        "device": assignment.device,
+        "mode": text_work.AUDIT_MODE,
+        "result_checkpoint_sha256": "a" * 64,
+        "losses": [],
+        "tensors": [{"name": "dummy", "shape": [1], "dtype": "<f8"}],
+    }
+    if backend is not _MISSING:
+        header["backend"] = backend
+    header_bytes = canonical.canonical_json(header)
+    return b"".join([
+        text_work.EVIDENCE_MAGIC, len(header_bytes).to_bytes(4, "big"),
+        header_bytes, np.zeros(1, dtype="<f8").tobytes()])
 
 
 def _rewrite_header(raw: bytes, header: dict, tail_start: int) -> bytes:
@@ -147,3 +187,57 @@ def test_auditor_that_cannot_run_the_backend_refuses_clearly(tmp_path, monkeypat
             public_key=key.public_key, baseline_path=baseline_path,
             corpus_path=corpus_path, auditor_dir=tmp_path / "audit",
             result_checkpoint_path=worker.checkpoint_path)
+
+
+@pytest.mark.parametrize("backend", ["cuda", 7, ["cuda"], ["device", "cuda"]])
+def test_non_dict_backend_identity_is_a_refusal_not_a_type_error(tmp_path, backend):
+    assignment, corpus_path, baseline_path, _ = _build(tmp_path)
+    evidence = _fake_evidence(assignment, backend=backend)
+    with pytest.raises(text_work.TextWorkError, match="malformed backend"):
+        text_work.audit_worker_result(
+            assignment, evidence_bytes=evidence, signed_share=None,
+            public_key=None, verify_share=False,
+            baseline_path=baseline_path, corpus_path=corpus_path,
+            auditor_dir=tmp_path / "audit-malformed")
+
+
+@pytest.mark.parametrize("backend", [_MISSING, None])
+def test_cuda_assignment_without_recorded_backend_is_rejected(tmp_path, backend):
+    # A CPU-only host cannot produce cuda evidence, but the refusal must not
+    # depend on that: no recorded identity cannot prove a cuda replay is valid.
+    assignment, corpus_path, baseline_path, _ = _build(
+        tmp_path, device="cuda", precision="float32")
+    evidence = _fake_evidence(assignment, backend=backend)
+    with pytest.raises(text_work.BackendMismatch, match="no recorded backend"):
+        text_work.audit_worker_result(
+            assignment, evidence_bytes=evidence, signed_share=None,
+            public_key=None, verify_share=False,
+            baseline_path=baseline_path, corpus_path=corpus_path,
+            auditor_dir=tmp_path / "audit-cuda-legacy")
+
+
+@pytest.mark.parametrize("backend", [_MISSING, None])
+def test_cpu_assignment_without_recorded_backend_keeps_the_legacy_fallback(
+        tmp_path, backend, monkeypatch):
+    assignment, corpus_path, baseline_path, _ = _build(tmp_path)
+    evidence = _fake_evidence(assignment, backend=backend)
+    probes = []
+
+    def probe(device):
+        probes.append(device)
+        # A fingerprint that could never equal the recorded legacy marker: the
+        # legacy path must only prove the CPU backend is available, not compare.
+        return {"device": "cpu", "platform": "probe"}
+
+    monkeypatch.setattr(text_lm, "backend_fingerprint", probe)
+    audit = text_work.audit_worker_result(
+        assignment, evidence_bytes=evidence, signed_share=None,
+        public_key=None, verify_share=False,
+        baseline_path=baseline_path, corpus_path=corpus_path,
+        auditor_dir=tmp_path / "audit-cpu-legacy")
+    # The backend guard accepted the legacy evidence; the audit itself fails for
+    # the unrelated reason that no worker result checkpoint was supplied.
+    assert probes == ["cpu"]
+    assert audit.passed is False
+    assert "checkpoint" in audit.reason
+

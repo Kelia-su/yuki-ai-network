@@ -13,6 +13,7 @@ background threads doing work.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -21,7 +22,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
-SRC_DIR = Path(os.environ.get("YUKI_SRC", str(BASE_DIR / "src")))
+
+
+def _source_dir() -> Path:
+    """Find the shipped ``src/`` copy (pack.sh) or the repository checkout."""
+    candidates = []
+    override = os.environ.get("YUKI_SRC")
+    if override:
+        candidates.append(Path(override))
+    candidates.extend((BASE_DIR / "src", BASE_DIR.parents[1] / "src"))
+    for candidate in candidates:
+        if (candidate / "yuki" / "__init__.py").is_file():
+            return candidate
+    return candidates[0]
+
+
+SRC_DIR = _source_dir()
 SNAPSHOT = Path(os.environ.get("YUKI_SNAPSHOT", str(BASE_DIR / "snapshot.json")))
 sys.path.insert(0, str(SRC_DIR))
 
@@ -29,6 +45,15 @@ HOST = os.environ.get("YUKI_WEB_HOST", "127.0.0.1")
 PORT = int(os.environ.get("YUKI_WEB_PORT", "8010"))
 
 TABLE_7_MONTHS = (1, 3, 6, 12, 24, 36, 60, 120, 150, 181)
+
+#: The page uses one inline style block and no script at all, so the dashboard
+#: itself can send a strict CSP even if a reverse proxy ever forgets to.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+#: Bound request-line/header reads so an idle client cannot pin a worker.
+REQUEST_TIMEOUT = 15
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +231,22 @@ def esc(value: object) -> str:
     )
 
 
+def _as_int(value: object, default: int = 0) -> int:
+    """Best-effort integer from snapshot JSON; the page must never crash on it."""
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _as_float(value: object, default: float = 0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
+
+
 TRAINING_TEMPLATE = """
 <h2>训练监控（本地实测）</h2>
 <p class="sub">真实梯度下降：词表 32 / 上下文 4 / 隐层 24 的 softmax 语言模型，两个 worker 各训练 {steps} 步、共 {tokens} 个有效 token，
@@ -220,25 +261,32 @@ TRAINING_TEMPLATE = """
 
 
 def training_html(training: dict) -> str:
+    """Render the optional training panel from snapshot JSON, fully escaped."""
+    if not isinstance(training, dict):
+        return ""
+    workers = training.get("workers")
+    if not isinstance(workers, list) or not workers or not isinstance(workers[0], dict):
+        return ""
     rows = "".join(
         "<tr><td class=num>{}</td><td class=num>{}</td><td class=num>{}</td>"
         "<td class=num>{:.3f} &rarr; {:.3f}</td><td class=num>{:.3f}</td></tr>".format(
-            esc(str(worker["worker"])),
-            int(worker["steps"]),
-            int(worker["tokens"]),
-            float(worker["first_loss"]),
-            float(worker["last_loss"]),
-            float(worker["val_loss"]),
+            esc(worker.get("worker", "")),
+            _as_int(worker.get("steps")),
+            _as_int(worker.get("tokens")),
+            _as_float(worker.get("first_loss")),
+            _as_float(worker.get("last_loss")),
+            _as_float(worker.get("val_loss")),
         )
-        for worker in training["workers"]
+        for worker in workers
+        if isinstance(worker, dict)
     )
     return TRAINING_TEMPLATE.format(
-        steps=training["workers"][0]["steps"],
-        tokens=training["total_tokens"],
+        steps=esc(_as_int(workers[0].get("steps"))),
+        tokens=esc(_as_int(training.get("total_tokens"))),
         rows=rows,
-        averaged=training["averaged_val_loss"],
-        verified="<span class=ok>通过</span>" if training["verified"] else "<span class=bad>失败</span>",
-        config_digest=esc(str(training["workers"][0]["config_digest"])[:32]) + "...",
+        averaged=_as_float(training.get("averaged_val_loss")),
+        verified="<span class=ok>通过</span>" if training.get("verified") else "<span class=bad>失败</span>",
+        config_digest=esc(str(workers[0].get("config_digest", ""))[:32]) + "...",
     )
 
 
@@ -253,21 +301,28 @@ def render(state: dict) -> str:
     )
 
     schedule_rows = "\n".join(
-        "<tr><td class=num>{month}</td><td class=num>{daily}</td>"
-        "<td class=num>{monthly}</td><td class=num>{cumulative}</td></tr>".format(**row)
+        "<tr><td class=num>{}</td><td class=num>{}</td>"
+        "<td class=num>{}</td><td class=num>{}</td></tr>".format(
+            esc(row.get("month", "")),
+            esc(row.get("daily", "")),
+            esc(row.get("monthly", "")),
+            esc(row.get("cumulative", "")),
+        )
         for row in state["schedule"]
+        if isinstance(row, dict)
     )
 
     entry_rows = "\n".join(
-        "<tr><td class=mono>{account}</td><td class=num>{weight}</td><td class=num>{share}</td>"
-        "<td class=num>{allocation}</td><td class=num>{proof}</td></tr>".format(
-            account=esc(entry["account"]),
-            weight=esc(entry["weight"]),
-            share=esc(entry["share"]),
-            allocation=esc(entry["allocation"]),
-            proof="<span class=ok>通过</span>" if entry["proof_ok"] else "<span class=bad>失败</span>",
+        "<tr><td class=mono>{}</td><td class=num>{}</td><td class=num>{}</td>"
+        "<td class=num>{}</td><td class=num>{}</td></tr>".format(
+            esc(entry.get("account", "")),
+            esc(entry.get("weight", "")),
+            esc(entry.get("share", "")),
+            esc(entry.get("allocation", "")),
+            "<span class=ok>通过</span>" if entry.get("proof_ok") else "<span class=bad>失败</span>",
         )
         for entry in settlement["entries"]
+        if isinstance(entry, dict)
     )
 
     error_block = ""
@@ -328,7 +383,7 @@ def render(state: dict) -> str:
   摘要可重算：{"<span class=ok>是</span>" if settlement["digest_ok"] else "<span class=bad>否</span>"}
   · 证明只证明「包含于该根」，不证明训练真实发生或分配公平。</p>
 
-  {training_html(state["training"]) if state.get("training") else ""}
+  {training_html(state["training"]) if isinstance(state.get("training"), dict) else ""}
 
   <h2>站点页面状态（§22）</h2>
   <ul class="pages">
@@ -359,6 +414,9 @@ def render(state: dict) -> str:
 class Handler(BaseHTTPRequestHandler):
     server_version = "yuki-web/0.1"
     sys_version = ""
+    # Bound the request line and headers; an idle client must not pin a worker
+    # until the process runs out of bounded handler slots.
+    timeout = REQUEST_TIMEOUT
 
     def _send(self, code: int, body: bytes, content_type: str, *, cache: str = "no-store") -> None:
         self.send_response(code)
@@ -366,6 +424,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -377,7 +437,14 @@ class Handler(BaseHTTPRequestHandler):
                 body = render(self.server.state).encode("utf-8")  # type: ignore[attr-defined]
                 self._send(200, body, "text/html; charset=utf-8")
             elif path == "/api/state":
-                body = json.dumps(self.server.state, ensure_ascii=False, indent=2).encode("utf-8")  # type: ignore[attr-defined]
+                # allow_nan=False keeps the JSON valid even if a hand-edited
+                # snapshot carried NaN/Infinity; the outer handler fails closed.
+                body = json.dumps(
+                    self.server.state,  # type: ignore[attr-defined]
+                    ensure_ascii=False,
+                    indent=2,
+                    allow_nan=False,
+                ).encode("utf-8")
                 self._send(200, body, "application/json; charset=utf-8")
             elif path == "/healthz":
                 self._send(200, b"ok\n", "text/plain; charset=utf-8")
@@ -394,6 +461,17 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
 
+def configure_server(server):
+    """Apply the shared bounded-transport limits to an already bound server.
+
+    The helper is stdlib-only and shipped as ``src/yuki/http_limits.py``; the
+    import is local so a snapshot-only dashboard still starts when the src copy
+    is present but the full prototype dependencies are not.
+    """
+    from yuki.http_limits import limit_http_server
+    return limit_http_server(server)
+
+
 def main() -> int:
     started = time.time()
     try:
@@ -404,6 +482,12 @@ def main() -> int:
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
     server.state = state  # type: ignore[attr-defined]
+    try:
+        configure_server(server)
+    except ImportError as exc:
+        print(f"fatal: bounded HTTP transport unavailable: {exc}", file=sys.stderr)
+        server.server_close()
+        return 1
     print(
         f"yuki-web listening on http://{HOST}:{PORT} "
         f"(mode={state['mode']}, built in {time.time() - started:.2f}s)",

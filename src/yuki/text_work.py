@@ -894,26 +894,48 @@ def audit_worker_result(
     # stays untrusted metadata: it never selects the Delta-W guard below.
     recorded_backend = header.get("backend")
     if not referee:
+        if recorded_backend is not None and not isinstance(recorded_backend, Mapping):
+            # A malformed identity must be a refusal, never an uncaught TypeError
+            # from dict(...) or a canonical-encoding crash.
+            raise BackendMismatch(
+                "backend mismatch: evidence records a malformed backend identity "
+                f"({type(recorded_backend).__name__}); refusing to replay")
+        legacy = recorded_backend is None
+        if legacy and assignment.device != "cpu":
+            # Evidence written before the backend fingerprint was recorded has no
+            # identity.  A legacy recording cannot show that a CUDA replay is
+            # comparable, so refuse instead of silently using the CPU guard.
+            raise BackendMismatch(
+                "backend mismatch: evidence has no recorded backend identity "
+                f"but this is a {assignment.device} assignment; refusing to replay")
         try:
             expected_backend = text_lm.backend_fingerprint(assignment.device)
         except Exception as exc:  # noqa: BLE001 - unavailable backend is a refusal, not a crash
-            recorded = recorded_backend or {}
+            recorded = dict(recorded_backend) if isinstance(recorded_backend, Mapping) else {}
             raise BackendMismatch(
                 "backend mismatch: evidence was produced on "
                 f"{recorded.get('device')} ({recorded.get('device_name')}) but this auditor "
                 f"cannot run the {assignment.device} backend: {exc}") from exc
-        if recorded_backend is None:
-            legacy = {"device": "cpu", "legacy": True}
-            expected_backend = dict(legacy)
-            recorded_backend = legacy
-        if canonical.canonical_json(dict(recorded_backend)) != canonical.canonical_json(
-            dict(expected_backend)
-        ):
-            raise BackendMismatch(
-                "backend mismatch: evidence was produced on "
-                f"{recorded_backend.get('device')} ({recorded_backend.get('device_name')}) "
-                f"but this auditor runs {expected_backend.get('device')} "
-                f"({expected_backend.get('device_name')}); refusing to replay")
+        if legacy:
+            # The probe above only proves this auditor can resolve the CPU
+            # backend; there is no recorded identity to compare against.
+            recorded_backend = {"device": "cpu", "legacy": True}
+            expected_backend = dict(recorded_backend)
+        else:
+            try:
+                mismatched = (
+                    canonical.canonical_json(dict(recorded_backend))
+                    != canonical.canonical_json(dict(expected_backend)))
+            except (TypeError, ValueError) as exc:
+                raise BackendMismatch(
+                    "backend mismatch: evidence records an unencodable backend "
+                    f"identity: {exc}") from exc
+            if mismatched:
+                raise BackendMismatch(
+                    "backend mismatch: evidence was produced on "
+                    f"{recorded_backend.get('device')} ({recorded_backend.get('device_name')}) "
+                    f"but this auditor runs {expected_backend.get('device')} "
+                    f"({expected_backend.get('device_name')}); refusing to replay")
     worker_checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
     if not _is_digest(worker_checkpoint_sha):
         raise TextWorkError("evidence has no valid result checkpoint digest")

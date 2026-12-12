@@ -6,6 +6,7 @@ from yuki import SIGNATURE_SUITE
 from yuki.consensus.chain import Chain, ChainParams
 from yuki.consensus.ledger import Ledger
 from yuki.consensus.native_bridge import (
+    native_referee_attestation_payload,
     native_register_address, native_register_payload,
     native_replica_group_message, native_replica_group_payload)
 from yuki.consensus.signing import TX_CTX
@@ -81,17 +82,11 @@ def test_replica_finalize_requires_commit_reveal_and_referee():
             checkpoint_sha256=digest(f"checkpoint-{slot}"),
             result_digest=digest(f"result-{slot}"), passed=True,
             replay_digest=digest(f"replay-{slot}"),
-            referee=bytes.fromhex(addresses[3]))
-        payload = {
-            "coordinate_digest": coordinate, "slot": slot,
-            "evidence_digest": attestation.evidence_digest,
-            "checkpoint_sha256": attestation.checkpoint_sha256,
-            "result_digest": attestation.result_digest,
-            "passed": True, "replay_digest": attestation.replay_digest,
-            "referee_public_key": keys[3].public_key.to_bytes().hex(),
-            "network": "yuki-testnet", "suite": SIGNATURE_SUITE,
-            "attestation_signature": attestation.sign(keys[3]).hex(),
-        }
+            referee=bytes.fromhex(addresses[3]), chain_id=7,
+            network="yuki-testnet")
+        payload = native_referee_attestation_payload(
+            attestation, referee_public_key=keys[3].public_key,
+            suite=SIGNATURE_SUITE, signature=attestation.sign(keys[3]))
         chain.produce_block((_signed("NATIVE_REFEREE_ATTESTATION", 1 + slot,
                                      addresses[3], payload, keys[3]),),
                             timestamp=11 + slot, proposer=validators[1])

@@ -8,6 +8,7 @@ import http.client
 import ipaddress
 import json
 import os
+import socket
 import ssl
 import time
 import threading
@@ -24,6 +25,10 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from yuki import SIGNATURE_SUITE, canonical, text_lm
 from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
+from yuki.http_limits import (
+    DEFAULT_MAX_CONCURRENT_REQUESTS,
+    DEFAULT_REQUEST_QUEUE_SIZE,
+)
 from yuki.native_node import NativeNode
 from yuki.replica_http import MAX_BODY
 from yuki.replica_server import (
@@ -378,7 +383,8 @@ def _request(
         conn.close()
 
 
-def _start_server(tmp_path: Path, *, crl_name: str = "crl", audit_log_path=None):
+def _start_server(tmp_path: Path, *, crl_name: str = "crl", audit_log_path=None,
+                  max_concurrent=None):
     pki = _make_pki(tmp_path)
     node = NativeNode(
         tmp_path / "node.db",
@@ -394,6 +400,8 @@ def _start_server(tmp_path: Path, *, crl_name: str = "crl", audit_log_path=None)
         client_ca=pki["ca"],
         crl_path=pki[crl_name],
         require_crl=True,
+        audit_log_path=audit_log_path,
+        max_concurrent=max_concurrent,
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -818,3 +826,62 @@ def test_operator_post_paths_include_assignment_route():
     assert "/replica/group" in OPERATOR_POST_PATHS
     assert "/replica/group/from-assignment" in OPERATOR_POST_PATHS
     assert "/replica/beacon" in OPERATOR_POST_PATHS
+
+
+# -- bounded transport: excess TLS connections close without a handshake ----
+
+
+def test_replica_server_applies_bounded_transport_limits(tmp_path: Path):
+    node, server, thread, pki = _start_server(tmp_path, max_concurrent=3)
+    try:
+        assert server.request_gate.max_concurrent == 3
+        assert server.request_queue_size == DEFAULT_REQUEST_QUEUE_SIZE
+        assert server.request_gate.in_flight == 0
+    finally:
+        _stop_server(node, server, thread)
+
+
+def test_replica_server_defaults_to_the_shared_handler_cap(tmp_path: Path):
+    node, server, thread, pki = _start_server(tmp_path)
+    try:
+        assert server.request_gate.max_concurrent == DEFAULT_MAX_CONCURRENT_REQUESTS
+        assert server.request_gate.available == DEFAULT_MAX_CONCURRENT_REQUESTS
+    finally:
+        _stop_server(node, server, thread)
+
+
+def test_overloaded_mtls_accept_loop_closes_excess_without_handshake(tmp_path: Path):
+    """Regression: the accept thread must not run a TLS handshake for a 503.
+
+    One un-handshaked connection fills the only slot.  A second raw TCP peer
+    must be closed immediately by the accept loop; a plaintext ``sendall`` on
+    the deferred-handshake SSLSocket would instead start the handshake and
+    block the accept loop for its timeout.
+    """
+    node, server, thread, pki = _start_server(tmp_path, max_concurrent=1)
+    stalled = None
+    try:
+        stalled = socket.create_connection(("127.0.0.1", server.server_port), timeout=10)
+        deadline = time.monotonic() + 10
+        while server.request_gate.in_flight < 1:
+            assert time.monotonic() < deadline, "the stalled handshake was never admitted"
+            time.sleep(0.01)
+        started = time.monotonic()
+        with socket.create_connection(
+                ("127.0.0.1", server.server_port), timeout=10) as excess:
+            excess.settimeout(10)
+            received = b""
+            while True:
+                chunk = excess.recv(4096)
+                if not chunk:
+                    break
+                received += chunk
+        elapsed = time.monotonic() - started
+        assert received == b"", received
+        assert elapsed < 1.0, f"the accept loop stalled for {elapsed:.3f}s"
+        # The rejection did not consume or leak a gate slot.
+        assert server.request_gate.in_flight == 1
+    finally:
+        if stalled is not None:
+            stalled.close()
+        _stop_server(node, server, thread)
