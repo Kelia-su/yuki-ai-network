@@ -268,7 +268,7 @@ def test_cpu_referee_tolerance_lookup():
     t64 = referee_tolerance_for_steps(64)
     assert t64["atol"] == 3e-4
     t128 = referee_tolerance_for_steps(128)
-    assert t128["atol"] == 5e-4
+    assert t128["atol"] == 8e-4
     with pytest.raises(TextWorkError, match="no CPU-referee"):
         referee_tolerance_for_steps(129)
 

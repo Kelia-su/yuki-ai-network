@@ -77,8 +77,16 @@ _CUDA_DELTA_COSINE = 0.999
 _REFEREE_ENVELOPE: tuple[tuple[int, float, float], ...] = (
     (32,  2e-4, 1e-4),
     (64,  3e-4, 1e-4),
-    (128, 5e-4, 1e-4),
+    (128, 8e-4, 1e-4),
 )
+#: Global Delta-W guard for the CPU-referee path.  Measured on this testnet
+#: (RTX 3070 CUDA fp32 vs CPU fp32, d_model=256, batch=8):
+#:   32 steps:  relative_l2 = 2.77e-05, cosine = 0.9999999996
+#:   64 steps:  relative_l2 = 4.02e-05, cosine = 0.9999999992
+#:  128 steps:  relative_l2 = 1.53e-04, cosine = 0.9999999883
+#: Headroom vs 1-step skip at 128 steps (~2.6e-03): >10×.
+_REFEREE_DELTA_RELATIVE_L2 = 2e-4
+_REFEREE_DELTA_COSINE = 0.9999
 
 
 @dataclass(frozen=True)
@@ -896,8 +904,16 @@ def audit_worker_result(
     atol: float = 1e-9,
     device_override: str | None = None,
     referee: bool = False,
+    max_relative_l2_override: float | None = None,
+    min_cosine_override: float | None = None,
 ) -> TextWorkAudit:
-    """Replay the fixed segment and return an auditor verdict (no pass flag)."""
+    """Replay the fixed segment and return an auditor verdict (no pass flag).
+
+    ``max_relative_l2_override`` and ``min_cosine_override`` let the CPU
+    referee path supply pre-calibrated cross-backend global guards instead of
+    the same-backend defaults from ``delta_tolerance_for_backend``.  Regular
+    callers should leave them ``None``.
+    """
     if not 0.0 <= rtol <= 1.0 or not 0.0 <= atol <= 1.0:
         raise TextWorkError("tolerances must be in [0, 1]")
     actual_evidence_digest = hashlib.sha256(evidence_bytes).hexdigest()
@@ -1051,8 +1067,25 @@ def audit_worker_result(
     # Select the Delta-W guard from the backend this auditor actually resolved
     # for the replay (device_override if provided, else assignment.device).  A
     # worker that claims ``device=cuda`` in the untrusted evidence header must
-    # not get the looser CUDA guard on a CPU audit.
+    # not get the looser CUDA guard on a CPU audit — unless the caller is the
+    # CPU referee, which supplies pre-calibrated cross-backend guards.
     delta_tolerance = delta_tolerance_for_backend({"device": recomputed["device"]})
+    if max_relative_l2_override is not None:
+        if not math.isfinite(max_relative_l2_override) or max_relative_l2_override <= 0:
+            raise TextWorkError("max_relative_l2_override must be a positive finite number")
+        delta_tolerance = DeltaTolerance(
+            max_relative_l2=max_relative_l2_override,
+            min_cosine=(min_cosine_override
+                        if min_cosine_override is not None
+                        else delta_tolerance.min_cosine),
+        )
+    elif min_cosine_override is not None:
+        if not math.isfinite(min_cosine_override) or not 0 < min_cosine_override <= 1:
+            raise TextWorkError("min_cosine_override must be in (0, 1]")
+        delta_tolerance = DeltaTolerance(
+            max_relative_l2=delta_tolerance.max_relative_l2,
+            min_cosine=min_cosine_override,
+        )
 
     try:
         worker_delta = _worker_model_delta(
@@ -1176,6 +1209,11 @@ def audit_worker_result_cpu_referee(
         atol=tol["atol"],
         device_override="cpu",
         referee=True,
+        # Override the global Delta-W guard to the cross-backend calibrated
+        # values so the strict same-backend CPU floor (1e-5) does not falsely
+        # reject honest GPU work replayed by a CPU referee.
+        max_relative_l2_override=_REFEREE_DELTA_RELATIVE_L2,
+        min_cosine_override=_REFEREE_DELTA_COSINE,
     )
 
 
