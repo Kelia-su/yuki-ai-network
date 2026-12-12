@@ -69,13 +69,18 @@ def config_from_job(job: dict) -> dict:
 
 
 def build_job(index: int, start: int, length: int, cache: Path,
-              cfg_dict: dict, config_digest: str) -> dict:
-    # Align to a newline so load_corpus gets valid UTF-8.
-    head = fetch_probe(DATASET_URL, start, 4096, cache)
-    newline = head.find(b"\n")
-    if newline >= 0:
-        start += newline + 1
-    raw = fetch_probe(DATASET_URL, start, length, cache)
+              cfg_dict: dict, config_digest: str,
+              offline_slice: Path | None = None) -> dict:
+    if offline_slice is not None:
+        raw = offline_slice.read_bytes()
+        start, length = 0, len(raw)
+    else:
+        # Align to a newline so load_corpus gets valid UTF-8.
+        head = fetch_probe(DATASET_URL, start, 4096, cache)
+        newline = head.find(b"\n")
+        if newline >= 0:
+            start += newline + 1
+        raw = fetch_probe(DATASET_URL, start, length, cache)
     try:
         raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -170,7 +175,10 @@ def worker(index: int, envelope: bytes, expected_signer: str, cache_dir: str,
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--jobs", type=int, default=2)
-    parser.add_argument("--replicas", type=int, default=2)
+    parser.add_argument("--replicas", type=int, default=2,
+                        help="workers per job (alias: --workers)")
+    parser.add_argument("--workers", type=int, default=None,
+                        help="alias for --replicas; explicit worker count")
     parser.add_argument("--length", type=int, default=131072)
     parser.add_argument("--baseline-steps", type=int, default=2)
     parser.add_argument("--cache", default=r"E:\Yuki-Unattended-20261211\job-train-worker-cache")
@@ -178,6 +186,8 @@ def main() -> int:
     parser.add_argument("--out", default=r"E:\Yuki-Unattended-20261211\job-train-out")
     parser.add_argument("--tamper-worker", type=int, default=-1)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--offline-slice", default=None,
+                        help="local slice file; skip all parent network fetches")
     parser.add_argument("--d-model", type=int, default=64)
     parser.add_argument("--layers", type=int, default=1)
     parser.add_argument("--heads", type=int, default=2)
@@ -187,6 +197,12 @@ def main() -> int:
     parser.add_argument("--lr", type=float, default=1e-2)
     parser.add_argument("--steps", type=int, default=2)
     args = parser.parse_args()
+    if args.workers is not None:
+        if args.workers < 1:
+            parser.error("--workers must be >= 1")
+        args.replicas = args.workers
+    if args.replicas < 1:
+        parser.error("--replicas must be >= 1")
     cache = Path(args.cache)
     index_cache = Path(args.index_cache)
     out = Path(args.out)
@@ -203,8 +219,15 @@ def main() -> int:
     for index in range(args.jobs):
         start = index * (args.length + 65536)
         config_digest = text_lm.TrainingConfig(**cfg).digest()
+        offline = Path(args.offline_slice) if args.offline_slice else None
         job = build_job(index, start, args.length, index_cache, cfg,
-                        config_digest)
+                        config_digest, offline_slice=offline)
+        if args.offline_slice:
+            worker_cache = Path(args.cache)
+            worker_cache.mkdir(parents=True, exist_ok=True)
+            target = worker_cache / f"{job['slice_sha256']}.bin"
+            if not target.exists():
+                target.write_bytes(Path(job["slice_path"]).read_bytes())
         job["baseline"] = build_baseline(job, index_cache, args.baseline_steps)
         job["steps"] = args.steps
         job["baseline_steps"] = args.baseline_steps

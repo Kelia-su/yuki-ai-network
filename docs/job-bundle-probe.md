@@ -140,6 +140,18 @@ The remaining utilization gap is between jobs: data fetch, evidence upload,
 baseline load and process startup. That is what a multi-worker pool/prefetch
 addresses.
 
+Clean offline-bundle run on 154 (PRL stopped, no parent network, warm baseline):
+
+| workers | wall | util avg | util max | mem max |
+|---|---:|---:|---:|---:|
+| 1 | 18.8s | 0.9% | 8% | 360 MiB |
+| 2 | 19.3s | 6.7% | 76% | 715 MiB |
+| 3 | 20.6s | 9.0% | 94% | 1070 MiB |
+
+Aggregate throughput scales from ~0.053 to ~0.146 segments/s at 3 workers
+(~2.75x). The average utilization is dominated by evidence base64 serialization
+and Python/IO around short 64-step bursts, not GPU kernel time.
+
 ## Anti-cheat
 
 Real evidence, 3 replicas, one worker adds `+0.01` to one delta tensor:
@@ -201,23 +213,55 @@ assignment id must be one of the registered jobs. Optional
 `native_bundle_signer` is an address allowlist and is included in `params_hash`
 only when non-empty. Legacy groups without a bundle digest are unchanged.
 
+## VPS submission into consensus
+
+`src/yuki/job_bundle_submit.py` builds and signs the `NATIVE_JOB_BUNDLE`
+transaction and submits it through a real `ConsensusNode.submit_transaction`
+mempool (or applies it through `Chain.produce_block`). It pre-flights signer
+registration/key/nonce/allowlist, drives one block, verifies ledger state
+(bundle digest, signer, job ids, changed root), and removes the tx from the
+mempool if block production fails.
+
+```bash
+PYTHONPATH=src python scripts/job_bundle_consensus_probe.py
+PYTHONPATH=src python scripts/job_bundle_consensus_probe.py --submit-node
+```
+
+Both paths report `ok: true`, duplicate replay rejection, and unchanged state
+after the rejected replay. This is a **single-node local ledger transition**:
+no BFT precommit certificate and no P2P gossip are claimed.
+
+## DNS rebinding hardening
+
+The default `datafetch` path now pins one validated address per URL:
+resolve once, check every answer, connect to the pinned IP, keep TLS SNI and
+certificate hostname verification on the original hostname, and re-resolve and
+re-pin every redirect hop. `--` legacy injected-opener paths remain for tests.
+Residual: system CA trust, no certificate pinning, single pin/no failover.
+
+## Work/worker count
+
+`job_bundle_train_probe.py` accepts `--workers N` as an explicit alias for
+`--replicas N`; `gpu_worker_pool.py` already exposes `--workers N`. Both are
+validated and deterministic.
+
 ## Limits
 
 ```text
-job bundle probe still carries a local baseline path
-probe scripts do not yet submit NATIVE_JOB_BUNDLE to consensus
-no SSRF/DNS-rebinding proof on real hostile resolvers
-3070 1-4 worker load was measured; clean 5060 2-3 worker load is still pending
-  because 154 PRL was running and parent fetch retries contaminated timings
+probe scripts drive a single-node local ledger, not BFT/P2P finality
+TLS uses system CA store; no certificate pinning
+pinned transport keeps one address and has no failover
 job_bundle_train_probe still returns full evidence for cross-card comparison;
   gpu_worker_pool uses digest-only + on-demand artifacts
+probe still carries a local baseline path (not a remote baseline locator)
+mixed dtype policy is not yet calibrated
 ```
 
 ## Next
 
-1. Submit signed bundles through `NATIVE_JOB_BUNDLE` in the probe/VPS path.
-2. Run a clean 5060 2-3 worker utilization test with PRL stopped and no parent
-   network retries.
-3. Wire `load_evidence`/evidence-path results into the VPS dispute path.
-4. Run the mixed-dtype matrix; 128-step production policy is enabled from the
-   measured 3070/5060 `2.65e-5` result.
+1. Wire `load_evidence`/evidence-path results into the VPS dispute path.
+2. Run the mixed-dtype matrix; 128-step fp32 production policy is enabled from
+   the measured 3070/5060 `2.65e-5` result.
+3. Add BFT/P2P finality coverage for the bundle transaction (currently only
+   local ledger transitions are proven).
+4. Add certificate pinning / multi-address failover if required.
