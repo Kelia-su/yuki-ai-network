@@ -1,0 +1,74 @@
+[
+  {
+    "name": "tiny-256",
+    "params_M": 3.4,
+    "peak_MB": 512,
+    "tokens_per_sec": 123813,
+    "loss": 5.703,
+    "note": "testnet production config",
+    "oom": false
+  },
+  {
+    "name": "small-25M",
+    "params_M": 19.4,
+    "peak_MB": 1585,
+    "tokens_per_sec": 37514,
+    "loss": 5.661,
+    "note": "25M params",
+    "oom": false
+  },
+  {
+    "name": "medium-85M",
+    "params_M": 85.8,
+    "peak_MB": 2963,
+    "tokens_per_sec": 9384,
+    "loss": 5.661,
+    "note": "85M params",
+    "oom": false
+  },
+  {
+    "name": "medium-85M-gc",
+    "params_M": 85.8,
+    "peak_MB": 1542,
+    "tokens_per_sec": 7480,
+    "loss": 5.661,
+    "note": "85M + grad_checkpoint",
+    "oom": false
+  },
+  {
+    "name": "large-350M",
+    "params_M": 303.4,
+    "peak_MB": 6061,
+    "tokens_per_sec": 2657,
+    "loss": 5.661,
+    "note": "350M params",
+    "oom": false
+  },
+  {
+    "name": "large-350M-gc",
+    "params_M": 303.4,
+    "peak_MB": 4768,
+    "tokens_per_sec": 2135,
+    "loss": 5.661,
+    "note": "350M + grad_checkpoint",
+    "oom": false
+  },
+  {
+    "name": "xl-1B",
+    "params_M": 709.7,
+    "peak_MB": "OOM",
+    "tokens_per_sec": 0,
+    "loss": null,
+    "note": "~1B params, plain fp32",
+    "oom": true
+  },
+  {
+    "name": "xl-1B-gc",
+    "params_M": 709.7,
+    "peak_MB": 13539,
+    "tokens_per_sec": 134,
+    "loss": 5.719,
+    "note": "~1B + grad_checkpoint",
+    "oom": false
+  }
+]
