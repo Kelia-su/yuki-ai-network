@@ -78,3 +78,10 @@ def test_allowlisted_failed_attestation_blocks():
         1, allowlist=(digest("failed-ref-0"),))
     with pytest.raises(LedgerError, match="allowlisted"):
         ledger.apply(tx)
+
+
+def test_slot_with_only_failed_attestation_cannot_finalize():
+    ledger, tx, coordinate = _setup(1)
+    del ledger.native_referee_attestations[(coordinate, 0, digest("ref-0"))]
+    with pytest.raises(LedgerError, match="passed"):
+        ledger.apply(tx)

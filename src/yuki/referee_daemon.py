@@ -29,7 +29,8 @@ class RefereeDaemon:
         applied = 0
         errors: list[str] = []
         sync_clock = getattr(self.node, "sync_clock_to_utc", None)
-        if callable(sync_clock):
+        if (callable(sync_clock)
+                and getattr(self.node, "genesis_utc", None) is not None):
             try:
                 sync_clock()
             except NativeNodeError as exc:

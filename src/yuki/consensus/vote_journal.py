@@ -16,6 +16,7 @@ class SqliteVoteJournal:
     def __init__(self, path: str | Path) -> None:
         self.path = str(path)
         self._conn = sqlite3.connect(self.path, isolation_level=None)
+        self._conn.execute("PRAGMA synchronous=FULL")
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS bft_votes("
             "height INTEGER NOT NULL, round INTEGER NOT NULL, "

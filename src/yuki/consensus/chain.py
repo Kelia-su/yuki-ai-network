@@ -190,7 +190,8 @@ class ChainParams:
             audit_account=self.audit_account,
             founder_account=self.founder_account,
             settlement_cap=self.settlement_cap,
-            auditor_accounts=self.auditor_accounts)
+            auditor_accounts=self.auditor_accounts,
+            beacon_operator=self.beacon_operator)
 
 
 class Chain:

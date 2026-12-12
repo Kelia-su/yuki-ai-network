@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +19,16 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only=ON")
     return conn
+
+
+def _json_default(value):
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).hex()
+    raise TypeError(f"not JSON serializable: {type(value).__name__}")
+
+
+def _dumps(value) -> bytes:
+    return json.dumps(value, sort_keys=True, default=_json_default).encode()
 
 
 def _one(conn, sql: str, params=()):
@@ -72,14 +83,15 @@ def replica_group(conn: sqlite3.Connection, coordinate: str) -> dict | None:
 
 
 def _html(title: str, body: str) -> bytes:
-    return (f"<!doctype html><meta charset=utf-8><title>{title}</title>"
+    safe_title = html.escape(str(title))
+    return (f"<!doctype html><meta charset=utf-8><title>{safe_title}</title>"
             "<style>body{background:#0b0f14;color:#d7e0ea;font:15px system-ui;"
             "max-width:1000px;margin:2rem auto;padding:0 1rem}"
             "code,.mono{font-family:ui-monospace;color:#9fb0c3}"
             "table{width:100%;border-collapse:collapse}td,th{padding:6px;"
             "border-bottom:1px solid #1e2833;text-align:left}"
             "a{color:#7fb2ff}</style>"
-            f"<h1>{title}</h1>{body}").encode("utf-8")
+            f"<h1>{safe_title}</h1>{body}").encode("utf-8")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -97,33 +109,34 @@ class Handler(BaseHTTPRequestHandler):
         conn = connect(self.db_path)
         try:
             if path == "/api/overview":
-                self._send(200, json.dumps(overview(conn), sort_keys=True).encode(),
-                           "application/json")
+                self._send(200, _dumps(overview(conn)), "application/json")
                 return
             if path.startswith("/api/block/"):
                 height = int(path.rsplit("/", 1)[1])
                 row = block(conn, height)
                 self._send(200 if row else 404,
-                           json.dumps(row, sort_keys=True).encode()
-                           if row else b'{"error":"unknown block"}', "application/json")
+                           _dumps(row) if row else b'{"error":"unknown block"}',
+                           "application/json")
                 return
             if path.startswith("/api/replica/"):
                 coordinate = unquote(path.rsplit("/", 1)[1])
                 row = replica_group(conn, coordinate)
                 self._send(200 if row else 404,
-                           json.dumps(row, sort_keys=True).encode()
-                           if row else b'{"error":"unknown replica group"}',
+                           _dumps(row) if row else b'{"error":"unknown replica group"}',
                            "application/json")
                 return
             data = overview(conn)
+            esc = html.escape
             body = (
-                f"<p>height <b>{data['height']}</b> day <b>{data['current_day']}</b> "
-                f"accounts <b>{data['accounts']}</b></p>"
-                f"<p>replica <span class=mono>{data['replica_groups']}</span> "
-                f"referee attestations <b>{data['referee_attestations']}</b> "
-                f"beacons <b>{data['beacons']}</b> sealed <b>{data['sealed_windows']}</b></p>"
+                f"<p>height <b>{esc(str(data['height']))}</b> "
+                f"day <b>{esc(str(data['current_day']))}</b> "
+                f"accounts <b>{esc(str(data['accounts']))}</b></p>"
+                f"<p>replica <span class=mono>{esc(str(data['replica_groups']))}</span> "
+                f"referee attestations <b>{esc(str(data['referee_attestations']))}</b> "
+                f"beacons <b>{esc(str(data['beacons']))}</b> "
+                f"sealed <b>{esc(str(data['sealed_windows']))}</b></p>"
                 f"<p><a href=/api/overview>api/overview</a></p>"
-                f"<p class=mono>{data['state_root']}</p>"
+                f"<p class=mono>{esc(str(data['state_root']))}</p>"
             )
             self._send(200, _html("Yuki node browser", body), "text/html; charset=utf-8")
         except (ValueError, sqlite3.Error) as exc:

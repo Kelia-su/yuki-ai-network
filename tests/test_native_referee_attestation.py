@@ -43,7 +43,7 @@ def test_referee_attestation_is_verified_and_recorded():
     coordinate = digest("ref-coordinate")
     assignment = digest("ref-assignment")
     replicas = sorted(addresses[1:3])
-    message = native_replica_group_message(coordinate, assignment, replicas)
+    message = native_replica_group_message(coordinate, assignment, replicas, chain_id=7, nonce=1)
     group_payload = native_replica_group_payload(
         keys[0].public_key, coordinate_digest=coordinate,
         assignment_id=assignment, replicas=replicas,

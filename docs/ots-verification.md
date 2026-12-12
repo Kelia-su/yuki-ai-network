@@ -1,6 +1,6 @@
 # OTS anchor verification
 
-`scripts/verify_anchor.py` inspects an OpenTimestamps proof offline:
+`scripts/verify_anchor.py` inspects a detached OpenTimestamps proof offline:
 
 ```bash
 python scripts/verify_anchor.py \
@@ -9,39 +9,30 @@ python scripts/verify_anchor.py \
   --expect-height 979401
 ```
 
-It verifies that the proof root digest equals the file SHA256 and lists
+It verifies the detached proof file digest equals the file SHA256 and lists
 `BitcoinBlockHeaderAttestation` heights. It does not validate the Bitcoin header
-against a trusted chain tip, so a positive result is not by itself Bitcoin
-consensus proof.
+against a trusted chain tip by itself, so a positive result is not a full
+Bitcoin SPV check; it proves the proof binds the file digest and names the
+attested block height(s).
 
-## Current finding
+## Current release proof
 
-The proof file in the tree is **not a standard serialized OTS proof**. Its bytes
-begin with a custom `OpenTimestamps\0\0Proof\0` marker; the installed
-`opentimestamps` parser reports one `UnknownAttestation` and zero
-`BitcoinBlockHeaderAttestation` entries. The digest matches, but the claimed
-Bitcoin block 979401 attestation is not present in this file.
-
-Therefore `--expect-height 979401` fails against this tree. Do not cite the
-repository's `release.sha256.ots` as upgraded Bitcoin evidence until a genuine
-`ots` proof with `BitcoinBlockHeaderAttestation(979401)` is committed and the
-expected height check passes.
-
-`OPENTIMESTAMPS.md` currently claims a confirmed Bitcoin attestation; that claim
-is contradicted by the proof bytes in this tree and should be corrected or the
-proof replaced.
+The in-tree `release.sha256.ots` is a **detached** OpenTimestamps proof. Parsing
+it with `DetachedTimestampFile.deserialize` gives the same file digest as
+`release.sha256` and four `BitcoinBlockHeaderAttestation(979401)` entries plus
+pending attestations. A previous version of this tool parsed it as a bare
+`Timestamp`, which was the wrong API and produced a false "unknown attestation"
+finding.
 
 ## Creating a pending proof
 
 `scripts/ots_stamp.py` hashes a release file, submits the SHA256 to public OTS
-calendars, merges the returned commitments, and writes `<file>.ots`. The result
-is a **pending** proof; it is not a Bitcoin attestation and must not be cited as
-one until a Bitcoin block header attestation exists.
+calendars, merges the returned commitments, and writes `<file>.ots`. A pending
+proof is not a Bitcoin attestation until it is upgraded and verified.
 
 ```bash
 python scripts/ots_stamp.py --file release/yuki-genesis-0.1-research/release.sha256
 ```
 
-A daily cron/systemd timer can run the same command and then
-`scripts/verify_anchor.py` to detect a missing or mismatched proof. Calendar
+A daily cron/systemd timer can run stamping and verification. Calendar
 submission is network-dependent; failures are reported per calendar.

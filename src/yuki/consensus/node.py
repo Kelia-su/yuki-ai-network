@@ -19,6 +19,7 @@ from .chain import Chain, ChainError
 from .ledger import LedgerError
 from .p2p import P2PClient, P2PError, P2PServer
 from .store import ConsensusStore
+from .vote_journal import SqliteVoteJournal
 from .signing import (
     PROPOSAL_CTX, PROPOSAL_ENVELOPE_CTX, ROUND_CTX, VOTE_CTX,
     Validator, sign, validator_id,
@@ -94,6 +95,7 @@ class ConsensusNode:
     _pending_proposals: dict[int, Block] = field(default_factory=dict, init=False, repr=False)
     mempool: list[Transaction] = field(default_factory=list, init=False, repr=False)
     _store: ConsensusStore | None = field(default=None, init=False, repr=False)
+    _vote_journal: SqliteVoteJournal | None = field(default=None, init=False, repr=False)
     _timeout_task: asyncio.Task | None = field(default=None, init=False, repr=False)
     _stopping: bool = field(default=False, init=False, repr=False)
     _round_change_votes: dict[str, int] = field(
@@ -135,11 +137,15 @@ class ConsensusNode:
                 raise NodeError("local validator id does not match key pair")
             if set(self.validator_public_keys) != set(self.chain.params.validators):
                 raise NodeError("validator_public_keys do not match validator set")
+        if self.store_path is not None:
+            self._vote_journal = SqliteVoteJournal(
+                str(self.store_path) + ".votes.sqlite")
         self._engine = BFTEngine(
             chain_id=self.chain.params.chain_id,
             validators=self.chain.params.validators,
             height=self.chain.head.header.height + 1,
             round=0,
+            journal=self._vote_journal,
         )
 
     @property
@@ -424,6 +430,9 @@ class ConsensusNode:
             self._persist_state()
             self._store.close()
             self._store = None
+        if self._vote_journal is not None:
+            self._vote_journal.close()
+            self._vote_journal = None
 
     def _proposal_envelope_message(self, height: int, round_no: int,
                                    valid_round: int, block_hash: str) -> bytes:
@@ -1005,6 +1014,7 @@ class ConsensusNode:
             validators=self.chain.params.validators,
             height=height,
             round=round_no,
+            journal=self._vote_journal,
         )
         self._prevote_sent.clear()
         self._precommit_sent.clear()

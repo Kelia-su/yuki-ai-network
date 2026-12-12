@@ -1,36 +1,38 @@
 #!/usr/bin/env python3
-"""Offline OpenTimestamps proof inspector for Yuki release anchors."""
+"""Offline OpenTimestamps detached-proof inspector for Yuki release anchors."""
 from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 from pathlib import Path
-import sys
 
 
 def inspect(file_path: Path, proof_path: Path) -> dict:
     try:
+        from opentimestamps.core.notary import (
+            BitcoinBlockHeaderAttestation, PendingAttestation, UnknownAttestation)
         from opentimestamps.core.serialize import BytesDeserializationContext
-        from opentimestamps.core.timestamp import Timestamp
-        from opentimestamps.core.timestamp import BitcoinBlockHeaderAttestation
-        from opentimestamps.core.notary import UnknownAttestation
+        from opentimestamps.core.timestamp import DetachedTimestampFile
     except ImportError as exc:
         raise SystemExit("opentimestamps Python library is required") from exc
     file_digest = hashlib.sha256(file_path.read_bytes()).digest()
     proof_bytes = proof_path.read_bytes()
-    timestamp = Timestamp.deserialize(
-        BytesDeserializationContext(proof_bytes), file_digest)
-    if timestamp.msg != file_digest:
+    detached = DetachedTimestampFile.deserialize(
+        BytesDeserializationContext(proof_bytes))
+    if detached.file_digest != file_digest:
         raise SystemExit(
-            "proof root digest does not match the file SHA256")
-    attestations = list(timestamp.all_attestations())
-    heights = sorted({
+            "proof file digest does not match the file SHA256")
+    attestations = list(detached.timestamp.all_attestations())
+    bitcoin = [
         int(attestation.height)
         for _msg, attestation in attestations
         if isinstance(attestation, BitcoinBlockHeaderAttestation)
-    })
+    ]
+    heights = sorted(set(bitcoin))
+    pending = sum(
+        1 for _msg, attestation in attestations
+        if isinstance(attestation, PendingAttestation))
     unknown = sum(
         1 for _msg, attestation in attestations
         if isinstance(attestation, UnknownAttestation))
@@ -40,7 +42,8 @@ def inspect(file_path: Path, proof_path: Path) -> dict:
         "proof": str(proof_path),
         "proof_sha256": hashlib.sha256(proof_bytes).hexdigest(),
         "bitcoin_heights": heights,
-        "bitcoin_attestations": len(heights),
+        "bitcoin_attestations": len(bitcoin),
+        "pending_attestations": pending,
         "unknown_attestations": unknown,
         "digest_matches": True,
     }

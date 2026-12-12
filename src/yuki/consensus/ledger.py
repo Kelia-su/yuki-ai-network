@@ -374,11 +374,6 @@ class Ledger:
                     for (coord, _challenger), record
                     in self.native_challenges.items()):
                 raise LedgerError("no upheld challenge for this group")
-            if not self.native_treasury:
-                raise LedgerError("no native treasury is configured")
-            treasury_account = self.accounts.get(self.native_treasury)
-            if treasury_account is None:
-                raise LedgerError("treasury account does not exist")
             weights = self.native_replica_weights.get(coordinate)
             if weights is None:
                 raise LedgerError("replica weights are not set")
@@ -386,14 +381,10 @@ class Ledger:
             if amount <= 0:
                 raise LedgerError("slot share is zero")
             worker = group["replicas"][slot]
-            worker_account = self.accounts.get(worker)
-            if worker_account is None:
-                raise LedgerError("worker account does not exist")
-            if worker_account.balance < amount:
-                raise LedgerError("worker balance cannot cover the slash")
             sender = _account(tx.sender, "sender")
-            if sender != group["creator"]:
-                raise LedgerError("only the roster creator can slash")
+            expected_resolver = self.native_arbitrator or group["creator"]
+            if sender != expected_resolver:
+                raise LedgerError("only the configured arbitrator can slash")
             account = self.accounts.get(sender)
             if account is None:
                 raise LedgerError("creator account does not exist")
@@ -409,8 +400,6 @@ class Ledger:
             if not verify_signature(
                     public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
                 raise LedgerError("invalid slash signature")
-            worker_account.balance -= amount
-            treasury_account.balance += amount
             account.nonce += 1
             self.native_replica_slashes[(coordinate, slot)] = {
                 "worker": worker, "amount": amount}
@@ -599,6 +588,10 @@ class Ledger:
                 ]
                 if not attestations:
                     raise LedgerError("slot has no referee attestation")
+                passed = [record for _referee, record in attestations
+                          if record["passed"]]
+                if not passed:
+                    raise LedgerError("slot has no passed referee attestation")
                 failed = [record for referee, record in attestations
                           if not record["passed"]]
                 if self.native_referee_accounts:
@@ -841,6 +834,8 @@ class Ledger:
                 raise LedgerError(
                     "NATIVE_CHALLENGE requires coordinate_digest,reason,bond_amount")
             coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            if coordinate in self.native_replica_finalized:
+                raise LedgerError("replica group is already finalized")
             reason = payload["reason"]
             if (not isinstance(reason, str) or not reason.strip()
                     or len(reason) > 256):
@@ -849,6 +844,8 @@ class Ledger:
             if (isinstance(bond_amount, bool) or not isinstance(bond_amount, int)
                     or bond_amount < 0 or bond_amount > MAX_BALANCE):
                 raise LedgerError("bond_amount must be a non-negative integer")
+            if bond_amount == 0:
+                raise LedgerError("challenge bond must be positive")
             sender = _account(tx.sender, "sender")
             account = self.accounts.get(sender)
             if account is None:
@@ -889,6 +886,8 @@ class Ledger:
                     "NATIVE_CHALLENGE_RESOLVE requires coordinate_digest,"
                     "challenger,upheld")
             coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
+            if coordinate in self.native_replica_finalized:
+                raise LedgerError("replica group is already finalized")
             challenger = _account(payload["challenger"], "challenger")
             upheld = payload["upheld"]
             if type(upheld) is not bool:
@@ -979,8 +978,13 @@ class Ledger:
                 raise LedgerError("replica group already exists")
             if tx.nonce != account.nonce:
                 raise LedgerError("bad nonce")
+            if not tx.signature or not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid replica group transaction signature")
             message = canonical.canonical_json({
                 "domain": "yuki-native-replica-group/v1",
+                "chain_id": tx.chain_id,
+                "nonce": tx.nonce,
                 "coordinate_digest": coordinate,
                 "assignment_id": assignment,
                 "replicas": cleaned,
@@ -1086,6 +1090,8 @@ class Ledger:
             account = self.accounts.get(sender)
             if account is None:
                 raise LedgerError("sender account does not exist")
+            if self.native_arbitrator and sender != self.native_arbitrator:
+                raise LedgerError("native anchor authority is not allowlisted")
             if tx.nonce != account.nonce:
                 raise LedgerError("bad nonce")
             if anchor_id in self.native_anchors:

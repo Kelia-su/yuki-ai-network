@@ -68,3 +68,17 @@ async def scenario(tmp_path) -> None:
 
 def test_consensus_state_survives_restart(tmp_path):
     asyncio.run(scenario(tmp_path))
+
+
+def test_node_engine_uses_persistent_vote_journal(tmp_path):
+    p = params()
+    node = ConsensusNode(
+        Chain.genesis(p, {digest("alice"): 100}, require_signatures=False),
+        0, port=0, tls_required=False,
+        store_path=str(tmp_path / "journal.db"))
+    try:
+        assert node._vote_journal is not None
+        assert node.engine.journal is node._vote_journal
+    finally:
+        asyncio.run(node.stop())
+    assert node._vote_journal is None

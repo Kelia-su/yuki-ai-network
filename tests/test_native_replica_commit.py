@@ -43,7 +43,7 @@ def test_replica_commit_and_reveal_execute():
     coordinate = digest("commit-coordinate")
     assignment = digest("commit-assignment")
     replicas = sorted(addresses[1:])
-    message = native_replica_group_message(coordinate, assignment, replicas)
+    message = native_replica_group_message(coordinate, assignment, replicas, chain_id=7, nonce=1)
     signature = keys[0].sign(message, ctx=TX_CTX).to_bytes().hex()
     group_payload = native_replica_group_payload(
         keys[0].public_key, coordinate_digest=coordinate,

@@ -70,3 +70,29 @@ def test_browser_http_routes_read_live_state(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_browser_serializes_blob_and_escapes_html(tmp_path, monkeypatch):
+    browser = _module()
+    assert browser._dumps({"blob": b"\x01\x02"}) == b'{"blob": "0102"}'
+    assert b"&lt;script&gt;" in browser._html("<script>", "")
+    db = tmp_path / "empty.db"
+    sqlite3.connect(db).close()
+    browser.Handler.db_path = str(db)
+    monkeypatch.setattr(
+        browser, "replica_group",
+        lambda conn, coordinate: {"group": {"blob": b"\x03"},
+                                  "slots": [], "attestations": []})
+    server = browser.ThreadingHTTPServer(("127.0.0.1", 0), browser.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+        conn.request("GET", "/api/replica/" + "a" * 64)
+        response = conn.getresponse()
+        assert response.status == 200
+        assert b'"blob": "03"' in response.read()
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -86,11 +86,14 @@ def native_register_address(public_key, *, network: str, suite: str) -> str:
 
 def native_replica_group_message(coordinate_digest: str,
                                  assignment_id: str,
-                                 replicas) -> bytes:
+                                 replicas, *, chain_id: int,
+                                 nonce: int) -> bytes:
     """Canonical bytes signed by a replica-group creator."""
     cleaned = sorted(_hex64(item, "replica") for item in replicas)
     return canonical.canonical_json({
         "domain": "yuki-native-replica-group/v1",
+        "chain_id": int(chain_id),
+        "nonce": int(nonce),
         "coordinate_digest": _hex64(coordinate_digest, "coordinate_digest"),
         "assignment_id": _hex64(assignment_id, "assignment_id"),
         "replicas": cleaned,

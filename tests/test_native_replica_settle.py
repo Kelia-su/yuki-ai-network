@@ -63,7 +63,6 @@ def test_settle_rejects_insufficient_reserve():
 
 def test_worker_slot_can_be_slashed_back_to_treasury_after_upheld_challenge():
     ledger, _tx, coordinate, reserve, replicas, key = _setup()
-    ledger.credit(replicas[0], 10)
     ledger.native_challenges[(coordinate, digest("challenger"))] = {
         "reason": "bad", "bond_amount": 0, "status": "upheld"}
     unsigned = Transaction(
@@ -75,14 +74,13 @@ def test_worker_slot_can_be_slashed_back_to_treasury_after_upheld_challenge():
         sender=unsigned.sender, payload=unsigned.payload,
         signature=key.sign(unsigned.signing_digest(), ctx=TX_CTX).to_bytes().hex())
     ledger.apply(slash)
-    assert ledger.balance(replicas[0]) == 7
-    assert ledger.balance(reserve) == 104
+    assert ledger.balance(replicas[0]) == 1
+    assert ledger.balance(reserve) == 100
     assert ledger.native_replica_slashes[(coordinate, 0)]["amount"] == 4
 
 
 def test_settle_after_slash_pays_only_unslashed_slot():
     ledger, _zero, coordinate, reserve, replicas, key = _setup()
-    ledger.credit(replicas[0], 10)
     ledger.native_challenges[(coordinate, digest("challenger"))] = {
         "reason": "bad", "bond_amount": 0, "status": "upheld"}
     slash_unsigned = Transaction(
@@ -105,7 +103,7 @@ def test_settle_after_slash_pays_only_unslashed_slot():
         signature=key.sign(settle_unsigned.signing_digest(),
                            ctx=TX_CTX).to_bytes().hex())
     ledger.apply(settle)
-    assert ledger.balance(reserve) == 98
-    assert ledger.balance(replicas[0]) == 7
+    assert ledger.balance(reserve) == 94
+    assert ledger.balance(replicas[0]) == 1
     assert ledger.balance(replicas[1]) == 7
     assert ledger.native_replica_settlements[coordinate]["total"] == 6

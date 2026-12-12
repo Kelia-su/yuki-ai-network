@@ -48,7 +48,7 @@ def test_challenge_bond_is_escrowed_and_slashed_on_rejection():
     coordinate = digest("bond-coordinate")
     assignment = digest("bond-assignment")
     replicas = sorted(addresses[:2])
-    message = native_replica_group_message(coordinate, assignment, replicas)
+    message = native_replica_group_message(coordinate, assignment, replicas, chain_id=7, nonce=1)
     group_payload = native_replica_group_payload(
         keys[0].public_key, coordinate_digest=coordinate,
         assignment_id=assignment, replicas=replicas,

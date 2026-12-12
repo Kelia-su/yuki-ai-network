@@ -61,3 +61,12 @@ def test_only_configured_beacon_operator_is_accepted():
     operator = _beacon_tx(keys[1], addresses[1])
     chain.produce_block((operator,), timestamp=3, proposer=validators[1])
     assert chain.ledger.native_beacons[1] == "22" * 32
+
+
+def test_beacon_operator_changes_params_hash():
+    validators = tuple(digest(f"beacon-hash-val{i}") for i in range(4))
+    first = ChainParams(chain_id=7, validators=validators,
+                        beacon_operator="11" * 32)
+    second = ChainParams(chain_id=7, validators=validators,
+                         beacon_operator="22" * 32)
+    assert first.params_hash != second.params_hash
