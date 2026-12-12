@@ -54,10 +54,11 @@ def ok_headers(body=DATA):
 
 
 class FakeHTTPResponse:
-    """Minimal stand-in for ``http.client.HTTPResponse``."""
+    """Minimal stand-in for ``http.client.HTTPResponse`` (a real stream)."""
 
     def __init__(self, body=b"", *, status=206, headers=None):
         self._body = bytes(body)
+        self._offset = 0
         self.status = status
         self.headers = dict(headers or {})
         self.read_sizes = []
@@ -66,11 +67,48 @@ class FakeHTTPResponse:
     def read(self, size=-1):
         self.read_sizes.append(size)
         if size is None or size < 0:
-            return self._body
-        return self._body[:size]
+            data = self._body[self._offset:]
+            self._offset = len(self._body)
+            return data
+        data = self._body[self._offset:self._offset + size]
+        self._offset += len(data)
+        return data
 
     def close(self):
         self.closed = True
+
+
+class FakeClock:
+    """Deterministic monotonic clock for total-deadline tests."""
+
+    def __init__(self, start=0.0):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+        return self.now
+
+
+class SlowDripResponse(FakeHTTPResponse):
+    """206 response that delivers a few bytes per read on a fake slow clock."""
+
+    DRIP_BYTES = 256
+    DRIP_SECONDS = 30.0
+
+    def __init__(self, clock):
+        super().__init__(DATA, headers=ok_headers())
+        self._clock = clock
+
+    def read(self, size=-1):
+        self._clock.advance(self.DRIP_SECONDS)
+        if size is None or size < 0:
+            amount = self.DRIP_BYTES
+        else:
+            amount = min(size, self.DRIP_BYTES)
+        return super().read(amount)
 
 
 def ok_response(body=DATA):
@@ -174,8 +212,9 @@ def recording_resolver(addresses_for_host):
 class RecordingTransport:
     """Transport seam double that records the validated (host, address) pair."""
 
-    def __init__(self):
+    def __init__(self, response=None):
         self.opens = []
+        self._response = ok_response() if response is None else response
 
     def open(self, hostname, address, *, path, headers, timeout):
         self.opens.append({
@@ -185,7 +224,7 @@ class RecordingTransport:
             "headers": dict(headers),
             "timeout": timeout,
         })
-        return ok_response()
+        return self._response
 
 
 # ---------------------------------------------------------------------------
@@ -515,9 +554,12 @@ def test_pinned_cache_hit_avoids_dns_and_connection(tmp_path):
         FakeHTTPResponse(DATA + b"x", headers=ok_headers()),  # oversized body
         FakeHTTPResponse(DATA, headers={"Content-Range": "bytes 1-1024/1025"}),
         FakeHTTPResponse(DATA, headers={"Content-Length": str(len(DATA) - 1)}),
+        # A 206 without any Content-Range is malformed and must be refused
+        # before the body is read.
+        FakeHTTPResponse(DATA, headers={"Content-Length": str(len(DATA))}),
     ],
     ids=["status-200", "gzip-encoding", "short-body", "oversized-body",
-         "bad-content-range", "bad-content-length"],
+         "bad-content-range", "bad-content-length", "missing-content-range"],
 )
 def test_pinned_rejects_bad_range_responses_without_retry(tmp_path, response):
     sleeps = []
@@ -664,3 +706,117 @@ def test_pinned_transport_must_expose_open(tmp_path):
         fetch_slice(make_ref(), allow_hosts=ALLOW_HOSTS,
                     cache_dir=tmp_path / "cache", resolver=must_not_resolve,
                     pinned_transport=object(), sleep=no_sleep)
+
+
+# ---------------------------------------------------------------------------
+# 7. Content-Range is mandatory and the total deadline applies on this path
+# ---------------------------------------------------------------------------
+
+
+def test_pinned_accepts_exact_content_range_for_offset_slice(tmp_path):
+    body = DATA[512:]
+    ref = make_ref(data=body, start=512)
+    response = FakeHTTPResponse(
+        body,
+        headers={"Content-Range": f"bytes 512-{len(DATA) - 1}/{len(DATA)}"})
+    factory = FakeConnectionFactory(response)
+
+    path = fetch_slice(ref, **fetch_options(
+        tmp_path, transport=pinned_transport(factory)))
+
+    assert path.read_bytes() == body
+
+
+def test_pinned_rejects_206_without_content_range(tmp_path):
+    response = FakeHTTPResponse(DATA,
+                                headers={"Content-Length": str(len(DATA))})
+    factory = FakeConnectionFactory(response)
+
+    with pytest.raises(FetchError) as info:
+        fetch_slice(make_ref(), **fetch_options(
+            tmp_path, transport=pinned_transport(factory)))
+
+    assert "Content-Range" in str(info.value)
+    assert len(factory.connections) == 1
+    assert response.read_sizes == []  # rejected before the body was read
+    assert not cache_file(tmp_path).exists()
+
+
+def test_pinned_rejects_cached_oversize_slice_without_reading(
+        tmp_path, monkeypatch):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    seeded = cache_dir / f"{SLICE_SHA}.bin"
+    seeded.write_bytes(DATA)
+
+    class BoomTransport:
+        def open(self, *_args, **_kwargs):
+            raise AssertionError("an oversized slice must not reach the network")
+
+    def fail_if_read(*_args, **_kwargs):
+        raise AssertionError("an oversized cache entry must not be read")
+
+    monkeypatch.setattr(datafetch, "_cache_is_valid", fail_if_read)
+    with pytest.raises(FetchError) as info:
+        fetch_slice(make_ref(), allow_hosts=ALLOW_HOSTS, cache_dir=cache_dir,
+                    max_bytes=len(DATA) - 1, resolver=must_not_resolve,
+                    pinned_transport=BoomTransport(), sleep=no_sleep)
+
+    assert "max_bytes" in str(info.value)
+    assert seeded.read_bytes() == DATA
+
+
+def test_pinned_slow_drip_aborts_at_total_deadline(tmp_path):
+    clock = FakeClock()
+    response = SlowDripResponse(clock)
+    transport = RecordingTransport(response=response)
+    sleeps = []
+
+    with pytest.raises(FetchError) as info:
+        fetch_slice(make_ref(), **fetch_options(
+            tmp_path, transport=transport, clock=clock, total_timeout=60.0,
+            sleep=sleeps.append))
+
+    assert "deadline" in str(info.value)
+    assert len(transport.opens) == 1  # the drained budget is not retried
+    assert sleeps == []
+    assert response.closed
+    assert not cache_file(tmp_path).exists()
+
+
+def test_pinned_deadline_caps_transport_request_timeout(tmp_path):
+    clock = FakeClock()
+    transport = RecordingTransport()
+
+    path = fetch_slice(make_ref(), **fetch_options(
+        tmp_path, transport=transport, clock=clock, timeout=30,
+        total_timeout=10.0))
+
+    assert path.read_bytes() == DATA
+    assert transport.opens[0]["timeout"] == 10  # min(timeout, remaining budget)
+
+
+class _Read1Body:
+    """Inner body exposing ``read1`` like a real ``http.client`` response."""
+
+    status = 206
+    headers = ok_headers()
+
+    def __init__(self):
+        self.calls = []
+
+    def read1(self, size=-1):
+        self.calls.append(("read1", size))
+        return b""
+
+    def read(self, size=-1):
+        self.calls.append(("read", size))
+        return b""
+
+
+def test_pinned_response_read1_delegates_to_underlying_response():
+    inner = _Read1Body()
+    response = datafetch._PinnedHTTPResponse(object(), inner)
+
+    assert response.read1(9) == b""
+    assert inner.calls == [("read1", 9)]

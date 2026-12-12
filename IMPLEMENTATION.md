@@ -127,7 +127,7 @@ both behaviours.
 | Idempotent execution per `(day, pool, account, version)` | `ExecutionLedger` | `test_execution_is_idempotent`, `test_submit_mine_and_confirm` |
 | Reorg reverts and retries the *frozen* instruction | `SettlementRunner.handle_reorg` | `test_reorg_before_finality_reverts_and_retries_once` |
 | Hybrid AND verification, no downgrade | `crypto.hybrid.verify` | `test_both_signatures_are_required`, `test_missing_mldsa_signature_is_not_a_fallback` |
-| Cross-purpose signature reuse rejected | ML-DSA context binding | `test_message_and_context_are_bound` |
+| Cross-purpose signature reuse rejected | Ed25519 + ML-DSA context binding in `crypto.hybrid` | `test_message_and_context_are_bound`, `test_hybrid.py::test_ed25519_component_binds_the_context` |
 | Fixed 107-byte transfer profile, canonical decoding | `accounts.TransferEnvelope` | `test_envelope_is_exactly_107_bytes` |
 | Nonce replay, cross-chain replay, expiry | `AccountRegistry.transfer` | `test_replayed_nonce_is_rejected`, `test_cross_network_replay_is_rejected`, `test_expired_transaction_is_rejected` |
 | Rotation keeps the address, retires the old key | `AccountRegistry.rotate` | `test_rotation_keeps_the_identifier_and_retires_the_old_key` |

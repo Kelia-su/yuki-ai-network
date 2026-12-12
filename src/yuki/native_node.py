@@ -72,6 +72,14 @@ from .settlement import (
 GENESIS_PREVIOUS = "0" * 64
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 MAX_REPLICA_WEIGHT = (1 << 63) - 1
+#: Hard cap on the number of float values one replica evidence file may carry.
+#: The stage-3 CPU acceptance model has 478,976 parameters (~3.8 MiB as float64);
+#: 4 Mi elements (32 MiB of tensors) leaves >8x headroom while preventing a
+#: malformed reveal from being flattened into a multi-gigabyte Python float list.
+MAX_REPLICA_EVIDENCE_ELEMENTS = 4_194_304
+#: Hard cap on the loss-trace entries in replica evidence.  Replica groups are
+#: fixed to at most 128 steps, so even a generous future segment fits easily.
+MAX_REPLICA_EVIDENCE_LOSSES = 4096
 INSECURE_REPLICA_TEST_MODE_ENV = "YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE"
 NATIVE_BLOCK_VERSION = 4
 NATIVE_BLOCK_VERSION_V3 = 3
@@ -133,6 +141,16 @@ class DisputeOpen(NativeNodeError):
 
 class RollbackRefused(NativeNodeError):
     pass
+
+
+class ReplicaEvidenceError(NativeNodeError):
+    """A replica reveal could not be verified against its committed digests.
+
+    This is distinct from caller errors (unknown group, wrong reveal count, ...):
+    the stored reveal is itself unusable, so the group must not stay in
+    ``revealing`` forever.  It is marked ``disputed`` and can be resolved by
+    referee arbitration instead.
+    """
 
 
 def _digest32(value: bytes | str, *, field: str) -> bytes:
@@ -454,6 +472,35 @@ class NativeBlock:
         if data.get("hash") != block.hash:
             raise BlockValidationError("native block hash does not match its contents")
         return block
+
+
+def _replica_evidence_values(header, delta) -> tuple[list[float], list | None]:
+    """Flatten parsed replica evidence under a hard protocol cap.
+
+    Both the reveal path (commitment recomputation) and the evaluation path
+    (plausibility + comparison) need the evidence as a flat float sequence.  The
+    evidence is untrusted, so the element and loss counts are checked *before*
+    the list comprehension: without the cap a single malformed reveal could turn
+    a few hundred MiB of tensor bytes into a multi-gigabyte Python float list.
+    """
+    total = 0
+    for name in sorted(delta):
+        total += int(delta[name].size)
+        if total > MAX_REPLICA_EVIDENCE_ELEMENTS:
+            raise ReplicaEvidenceError(
+                "replica evidence exceeds the "
+                f"{MAX_REPLICA_EVIDENCE_ELEMENTS}-element protocol limit")
+    losses = header.get("losses")
+    if losses is not None:
+        if not isinstance(losses, list):
+            raise ReplicaEvidenceError("replica evidence loss trace is malformed")
+        if len(losses) > MAX_REPLICA_EVIDENCE_LOSSES:
+            raise ReplicaEvidenceError(
+                "replica evidence loss trace exceeds the "
+                f"{MAX_REPLICA_EVIDENCE_LOSSES}-entry protocol limit")
+    values = [float(value) for name in sorted(delta)
+              for value in delta[name].reshape(-1)]
+    return values, losses
 
 
 class NativeNode:
@@ -2180,8 +2227,7 @@ class NativeNode:
             from .text_work import parse_evidence
             try:
                 header, delta = parse_evidence(evidence)
-                values = [float(value) for name in sorted(delta)
-                          for value in delta[name].reshape(-1)]
+                values, _ = _replica_evidence_values(header, delta)
             except Exception as exc:  # noqa: BLE001
                 raise NativeNodeError(f"cannot verify replica commitment: {exc}") from exc
         with self.store.transaction() as conn:
@@ -2321,7 +2367,23 @@ class NativeNode:
     def evaluate_replica_group(self, coordinate_digest: str,
                                evidences: list[bytes], *, spot_check_rate: float = 0.0,
                                seed: bytes = b"") -> dict:
-        """Compare replica evidence; no work or reward is written by this step."""
+        """Compare replica evidence; no work or reward is written by this step.
+
+        Evidence that cannot be verified never leaves the group stuck in
+        ``revealing``: the group is marked ``disputed`` (resolvable through
+        referee arbitration) and the verification error is re-raised.
+        """
+        try:
+            return self._evaluate_replica_group(
+                coordinate_digest, evidences,
+                spot_check_rate=spot_check_rate, seed=seed)
+        except ReplicaEvidenceError as exc:
+            self._mark_replica_group_disputed(coordinate_digest, str(exc))
+            raise
+
+    def _evaluate_replica_group(self, coordinate_digest: str,
+                                evidences: list[bytes], *, spot_check_rate: float = 0.0,
+                                seed: bytes = b"") -> dict:
         if not isinstance(evidences, list) or not all(isinstance(e, bytes) for e in evidences):
             raise NativeNodeError("evidences must be a list of bytes")
         if not 0.0 <= spot_check_rate <= 1.0:
@@ -2352,43 +2414,61 @@ class NativeNode:
                 raise NativeNodeError("evidence count does not match replica slots")
             for slot, evidence in zip(slots, evidences):
                 if hashlib.sha256(evidence).hexdigest() != str(slot["evidence_digest"]):
-                    raise NativeNodeError("evidence bytes do not match the signed digest")
+                    raise ReplicaEvidenceError(
+                        "evidence bytes do not match the signed digest")
                 try:
                     header, delta = text_work.parse_evidence(evidence)
                 except Exception as exc:
-                    raise NativeNodeError(f"replica evidence is malformed: {exc}") from exc
+                    raise ReplicaEvidenceError(
+                        f"replica evidence is malformed: {exc}") from exc
+                # Cap the element/loss counts before the evidence is flattened:
+                # a malformed reveal must not be able to allocate a huge float list.
+                values, losses = _replica_evidence_values(header, delta)
                 if header.get("account") != bytes(group["assignment_account"]).hex():
-                    raise NativeNodeError("replica evidence belongs to another assignment account")
+                    raise ReplicaEvidenceError(
+                        "replica evidence belongs to another assignment account")
                 self._verify_assignment_evidence(conn, group, header)
                 if str(header.get("coordinate_digest")) != coordinate_digest:
-                    raise NativeNodeError("replica evidence belongs to another coordinate")
+                    raise ReplicaEvidenceError(
+                        "replica evidence belongs to another coordinate")
                 if bool(group["require_commitment"]):
-                    if int(header.get("work_units", -1)) != int(group["total_weight"]):
-                        raise NativeNodeError(
+                    try:
+                        work_units = int(header.get("work_units", -1))
+                        steps = int(header.get("steps", -1))
+                    except (TypeError, ValueError) as exc:
+                        raise ReplicaEvidenceError(
+                            f"replica evidence has malformed counts: {exc}") from exc
+                    if work_units != int(group["total_weight"]):
+                        raise ReplicaEvidenceError(
                             "replica evidence work_units does not match total_weight")
-                    if int(header.get("steps", -1)) != int(group["steps"]):
-                        raise NativeNodeError(
+                    if steps != int(group["steps"]):
+                        raise ReplicaEvidenceError(
                             "replica evidence steps does not match group steps")
                 backend = header.get("backend")
                 if not isinstance(backend, dict):
-                    raise NativeNodeError("replica evidence has no backend fingerprint")
+                    raise ReplicaEvidenceError(
+                        "replica evidence has no backend fingerprint")
                 backend_hash = hashlib.sha256(
                     canonical.canonical_json(backend)).hexdigest()
                 if backend_hash != str(slot["backend_hash"]):
-                    raise NativeNodeError("replica evidence backend does not match the slot")
-                values = [float(value) for name in sorted(delta)
-                          for value in delta[name].reshape(-1)]
-                plausibility = replica_protocol.plausibility_check(
-                    values, loss_trace=header.get("losses"))
+                    raise ReplicaEvidenceError(
+                        "replica evidence backend does not match the slot")
+                try:
+                    plausibility = replica_protocol.plausibility_check(
+                        values, loss_trace=losses)
+                except (TypeError, ValueError) as exc:
+                    raise ReplicaEvidenceError(
+                        f"replica evidence failed plausibility: {exc}") from exc
                 if not plausibility.ok:
-                    raise NativeNodeError(
+                    raise ReplicaEvidenceError(
                         f"replica evidence failed plausibility: {plausibility.reason}")
             try:
                 verdict = replication.compare_replicas(
                     evidences, atol=replication.tolerance_for_steps(
                         int(group["steps"]))["atol"])
             except replication.ReplicationError as exc:
-                raise NativeNodeError(f"replica comparison failed: {exc}") from exc
+                raise ReplicaEvidenceError(
+                    f"replica comparison failed: {exc}") from exc
             state = conn.execute(
                 "SELECT height, state_root FROM node_state WHERE id=1").fetchone()
             height = 0 if state is None else int(state["height"])
@@ -2466,6 +2546,23 @@ class NativeNode:
             return {"coordinate_digest": coordinate_digest, "status": status,
                     "audit_mode": "replicated" if status == "accepted" else "pending",
                     "verdict": verdict_dict}
+
+    def _mark_replica_group_disputed(self, coordinate_digest: str,
+                                     reason: str) -> None:
+        """Leave a group with unverifiable reveals retryable by arbitration.
+
+        A malformed reveal used to raise out of evaluation while the group stayed
+        in ``revealing``; every later evaluation failed on the same stored bytes,
+        so one bad replica could wedge the group until the reveal deadline.  The
+        status guard keeps a concurrent finalize/arbitration write authoritative.
+        """
+        verdict = {"referee": False,
+                   "reason": f"replica evidence rejected: {reason}"}
+        with self.store.transaction() as conn:
+            conn.execute(
+                "UPDATE replica_groups SET status='disputed', verdict_json=? "
+                "WHERE coordinate_digest=? AND status='revealing'",
+                (json.dumps(verdict, sort_keys=True), coordinate_digest))
 
     def replay_referee_slot(self, assignment, *, slot: int,
                             baseline_path, corpus_path, result_checkpoint_path,
@@ -2624,6 +2721,19 @@ class NativeNode:
         self.store.sync()
         return result
 
+    def _referee_is_eligible(self, registry, referee: bytes) -> bool:
+        """Whether an already-recorded attestation may count toward the threshold.
+
+        Record-time checks are authoritative; this only re-checks that the
+        referee is still active and still on the allowlist at apply time.
+        """
+        if not registry.exists(referee) or registry.is_revoked(referee):
+            return False
+        if (self.referee_allowlist is not None
+                and referee.hex() not in self.referee_allowlist):
+            return False
+        return True
+
     def apply_referee_attestations(self, coordinate_digest: str, *,
                                    threshold: int = 2) -> dict:
         """Apply per-slot referee attestations with a distinct-referee threshold."""
@@ -2653,28 +2763,27 @@ class NativeNode:
             accepted_all = True
             verdicts = {}
             for slot in slots:
-                referees = conn.execute(
-                    "SELECT DISTINCT referee FROM replica_referee_attestations "
+                attestations = conn.execute(
+                    "SELECT referee, passed FROM replica_referee_attestations "
                     "WHERE coordinate_digest=? AND slot=?",
                     (coordinate_digest, int(slot["slot"]))).fetchall()
+                # An attestation from a referee that is no longer eligible
+                # (revoked, unregistered or dropped from the allowlist) must not
+                # block arbitration: one ineligible referee could otherwise wedge
+                # the group in ``disputed`` forever.  Ignore it for counting; the
+                # authenticated rows stay recorded for audit.
                 if production:
-                    for referee_row in referees:
-                        referee = bytes(referee_row["referee"])
-                        if (not registry.exists(referee)
-                                or registry.is_revoked(referee)):
-                            raise NativeNodeError("referee is no longer active")
-                        if (self.referee_allowlist is not None
-                                and referee.hex() not in self.referee_allowlist):
-                            raise NativeNodeError("referee is not authorized")
-                rows = conn.execute(
-                    "SELECT DISTINCT passed FROM replica_referee_attestations "
-                    "WHERE coordinate_digest=? AND slot=?",
-                    (coordinate_digest, int(slot["slot"]))).fetchall()
-                count = conn.execute(
-                    "SELECT COUNT(DISTINCT referee) FROM replica_referee_attestations "
-                    "WHERE coordinate_digest=? AND slot=? AND passed=1",
-                    (coordinate_digest, int(slot["slot"]))).fetchone()[0]
-                if count < threshold or len(rows) != 1 or not int(rows[0]["passed"]):
+                    eligible = [
+                        row for row in attestations
+                        if self._referee_is_eligible(registry, bytes(row["referee"]))
+                    ]
+                else:
+                    eligible = attestations
+                passed_count = len({
+                    bytes(row["referee"]) for row in eligible
+                    if int(row["passed"]) == 1})
+                passed_values = {bool(int(row["passed"])) for row in eligible}
+                if passed_count < threshold or passed_values != {True}:
                     accepted_all = False
                     verdicts[str(slot["slot"])] = False
                 else:
@@ -2899,17 +3008,21 @@ class NativeNode:
         if row is None:
             raise NativeNodeError("replica group has no assignment envelope")
         if str(header.get("config_digest")) != str(row["config_digest"]):
-            raise NativeNodeError("evidence config_digest does not match assignment")
+            raise ReplicaEvidenceError(
+                "evidence config_digest does not match assignment")
         if str(header.get("corpus_sha256")) != str(row["corpus_sha256"]):
-            raise NativeNodeError("evidence corpus_sha256 does not match assignment")
+            raise ReplicaEvidenceError(
+                "evidence corpus_sha256 does not match assignment")
         if str(header.get("baseline_file_sha256")) != str(row["baseline_digest"]):
-            raise NativeNodeError("evidence baseline does not match assignment")
+            raise ReplicaEvidenceError(
+                "evidence baseline does not match assignment")
         tensors = header.get("tensors")
         if not isinstance(tensors, (dict, list)):
-            raise NativeNodeError("evidence has no tensor layout")
+            raise ReplicaEvidenceError("evidence has no tensor layout")
         layout = hashlib.sha256(canonical.canonical_json(tensors)).hexdigest()
         if layout != str(row["layout_digest"]):
-            raise NativeNodeError("evidence tensor layout does not match assignment")
+            raise ReplicaEvidenceError(
+                "evidence tensor layout does not match assignment")
 
     def _verify_replica_workers(
         self,
@@ -4646,6 +4759,37 @@ class NativeNode:
                 "producer": self.producer_public,
                 "state_commitment": self.state_commitment(),
                 **counts,
+            }
+
+    def status_light(self) -> dict:
+        """O(1) health view: no table counts and no state-root recomputation.
+
+        :meth:`status` counts rows in ``blocks``/``transactions``/``works``/
+        ``rewards`` and rebuilds the commitment over every consensus table, so
+        its cost grows with the database.  The HTTP ``/health`` and ``/network``
+        routes are reachable by remote callers and use this view instead; the
+        only read is the single ``node_state`` row.  ``blocks`` is derived from
+        the height (heights ``0..height`` each have exactly one canonical block)
+        rather than counted.
+        """
+        with self.store.read() as conn:
+            state = conn.execute(
+                "SELECT height, current_day FROM node_state WHERE id = 1"
+            ).fetchone()
+            if state is None:
+                raise NativeNodeError("node state is missing")
+            height = int(state["height"])
+            return {
+                "network": self.network,
+                "mode": "native-testnet",
+                "production": False,
+                "chain_id": self.chain_id,
+                "height": height,
+                "day": int(state["current_day"]),
+                "clock_mode": self.clock_mode,
+                "manual_clock": True,
+                "producer": self.producer_public,
+                "blocks": height + 1,
             }
 
     def account(self, address: bytes):

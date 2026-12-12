@@ -67,6 +67,8 @@ def make_job(index: int) -> dict:
 def make_bundle(count: int = 2) -> dict:
     return {
         "bundle_id": digest("bundle-id"),
+        "chain_id": CHAIN_ID,
+        "network": NETWORK,
         "jobs": [make_job(index) for index in range(count)],
         "expires_height": 999999,
     }
@@ -89,12 +91,14 @@ def _sign(key: HybridKeyPair, *, tx_type: str, nonce: int, sender: str,
 
 
 def _make_chain(keys: list[HybridKeyPair], *,
-                native_bundle_signer: str = "") -> tuple[Chain, list[str], tuple[str, ...]]:
+                native_bundle_signer: str = "",
+                native_network: str = "") -> tuple[Chain, list[str], tuple[str, ...]]:
     """Genesis a chain and register every key as a native account."""
     addresses = [_address(key) for key in keys]
     validators = tuple(digest(f"bundle-val-{index}") for index in range(4))
     params = ChainParams(chain_id=CHAIN_ID, validators=validators,
-                         native_bundle_signer=native_bundle_signer)
+                         native_bundle_signer=native_bundle_signer,
+                         native_network=native_network)
     chain = Chain.genesis(params, {}, require_signatures=True)
     for index, key in enumerate(keys):
         chain.produce_block(
@@ -332,6 +336,85 @@ def test_native_bundle_signer_changes_params_hash_only_when_set():
     with pytest.raises(ChainError):
         ChainParams(chain_id=CHAIN_ID, validators=validators,
                     native_bundle_signer=signer.upper())
+
+
+def test_bundle_chain_id_is_required_and_must_match_the_transaction():
+    keys = [HybridKeyPair.generate() for _ in range(3)]
+    chain, addresses, validators = _make_chain(keys)
+
+    # A bundle signed without a chain binding cannot be registered.
+    missing = make_bundle(2)
+    del missing["chain_id"]
+    envelope = sign_bundle(missing, keys[0])
+    with pytest.raises(ChainError):
+        chain.produce_block((_bundle_tx(keys[0], addresses[0], envelope, 1),),
+                            timestamp=4, proposer=validators[1])
+    assert chain.ledger.native_job_bundles == {}
+    assert chain.ledger.nonce(addresses[0]) == 1
+
+    # A bundle signed for another chain is rejected even with a valid signature.
+    wrong_chain = make_bundle(2)
+    wrong_chain["chain_id"] = CHAIN_ID + 1
+    envelope = sign_bundle(wrong_chain, keys[0])
+    with pytest.raises(ChainError):
+        chain.produce_block((_bundle_tx(keys[0], addresses[0], envelope, 1),),
+                            timestamp=4, proposer=validators[1])
+    assert chain.ledger.native_job_bundles == {}
+
+    # The matching chain binding registers normally.
+    envelope = sign_bundle(make_bundle(2), keys[0])
+    chain.produce_block((_bundle_tx(keys[0], addresses[0], envelope, 1),),
+                        timestamp=4, proposer=validators[1])
+    assert bundle_digest(envelope["bundle"]) in chain.ledger.native_job_bundles
+    assert chain.ledger.nonce(addresses[0]) == 2
+
+
+def test_configured_native_network_is_enforced():
+    keys = [HybridKeyPair.generate() for _ in range(3)]
+    chain, addresses, validators = _make_chain(keys, native_network=NETWORK)
+
+    # A bundle for another network is rejected even though chain_id matches.
+    foreign = make_bundle(2)
+    foreign["network"] = "other-testnet"
+    envelope = sign_bundle(foreign, keys[0])
+    with pytest.raises(ChainError):
+        chain.produce_block((_bundle_tx(keys[0], addresses[0], envelope, 1),),
+                            timestamp=4, proposer=validators[1])
+
+    # The network binding is required once the chain configures one.
+    missing = make_bundle(2)
+    del missing["network"]
+    envelope = sign_bundle(missing, keys[0])
+    with pytest.raises(ChainError):
+        chain.produce_block((_bundle_tx(keys[0], addresses[0], envelope, 1),),
+                            timestamp=4, proposer=validators[1])
+    assert chain.ledger.native_job_bundles == {}
+    assert chain.ledger.nonce(addresses[0]) == 1
+
+    # The matching network binding registers.
+    envelope = sign_bundle(make_bundle(2), keys[0])
+    chain.produce_block((_bundle_tx(keys[0], addresses[0], envelope, 1),),
+                        timestamp=4, proposer=validators[1])
+    assert bundle_digest(envelope["bundle"]) in chain.ledger.native_job_bundles
+
+
+def test_native_network_changes_params_hash_only_when_set():
+    validators = tuple(digest(f"net-hash-val-{index}") for index in range(4))
+    base = ChainParams(chain_id=CHAIN_ID, validators=validators)
+    explicit_empty = ChainParams(chain_id=CHAIN_ID, validators=validators,
+                                 native_network="")
+    assert base.params_hash == explicit_empty.params_hash
+    # Empty field is omitted from the committed params payload, so a chain
+    # configured before this field existed keeps its params_hash.
+    assert base.params_hash == params_hash(CHAIN_ID, validators)
+
+    configured = ChainParams(chain_id=CHAIN_ID, validators=validators,
+                             native_network=NETWORK)
+    assert configured.params_hash != base.params_hash
+    assert configured.params_hash == params_hash(
+        CHAIN_ID, validators, native_network=NETWORK)
+    with pytest.raises(ChainError):
+        ChainParams(chain_id=CHAIN_ID, validators=validators, native_network=7)
 
 
 def test_legacy_replica_group_without_bundle_digest_is_unchanged():

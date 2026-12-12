@@ -27,6 +27,8 @@ from yuki.native_node import NativeNode, NativeNodeError
 from yuki.text_dispatch import TextCoordinator, make_server, DispatchConflict, read_message, READ_CONTEXT
 from yuki.text_dispatch import validate_endpoint, mining_message, MINING_CONTEXT
 from yuki.text_dispatch import _log_audit_stats, challenge_message, CHALLENGE_CONTEXT
+from yuki.text_dispatch import MAX_TRACKED_BUCKETS, PROMOTE_ACCOUNTS_ENV
+from yuki.text_dispatch import PROMOTE_CONTEXT, promote_message
 
 
 @pytest.fixture(scope="module")
@@ -61,14 +63,15 @@ def register(node, wallet):
     assert node.register(key.public_key, key.sign(message, ctx=canonical.MLDSA_CTX_POP)) == wallet.address()
 
 
-def setup(root, fixture, producer=None, fresh=True, **server_options):
+def setup(root, fixture, producer=None, fresh=True, promote_accounts=None, **server_options):
     producer = producer or HybridKeyPair.generate()
     node = NativeNode(root / "node.db", network="yuki-testnet", producer_key=producer,
                       treasury_account=fixture.treasury.address())
     if fresh:
         register(node, fixture.wallet)
         register(node, fixture.treasury)
-    coordinator = TextCoordinator(node, root / "coordinator")
+    coordinator = TextCoordinator(node, root / "coordinator",
+                                  promote_accounts=promote_accounts)
     coordinator.register_task(fixture.assignment, baseline_path=fixture.baseline,
         corpus_path=fixture.corpus, settlement_day=0, window_id="window-0") if fresh else None
     server = make_server(coordinator, **server_options)
@@ -612,6 +615,39 @@ from yuki.text_dispatch import (MAX_RESULT_BODY, RESULT_CONTEXT, RateLimiter, Re
                                 TextDispatchHandler, result_message)
 
 
+def test_server_caps_active_request_handlers(tmp_path, monkeypatch):
+    from yuki.native_rpc import (
+        DEFAULT_MAX_CONCURRENT_REQUESTS, DEFAULT_REQUEST_QUEUE_SIZE,
+        MAX_CONCURRENT_REQUESTS_ENV,
+    )
+
+    node, coordinator = _bare_coordinator(tmp_path)
+    try:
+        monkeypatch.delenv(MAX_CONCURRENT_REQUESTS_ENV, raising=False)
+        server = make_server(coordinator)
+        try:
+            assert server.request_gate.max_concurrent == DEFAULT_MAX_CONCURRENT_REQUESTS
+            assert server.request_queue_size == DEFAULT_REQUEST_QUEUE_SIZE
+        finally:
+            server.server_close()
+        server = make_server(coordinator, max_concurrent=2)
+        try:
+            assert server.request_gate.max_concurrent == 2
+        finally:
+            server.server_close()
+        monkeypatch.setenv(MAX_CONCURRENT_REQUESTS_ENV, "5")
+        server = make_server(coordinator)
+        try:
+            assert server.request_gate.max_concurrent == 5
+        finally:
+            server.server_close()
+        monkeypatch.setenv(MAX_CONCURRENT_REQUESTS_ENV, "0")
+        with pytest.raises(ValueError):
+            make_server(coordinator)
+    finally:
+        node.store.close()
+
+
 class FakeClock:
     def __init__(self):
         self.now = 1000.0
@@ -763,6 +799,34 @@ def test_token_bucket_refills_and_reports_wait():
     clock.now += 0.5
     assert bucket.check("a") == 0.0
     assert bucket.check("a") > 0
+
+
+def test_rate_limit_bucket_map_is_hard_capped_with_lru_eviction():
+    clock = FakeClock()
+    # No time passes, so no bucket refills and the "refilled" eviction path used
+    # to leave an attacker-inflated map in place forever.
+    bucket = RateLimiter(1.0, 1, clock=clock)
+    for index in range(MAX_TRACKED_BUCKETS + 100):
+        bucket.check(f"key-{index}")
+    assert bucket.tracked_buckets == MAX_TRACKED_BUCKETS
+    # The oldest entries were evicted; the most recent one is still tracked.
+    first_tracked = "key-" + str(MAX_TRACKED_BUCKETS + 99)
+    assert bucket.check(first_tracked) > 0
+    assert bucket.tracked_buckets == MAX_TRACKED_BUCKETS
+    # Touching a key refreshes it; a new key then evicts the next-oldest one.
+    bucket.check("key-100")
+    bucket.check("overflow-key")
+    assert bucket.check("key-100") > 0
+
+
+def test_result_authorization_replay_cache_is_hard_capped():
+    limits = RequestLimits()
+    for index in range(MAX_TRACKED_BUCKETS + 10):
+        assert limits.first_use(index.to_bytes(32, "big"))
+    assert limits.tracked_signatures == MAX_TRACKED_BUCKETS
+    # The most recently seen signature is still remembered as a replay.
+    newest = (MAX_TRACKED_BUCKETS + 9).to_bytes(32, "big")
+    assert limits.first_use(newest) is False
 
 
 def test_ip_rate_limit_returns_429_with_retry_after(tmp_path, fixture):
@@ -1054,6 +1118,37 @@ def test_bonds_endpoint_reports_locked_total(tmp_path, fixture):
         stop(context)
 
 
+def test_health_and_network_do_not_scan_the_work_tables(tmp_path, fixture):
+    """The remote health routes must stay O(1) as work, rewards and blocks grow."""
+    context = setup(tmp_path, fixture)
+    statements = []
+    context.node.store._conn.set_trace_callback(statements.append)
+    try:
+        for path in ("/health", "/network"):
+            statements.clear()
+            with urlopen(context.url + path, timeout=20) as response:
+                body = json.load(response)
+            assert body["network"] == "yuki-testnet"
+            assert body["height"] == 0 and body["day"] == 0
+            assert body["blocks"] == 1
+            assert body["producer"] == context.node.producer_public
+            assert 1 <= len(statements) <= 2, statements
+            assert all("node_state" in sql for sql in statements), statements
+            assert not any("count(" in sql.lower() for sql in statements), statements
+        # Now the database holds a work row and an accepted result; /health must
+        # still not read the works/rewards/transactions tables.
+        post(context.url, fixture.payload)
+        statements.clear()
+        with urlopen(context.url + "/health", timeout=20) as response:
+            body = json.load(response)
+        assert body["height"] == 0
+        assert len(statements) <= 2, statements
+        assert not any("works" in sql for sql in statements), statements
+    finally:
+        context.node.store._conn.set_trace_callback(None)
+        stop(context)
+
+
 def test_an_accepted_result_records_its_signed_share(tmp_path, fixture):
     """A challenge replay needs the worker's signature, so it must be stored."""
     context = setup(tmp_path, fixture)
@@ -1151,30 +1246,90 @@ def test_challenge_route_upholds_a_good_work_without_a_bond(tmp_path, fixture):
         stop(context)
 
 
-def test_promote_pending_requires_a_signature(tmp_path, fixture):
-    import time
-    from yuki.text_dispatch import PROMOTE_CONTEXT, promote_message
+def _promote_headers(wallet, stamp=None):
+    stamp = int(time.time()) if stamp is None else stamp
+    return {
+        "X-Yuki-Account": wallet.address().hex(),
+        "X-Yuki-Time": str(stamp),
+        "X-Yuki-Signature": wallet.key_pair().sign(
+            promote_message(stamp), ctx=PROMOTE_CONTEXT).to_bytes().hex(),
+    }
 
-    context = setup(tmp_path, fixture)
+
+def _post_promote(context, wallet, stamp=None):
+    return urlopen(
+        Request(context.url + "/promote-pending", data=b"", method="POST",
+                headers=_promote_headers(wallet, stamp)), timeout=20)
+
+
+def test_promote_pending_requires_a_signature(tmp_path, fixture):
+    context = setup(tmp_path, fixture, promote_accounts={fixture.wallet.address()})
     try:
         request = Request(context.url + "/promote-pending", data=b"", method="POST")
         with pytest.raises(HTTPError) as failed:
             urlopen(request, timeout=20)
         assert failed.value.code == 401
 
-        key = fixture.wallet.key_pair()
-        stamp = int(time.time())
-        headers = {
-            "X-Yuki-Account": fixture.wallet.address().hex(),
-            "X-Yuki-Time": str(stamp),
-            "X-Yuki-Signature": key.sign(
-                promote_message(stamp), ctx=PROMOTE_CONTEXT).to_bytes().hex(),
-        }
-        response = urlopen(Request(context.url + "/promote-pending", data=b"",
-                                   headers=headers, method="POST"), timeout=20)
-        assert response.status == 200
+        with _post_promote(context, fixture.wallet) as response:
+            assert response.status == 200
+            assert json.load(response)["scanned"] == 0
     finally:
         stop(context)
+
+
+def test_promote_pending_denies_a_registered_account_that_is_not_an_authority(tmp_path, fixture):
+    # Both fixture.wallet and fixture.treasury are registered; only one is named.
+    context = setup(tmp_path, fixture, promote_accounts={fixture.treasury.address()})
+    try:
+        with pytest.raises(HTTPError) as denied:
+            _post_promote(context, fixture.wallet)
+        assert denied.value.code == 403
+        assert "not authorized" in denied.value.read().decode()
+        with _post_promote(context, fixture.treasury) as response:
+            assert response.status == 200
+    finally:
+        stop(context)
+
+
+def test_promote_pending_is_disabled_when_no_authority_is_configured(tmp_path, fixture, monkeypatch):
+    monkeypatch.delenv(PROMOTE_ACCOUNTS_ENV, raising=False)
+    context = setup(tmp_path, fixture)
+    try:
+        assert context.coordinator.promote_accounts == frozenset()
+        with pytest.raises(HTTPError) as denied:
+            _post_promote(context, fixture.wallet)
+        assert denied.value.code == 403
+    finally:
+        stop(context)
+
+
+def test_promote_authority_allowlist_is_loaded_from_the_environment(tmp_path, fixture, monkeypatch):
+    account = fixture.wallet.address().hex()
+    # Comma or whitespace separated; upper-case input is normalised to lower.
+    monkeypatch.setenv(
+        PROMOTE_ACCOUNTS_ENV,
+        f" {fixture.treasury.address().hex()}, {account.upper()} ")
+    context = setup(tmp_path, fixture)
+    try:
+        assert context.coordinator.is_promote_authority(fixture.wallet.address())
+        with _post_promote(context, fixture.wallet) as response:
+            assert response.status == 200
+    finally:
+        stop(context)
+
+
+def test_promote_authority_allowlist_rejects_malformed_entries(tmp_path, monkeypatch):
+    from yuki.text_dispatch import DispatchError
+
+    node = NativeNode(tmp_path / "node.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    try:
+        for bad in ("not-hex", "ab" * 31, "zz" * 32):
+            monkeypatch.setenv(PROMOTE_ACCOUNTS_ENV, bad)
+            with pytest.raises(DispatchError):
+                TextCoordinator(node, tmp_path / "bad-coordinator")
+    finally:
+        node.store.close()
 
 
 def test_result_requires_a_commitment_when_configured(tmp_path, fixture, monkeypatch):

@@ -86,6 +86,8 @@ def make_job(index: int) -> dict:
 def make_bundle(count: int) -> dict:
     return {
         "bundle_id": sha256("consensus-probe-bundle"),
+        "chain_id": CHAIN_ID,
+        "network": NETWORK,
         "jobs": [make_job(index) for index in range(count)],
         "expires_height": 999999,
     }
@@ -111,7 +113,8 @@ def build_chain(key: HybridKeyPair,
         sha256(f"consensus-probe-validator-{index}")
         for index in range(VALIDATOR_COUNT))
     chain = Chain.genesis(
-        ChainParams(chain_id=CHAIN_ID, validators=validators), {},
+        ChainParams(chain_id=CHAIN_ID, validators=validators,
+                    native_network=NETWORK), {},
         require_signatures=True)
     registration = signed_register_transaction(key, address)
     block = chain.produce_block(

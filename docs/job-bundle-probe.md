@@ -209,18 +209,22 @@ the artifact on demand. The parent re-reads every artifact it verifies.
 canonical `yuki-job-bundle/v1` signature, binds the sender account to the
 signer key, rejects duplicate/tampered bundles, and `NATIVE_REPLICA_GROUP` can
 reference a `bundle_digest`; the group signature binds that digest and the
-assignment id must be one of the registered jobs. Optional
-`native_bundle_signer` is an address allowlist and is included in `params_hash`
-only when non-empty. Legacy groups without a bundle digest are unchanged.
+assignment id must be one of the registered jobs. The signed bundle must carry
+`chain_id == tx.chain_id`, and a chain configured with `native_network` also
+requires the signed network to match. Optional `native_bundle_signer` and
+`native_network` are included in `params_hash` only when non-empty. Legacy
+groups without a bundle digest are unchanged.
 
 ## VPS submission into consensus
 
 `src/yuki/job_bundle_submit.py` builds and signs the `NATIVE_JOB_BUNDLE`
 transaction and submits it through a real `ConsensusNode.submit_transaction`
 mempool (or applies it through `Chain.produce_block`). It pre-flights signer
-registration/key/nonce/allowlist, drives one block, verifies ledger state
-(bundle digest, signer, job ids, changed root), and removes the tx from the
-mempool if block production fails.
+registration/key/nonce/allowlist, rejects a bundle whose signed `chain_id` (or
+configured `native_network`) does not match before touching the mempool, guards
+against driving blocks on a live/persistent node, drives one block, verifies
+ledger state (bundle digest, signer, job ids, changed root), and removes the tx
+from the mempool if block production fails.
 
 ```bash
 PYTHONPATH=src python scripts/job_bundle_consensus_probe.py
@@ -251,6 +255,8 @@ validated and deterministic.
 probe scripts drive a single-node local ledger, not BFT/P2P finality
 TLS uses system CA store; no certificate pinning
 pinned transport keeps one address and has no failover
+datafetch enforces a total wall-clock deadline, cache budgets, and Content-Range
+promotion no longer accepts arbitrary registered accounts
 job_bundle_train_probe still returns full evidence for cross-card comparison;
   gpu_worker_pool uses digest-only + on-demand artifacts
 probe still carries a local baseline path (not a remote baseline locator)

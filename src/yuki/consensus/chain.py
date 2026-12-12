@@ -55,7 +55,8 @@ def params_hash(chain_id: int, validators: Iterable[str],
                 settlement_cap: int = 0,
                 auditor_accounts: tuple[str, ...] = (),
                 beacon_operator: str = "",
-                native_bundle_signer: str = "") -> str:
+                native_bundle_signer: str = "",
+                native_network: str = "") -> str:
     if isinstance(chain_id, bool) or not isinstance(chain_id, int) or chain_id < 0:
         raise ChainError("chain_id must be a non-negative integer")
     items = list(validators)
@@ -90,6 +91,9 @@ def params_hash(chain_id: int, validators: Iterable[str],
             bytes.fromhex(native_bundle_signer)
         except ValueError as exc:
             raise ChainError("native_bundle_signer must be valid hex") from exc
+    if native_network:
+        if not isinstance(native_network, str) or not native_network:
+            raise ChainError("native_network must be a non-empty string")
     payload = {
         "domain": "yuki-consensus-params/v1",
         "chain_id": chain_id,
@@ -105,6 +109,8 @@ def params_hash(chain_id: int, validators: Iterable[str],
         payload["beacon_operator"] = beacon_operator
     if native_bundle_signer:
         payload["native_bundle_signer"] = native_bundle_signer
+    if native_network:
+        payload["native_network"] = native_network
     return hashlib.sha256(canonical.tagged(
         DOMAIN_PARAMS, canonical.canonical_json(payload))).hexdigest()
 
@@ -137,6 +143,7 @@ class ChainParams:
     auditor_accounts: tuple[str, ...] = ()
     beacon_operator: str = ""
     native_bundle_signer: str = ""
+    native_network: str = ""
 
     def __post_init__(self) -> None:
         if not self.validators:
@@ -192,6 +199,8 @@ class ChainParams:
                 bytes.fromhex(self.native_bundle_signer)
             except ValueError as exc:
                 raise ChainError("native_bundle_signer must be valid hex") from exc
+        if not isinstance(self.native_network, str):
+            raise ChainError("native_network must be a string")
         params_hash(
             self.chain_id, self.validators, self.model_root,
             settlement_authority=self.settlement_authority,
@@ -201,7 +210,8 @@ class ChainParams:
             settlement_cap=self.settlement_cap,
             auditor_accounts=self.auditor_accounts,
             beacon_operator=self.beacon_operator,
-            native_bundle_signer=self.native_bundle_signer)
+            native_bundle_signer=self.native_bundle_signer,
+            native_network=self.native_network)
 
     @property
     def validator_hash(self) -> str:
@@ -218,7 +228,8 @@ class ChainParams:
             settlement_cap=self.settlement_cap,
             auditor_accounts=self.auditor_accounts,
             beacon_operator=self.beacon_operator,
-            native_bundle_signer=self.native_bundle_signer)
+            native_bundle_signer=self.native_bundle_signer,
+            native_network=self.native_network)
 
 
 class Chain:
@@ -245,7 +256,8 @@ class Chain:
                             native_arbitrator=params.settlement_authority,
                             native_treasury=params.treasury_account,
                             native_beacon_operator=params.beacon_operator,
-                            native_bundle_signer=params.native_bundle_signer)
+                            native_bundle_signer=params.native_bundle_signer,
+                            native_network=params.native_network)
         for account, amount in (balances or {}).items():
             ledger.credit(account, amount,
                           (account_keys or {}).get(account))

@@ -2,8 +2,9 @@ from __future__ import annotations
 import hashlib, pathlib
 from decimal import Decimal
 from functools import lru_cache
+import numpy as np
 import pytest
-from yuki import SIGNATURE_SUITE, canonical, text_lm, text_work
+from yuki import SIGNATURE_SUITE, canonical, native_node, text_lm, text_work
 from yuki.accounts import RotationEnvelope, registration_message, rotation_possession_message
 from yuki.crypto.address import address_commitment
 from yuki.crypto.hybrid import HybridKeyPair
@@ -1393,3 +1394,212 @@ def test_replica_group_accepts_128_step_policy(share_node):
             allow_unregistered_workers=True, steps=129, settlement_day=0,
             window_id="steps", slots=_share_slots(2), total_weight=2,
             require_commitment=False)
+
+
+# -- hardening: referee arbitration and replica-evidence DoS -----------------
+
+
+def _disputed_referee_group(tmp_path):
+    """A revealed two-slot group in ``disputed`` state, ready for arbitration."""
+    node = NativeNode(tmp_path / "referee-arb.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    coordinate = "a" * 64
+    node.create_replica_group(
+        coordinate, assignment_account=b"\x11" * 32, steps=1, settlement_day=0,
+        window_id="referee-arb", slots=_share_slots(2), total_weight=10,
+        allow_unregistered_workers=True, require_commitment=False)
+    for index in range(2):
+        _signed_reveal(
+            node, coordinate, index,
+            evidence_digest=hashlib.sha256(f"evidence-{index}".encode()).hexdigest(),
+            checkpoint_sha256=hashlib.sha256(b"cp" + bytes([index])).hexdigest(),
+            result_digest=hashlib.sha256(b"res" + bytes([index])).hexdigest())
+    assert node.record_replica_arbitration(
+        coordinate, {0: True, 1: False})["status"] == "disputed"
+    return node, coordinate
+
+
+def _record_referee_attestations(node, coordinate, keys):
+    """Register referee keys and record a passing attestation for every slot."""
+    with node.store.read() as conn:
+        slots = conn.execute(
+            "SELECT slot, evidence_digest, checkpoint_sha256, result_digest "
+            "FROM replica_slots WHERE coordinate_digest=? ORDER BY slot",
+            (coordinate,)).fetchall()
+    referees = []
+    for key in keys:
+        referee = _register_worker(node, key)
+        referees.append(referee)
+        for slot in slots:
+            attestation = RefereeAttestation(
+                coordinate_digest=coordinate, slot=int(slot["slot"]),
+                evidence_digest=str(slot["evidence_digest"]),
+                checkpoint_sha256=str(slot["checkpoint_sha256"]),
+                result_digest=str(slot["result_digest"]), passed=True,
+                replay_digest=hashlib.sha256(b"replay-" + referee).hexdigest(),
+                referee=referee)
+            node.record_referee_attestation(
+                attestation.body(), attestation.sign(key), key.public_key.to_bytes())
+    return referees
+
+
+def test_unauthorized_referee_attestation_does_not_block_arbitration(
+        tmp_path, monkeypatch):
+    node, coordinate = _disputed_referee_group(tmp_path)
+    try:
+        keys = [HybridKeyPair.generate() for _ in range(3)]
+        referees = _record_referee_attestations(node, coordinate, keys)
+        # The third referee fell out of the allowlist after its attestation was
+        # recorded.  One ineligible referee must not veto the valid threshold.
+        node.referee_allowlist = {referees[0].hex(), referees[1].hex()}
+        monkeypatch.delenv("YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE", raising=False)
+        applied = node.apply_referee_attestations(coordinate, threshold=2)
+        assert applied["status"] == "arbitrated"
+        assert applied["referee_verified"] == 1
+        assert applied["verdicts"] == {"0": True, "1": True}
+    finally:
+        node.store.close()
+
+
+def test_revoked_referee_attestation_does_not_block_arbitration(tmp_path, monkeypatch):
+    node, coordinate = _disputed_referee_group(tmp_path)
+    try:
+        keys = [HybridKeyPair.generate() for _ in range(3)]
+        referees = _record_referee_attestations(node, coordinate, keys)
+        node.referee_allowlist = {referee.hex() for referee in referees}
+        with node.store.transaction() as conn:
+            state, registry = node._load(conn)
+            registry.revoke(referees[2])
+            node._save_state(conn, registry, height=int(state["height"]),
+                             day=int(state["current_day"]))
+        monkeypatch.delenv("YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE", raising=False)
+        applied = node.apply_referee_attestations(coordinate, threshold=2)
+        assert applied["status"] == "arbitrated"
+        assert applied["referee_verified"] == 1
+    finally:
+        node.store.close()
+
+
+def test_all_ineligible_referee_attestations_leave_group_disputed(
+        tmp_path, monkeypatch):
+    node, coordinate = _disputed_referee_group(tmp_path)
+    try:
+        keys = [HybridKeyPair.generate() for _ in range(2)]
+        _record_referee_attestations(node, coordinate, keys)
+        node.referee_allowlist = {bytes(32).hex()}
+        monkeypatch.delenv("YUKI_ALLOW_INSECURE_REPLICA_TEST_MODE", raising=False)
+        applied = node.apply_referee_attestations(coordinate, threshold=2)
+        assert applied["status"] == "disputed"
+        assert applied["referee_verified"] == 0
+        assert applied["verdicts"] == {"0": False, "1": False}
+        with node.store.read() as conn:
+            assert conn.execute(
+                "SELECT status FROM replica_groups").fetchone()["status"] == "disputed"
+    finally:
+        node.store.close()
+
+
+def test_malformed_referee_attestation_is_still_rejected_at_record_time(tmp_path):
+    node, coordinate = _disputed_referee_group(tmp_path)
+    try:
+        with pytest.raises(NativeNodeError, match="invalid referee attestation"):
+            node.record_referee_attestation({"domain": "yuki-replica-referee/v1"},
+                                            b"", b"")
+        with node.store.read() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM replica_referee_attestations").fetchone()[0] == 0
+    finally:
+        node.store.close()
+
+
+def _oversized_evidence(assignment, elements):
+    return text_work.encode_evidence(
+        assignment, delta={"big": np.zeros(elements)},
+        result_checkpoint_sha256="a" * 64, losses=[])
+
+
+def test_oversized_replica_evidence_is_rejected_before_flattening(
+        tmp_path, monkeypatch):
+    assignment, honest, _ = _evidence(tmp_path)
+    monkeypatch.setattr(native_node, "MAX_REPLICA_EVIDENCE_ELEMENTS", 8)
+    oversized = _oversized_evidence(assignment, 9)
+    node = _group(tmp_path, assignment, oversized)
+    try:
+        with pytest.raises(NativeNodeError, match="8-element protocol limit"):
+            node.evaluate_replica_group(assignment.coordinate_digest,
+                                        [oversized, oversized])
+        with node.store.read() as conn:
+            status = conn.execute(
+                "SELECT status FROM replica_groups").fetchone()["status"]
+        assert status == "disputed", "a rejected reveal must not wedge the group"
+    finally:
+        node.store.close()
+
+
+def test_oversized_loss_trace_is_rejected_before_flattening(tmp_path, monkeypatch):
+    assignment, honest, _ = _evidence(tmp_path)
+    monkeypatch.setattr(native_node, "MAX_REPLICA_EVIDENCE_LOSSES", 4)
+    header, delta = text_work.parse_evidence(honest)
+    evidence = text_work.encode_evidence(
+        assignment, delta=delta,
+        result_checkpoint_sha256=str(header["result_checkpoint_sha256"]),
+        losses=[1.0] * 5)
+    node = _group(tmp_path, assignment, evidence)
+    try:
+        with pytest.raises(NativeNodeError, match="loss trace exceeds"):
+            node.evaluate_replica_group(assignment.coordinate_digest,
+                                        [evidence, evidence])
+        with node.store.read() as conn:
+            status = conn.execute(
+                "SELECT status FROM replica_groups").fetchone()["status"]
+        assert status == "disputed"
+    finally:
+        node.store.close()
+
+
+def test_oversized_replica_reveal_is_rejected_at_record_time(tmp_path, monkeypatch):
+    assignment, honest, _ = _evidence(tmp_path)
+    monkeypatch.setattr(native_node, "MAX_REPLICA_EVIDENCE_ELEMENTS", 8)
+    oversized = _oversized_evidence(assignment, 9)
+    node = NativeNode(tmp_path / "oversized-record.db", network="yuki-testnet",
+                      producer_key=HybridKeyPair.generate())
+    coordinate = "a" * 64
+    node.create_replica_group(
+        coordinate, assignment_account=b"\x11" * 32, steps=1, settlement_day=0,
+        window_id="oversized-record", slots=_share_slots(2), total_weight=10,
+        allow_unregistered_workers=True, require_commitment=False)
+    try:
+        with pytest.raises(NativeNodeError,
+                           match="cannot verify replica commitment.*8-element"):
+            node.record_replica_reveal(
+                coordinate, 0,
+                evidence_digest=hashlib.sha256(oversized).hexdigest(),
+                checkpoint_sha256="c" * 64, result_digest="d" * 64,
+                worker_signature=b"", evidence=oversized,
+                reveal_nonce="00" * 32)
+        with node.store.read() as conn:
+            assert conn.execute(
+                "SELECT status FROM replica_slots WHERE slot=0").fetchone()["status"] == "committed"
+            assert conn.execute(
+                "SELECT status FROM replica_groups").fetchone()["status"] == "collecting"
+    finally:
+        node.store.close()
+
+
+def test_malformed_replica_reveal_does_not_wedge_group(tmp_path):
+    assignment, honest, _ = _evidence(tmp_path)
+    garbage = b"not a text-work evidence file"
+    node = _group(tmp_path, assignment, garbage)
+    try:
+        with pytest.raises(NativeNodeError, match="malformed"):
+            node.evaluate_replica_group(assignment.coordinate_digest,
+                                        [garbage, garbage])
+        with node.store.read() as conn:
+            status = conn.execute(
+                "SELECT status FROM replica_groups").fetchone()["status"]
+        assert status == "disputed", "a malformed reveal must not wedge the group"
+        # The group is retryable: arbitration can still resolve it.
+        assert node.record_replica_arbitration(
+            assignment.coordinate_digest, {0: True, 1: True})["status"] == "arbitrated"
+    finally:
+        node.store.close()

@@ -563,3 +563,88 @@ def test_native_node_referee_replay_drill(tmp_path, text_fixture):
         assert all(int(row["passed"]) == 1 for row in rows)
     finally:
         node.store.close()
+
+
+# -- hardening: referee tolerance must follow the auditor's backend ----------
+
+
+def _rebuild_evidence(fixture, *, backend=None, scale=None):
+    """Rewrite the forged header and/or rescale the submitted delta."""
+    header, delta = text_work.parse_evidence(fixture.evidence)
+    header = dict(header)
+    if backend is not None:
+        header["backend"] = backend
+    if scale is not None:
+        delta = {name: array * scale for name, array in delta.items()}
+    parts = [text_work.EVIDENCE_MAGIC]
+    header_bytes = canonical.canonical_json(header)
+    parts += [len(header_bytes).to_bytes(4, "big"), header_bytes]
+    for name in sorted(delta):
+        parts.append(np.ascontiguousarray(delta[name], dtype="<f8").tobytes(order="C"))
+    return b"".join(parts)
+
+
+def _referee_audit(tmp_path, fixture, evidence, *, device_override, name):
+    return text_work.audit_worker_result(
+        fixture.assignment, evidence_bytes=evidence, signed_share=None,
+        public_key=None, verify_share=False,
+        baseline_path=fixture.baseline_path, corpus_path=fixture.corpus_path,
+        auditor_dir=tmp_path / name,
+        result_checkpoint_path=fixture.worker.checkpoint_path,
+        device_override=device_override, referee=True)
+
+
+@pytest.mark.parametrize("device_override", [None, "cpu"])
+def test_referee_tolerance_uses_auditor_backend_not_claimed_header(
+        tmp_path, text_fixture, monkeypatch, device_override):
+    selected = []
+    original = text_work.delta_tolerance_for_backend
+
+    def spy(backend, **kwargs):
+        selected.append(dict(backend or {}))
+        return original(backend, **kwargs)
+
+    monkeypatch.setattr(text_work, "delta_tolerance_for_backend", spy)
+    forged = _rebuild_evidence(
+        text_fixture, backend={"device": "cuda", "device_name": "fake-5060"})
+    verdict = _referee_audit(tmp_path, text_fixture, forged,
+                             device_override=device_override, name="tolerance-spy")
+    assert verdict.passed is True
+    assert selected == [{"device": "cpu"}]
+
+
+def test_forged_cuda_header_cannot_get_the_loose_cuda_guard(tmp_path, text_fixture):
+    # A +5e-5 relative rescale passes the provisional CUDA guard (1e-4) but fails
+    # the CPU guard (1e-5).  rtol=1e-3 keeps the element-wise check open so only
+    # the global Delta-W guard decides the verdict.
+    forged = _rebuild_evidence(
+        text_fixture, backend={"device": "cuda", "device_name": "fake-5060"},
+        scale=1.0 + 5e-5)
+    verdict = text_work.audit_worker_result(
+        text_fixture.assignment, evidence_bytes=forged, signed_share=None,
+        public_key=None, verify_share=False,
+        baseline_path=text_fixture.baseline_path,
+        corpus_path=text_fixture.corpus_path,
+        auditor_dir=tmp_path / "forged-guard",
+        result_checkpoint_path=text_fixture.worker.checkpoint_path,
+        rtol=1e-3, atol=1e-9, device_override="cpu", referee=True)
+    assert verdict.passed is False
+    assert "relative L2" in verdict.reason
+    # The rejection names the strict CPU threshold (1e-5), not the CUDA 1e-4 one.
+    assert "1.000e-05" in verdict.reason
+
+
+def test_honest_cpu_referee_evidence_is_unchanged(tmp_path, text_fixture):
+    verdict = _referee_audit(tmp_path, text_fixture, text_fixture.evidence,
+                             device_override="cpu", name="honest-guard")
+    assert verdict.passed is True
+    # The same honest CPU evidence still passes the ordinary strict audit.
+    strict = text_work.audit_worker_result(
+        text_fixture.assignment, evidence_bytes=text_fixture.evidence,
+        signed_share=text_fixture.share,
+        public_key=text_fixture.alice_key.public_key,
+        baseline_path=text_fixture.baseline_path,
+        corpus_path=text_fixture.corpus_path,
+        auditor_dir=tmp_path / "honest-strict",
+        result_checkpoint_path=text_fixture.worker.checkpoint_path)
+    assert strict.passed is True

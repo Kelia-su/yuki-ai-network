@@ -30,10 +30,19 @@ Security model
   attempted, so cross-host redirects cannot escape the allowlist or the
   private-address ban.  Injecting a urllib ``opener`` keeps the legacy
   redirect-handler validation path.
-* Range responses are hardened: HTTP 206 only, matching ``Content-Range`` /
-  ``Content-Length``, ``Content-Encoding: identity``, and exactly the requested
-  number of bytes.  The body is read with a ``byte_length + 1`` cap, so both
-  short and oversized bodies are refused before verification.
+* Range responses are hardened: HTTP 206 only, a mandatory ``Content-Range``
+  naming exactly the requested ``start-end`` pair (with a consistent total),
+  ``Content-Length`` when present, ``Content-Encoding: identity``, and exactly
+  the requested number of bytes.  The body is read incrementally with a
+  ``byte_length + 1`` cap, so both short and oversized bodies are refused before
+  verification.
+* Every fetch has a total wall-clock budget (``total_timeout``, 60 seconds by
+  default).  It covers URL validation, redirects, retries/backoff and the body
+  read; the monotonic clock is re-checked between incremental body reads, so a
+  server that drips bytes just under the per-recv socket ``timeout`` is aborted
+  with :class:`FetchError` instead of pinning a worker indefinitely.  Before the
+  cache is consulted, ``byte_length`` is checked against ``max_bytes``, so an
+  oversized slice cannot be served from a pre-seeded cache file.
 * Downloaded bytes are verified against ``slice_sha256`` *before* any cache
   write.  Cache writes are atomic: a temporary file in the cache directory is
   written, flushed with ``fsync`` and moved into place with ``os.replace``.
@@ -65,6 +74,12 @@ Residual risks (documented)
   not observable, and a hostile opener can bypass every check.  The same
   applies to an injected ``pinned_transport``: it receives the validated
   hostname/address pair but may ignore it.
+* The wall-clock deadline is checked between body reads (``read1`` bounds a real
+  socket read to one ``recv``), so a stalled or very slow peer can overshoot the
+  budget by about one socket ``timeout`` before the next check aborts the fetch.
+  A custom response object that blocks inside a single ``read`` with no timeout
+  can still exceed the budget; both production transports read through
+  ``http.client.HTTPResponse``, which provides ``read1``.
 * One validated address is pinned for the whole fetch (the first in resolver
   order) and retries reuse it.  That is the anti-rebinding property, but the
   previous urllib behaviour of falling back to other resolved addresses is
@@ -112,6 +127,10 @@ _CONTENT_RANGE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
 #: Redirects followed manually by the pinned transport before giving up.
 _MAX_REDIRECTS = 2
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+#: Size cap for one incremental body read.  Bounding each read lets the total
+#: wall-clock deadline be re-checked between reads instead of only after a
+#: server-dripped body has fully arrived.
+_BODY_READ_CHUNK = 64 * 1024
 
 # A resolver returns address strings, ``getaddrinfo``-style tuples, or address
 # objects.  The default resolver is ``socket.getaddrinfo``.
@@ -194,14 +213,19 @@ def validate_url(url: str, allow_hosts: Iterable[str] | None,
 def fetch_slice(ref: SliceRef, *, allow_hosts: Iterable[str] | None, cache_dir,
                 max_bytes: int = MAX_SLICE_BYTES, retries: int = 3,
                 backoff: float = 0.2, timeout: float = 30,
+                total_timeout: float = 60.0,
                 opener=None, resolver: Resolver | None = None,
-                pinned_transport=None, sleep=time.sleep) -> Path:
+                pinned_transport=None, sleep=time.sleep,
+                clock=time.monotonic) -> Path:
     """Fetch, verify and cache one dataset slice; return the cache file path.
 
-    The cache file is ``cache_dir/<slice_sha256>.bin``.  A valid cached file is
-    returned without any network access (no DNS, no HTTP).  A cached file whose
-    content does not match the descriptor is treated as corrupt: it is removed
-    and the slice is fetched again.
+    The cache file is ``cache_dir/<slice_sha256>.bin``.  ``byte_length`` is
+    checked against the caller's per-call ``max_bytes`` budget *before* the cache
+    is consulted, so an oversized slice is refused even when a matching file is
+    already cached.  A valid cached file is returned without any network access
+    (no DNS, no HTTP).  A cached file whose content does not match the
+    descriptor is treated as corrupt: it is removed and the slice is fetched
+    again.
 
     Only transient failures are retried (``URLError``, timeouts, connection
     errors, HTTP ``429``/``5xx``), with exponential backoff between attempts
@@ -209,6 +233,14 @@ def fetch_slice(ref: SliceRef, *, allow_hosts: Iterable[str] | None, cache_dir,
     ``retries`` is the number of *extra* attempts, so ``retries=0`` means one
     attempt.  A hash mismatch, a ``4xx`` response, a malformed/oversized
     response or a policy violation is never retried.
+
+    ``total_timeout`` is the wall-clock budget for the whole call.  It starts
+    after the cache check and covers URL validation, redirects, every retry and
+    the body read.  Body reads are incremental and the monotonic clock (``clock``,
+    defaulting to :func:`time.monotonic` and injected in the offline tests) is
+    re-checked between reads, so a server that drips bytes slowly is aborted with
+    :class:`FetchError` instead of holding the worker past the budget.  A fetch
+    that exhausts the budget is not retried.
 
     The default transport is a pinned-address HTTPS connection.  The source
     hostname is resolved and validated exactly once before the first attempt;
@@ -235,6 +267,18 @@ def fetch_slice(ref: SliceRef, *, allow_hosts: Iterable[str] | None, cache_dir,
         raise FetchError("backoff must be a non-negative number")
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise FetchError("timeout must be a positive number")
+    if (isinstance(total_timeout, bool)
+            or not isinstance(total_timeout, (int, float))
+            or total_timeout <= 0):
+        raise FetchError("total_timeout must be a positive number")
+
+    # The per-call budget is checked before the cache is consulted: a cached
+    # file must never bypass ``max_bytes`` (and its bytes must not even be read
+    # for an oversized slice).
+    if ref.byte_length > max_bytes:
+        raise FetchError(
+            f"slice length {ref.byte_length} exceeds max_bytes {max_bytes}"
+        )
 
     cache_root = Path(cache_dir)
     cache_path = cache_root / f"{ref.slice_sha256}.bin"
@@ -245,12 +289,9 @@ def fetch_slice(ref: SliceRef, *, allow_hosts: Iterable[str] | None, cache_dir,
     if cache_path.exists():
         _discard_cache(cache_path)
 
-    # Cheap local rejection before validation (which resolves DNS) and before
-    # any request: a worker never downloads more than its per-call budget.
-    if ref.byte_length > max_bytes:
-        raise FetchError(
-            f"slice length {ref.byte_length} exceeds max_bytes {max_bytes}"
-        )
+    # One deadline for the whole call: DNS validation, redirects, retries and
+    # the incremental body read all share the same wall-clock budget.
+    deadline = clock() + total_timeout
 
     hosts = _allow_host_entries(allow_hosts)
     pinned = None
@@ -274,8 +315,8 @@ def fetch_slice(ref: SliceRef, *, allow_hosts: Iterable[str] | None, cache_dir,
 
     payload = _download_with_retries(
         ref, hosts=hosts, opener=opener, resolver=resolver, timeout=timeout,
-        retries=retries, backoff=backoff, sleep=sleep, pinned=pinned,
-        pinned_transport=transport)
+        retries=retries, backoff=backoff, sleep=sleep, clock=clock,
+        deadline=deadline, pinned=pinned, pinned_transport=transport)
     digest = hashlib.sha256(payload).hexdigest()
     if digest != ref.slice_sha256:
         raise SliceMismatch(
@@ -532,9 +573,9 @@ class _PinnedHTTPResponse:
     """Response-like wrapper that also owns the pinned connection.
 
     Exposes just what the shared response validation needs (``status``,
-    ``headers``, ``read``, ``close``); in particular it deliberately has no
-    ``geturl``/``url`` attribute, because redirects are already resolved and
-    validated by the pinned transport loop.
+    ``headers``, ``read``, ``read1``, ``close``); in particular it deliberately
+    has no ``geturl``/``url`` attribute, because redirects are already resolved
+    and validated by the pinned transport loop.
     """
 
     def __init__(self, connection, response):
@@ -544,6 +585,18 @@ class _PinnedHTTPResponse:
         self.headers = getattr(response, "headers", None)
 
     def read(self, size: int = -1):
+        return self._response.read(size)
+
+    def read1(self, size: int = -1):
+        """One-recv incremental read, so the body deadline is re-checkable.
+
+        ``http.client.HTTPResponse.read1`` performs at most one underlying
+        socket read; falling back to ``read`` keeps minimal response doubles
+        working.
+        """
+        read1 = getattr(self._response, "read1", None)
+        if callable(read1):
+            return read1(size)
         return self._response.read(size)
 
     def close(self) -> None:
@@ -598,13 +651,15 @@ def _request_target(url: str) -> str:
 
 def _open_pinned(url: str, *, pinned: _PinnedAddress | None, headers,
                  hosts: tuple[str, ...], resolver, timeout: float,
-                 transport) -> _PinnedHTTPResponse:
+                 transport, deadline: float | None = None,
+                 clock=time.monotonic) -> _PinnedHTTPResponse:
     """Open *url* through the pinned transport, handling redirects manually.
 
     Every hop is validated and pinned (a fresh single resolution per hop)
     before a connection to it is attempted, including redirect targets given as
     relative ``Location`` values.  At most ``_MAX_REDIRECTS`` redirects are
-    followed; the bodies of redirect responses are discarded.
+    followed; the bodies of redirect responses are discarded.  Each hop's
+    connect/request timeout is capped by the remaining total-fetch budget.
     """
     if transport is None:
         raise FetchError("pinned transport is not configured")
@@ -613,9 +668,10 @@ def _open_pinned(url: str, *, pinned: _PinnedAddress | None, headers,
     current = url
     redirects = 0
     while True:
+        hop_timeout = _bounded_timeout(deadline, clock, timeout)
         response = transport.open(
             target.hostname, target.address, path=_request_target(current),
-            headers=headers, timeout=timeout)
+            headers=headers, timeout=hop_timeout)
         try:
             status = _response_status(response)
         except BaseException:
@@ -641,20 +697,43 @@ def _open_pinned(url: str, *, pinned: _PinnedAddress | None, headers,
         redirects += 1
 
 
+def _check_deadline(deadline: float | None, clock, detail: str) -> None:
+    """Abort once the total wall-clock fetch budget has been used up.
+
+    The deadline is non-retryable: retrying after the budget is spent would only
+    extend the attack, so a plain :class:`FetchError` is raised.
+    """
+    if deadline is not None and clock() >= deadline:
+        raise FetchError(f"total fetch deadline exceeded while {detail}")
+
+
+def _bounded_timeout(deadline: float | None, clock, timeout: float) -> float:
+    """Cap one connect/request operation by the remaining total budget."""
+    if deadline is None:
+        return timeout
+    remaining = deadline - clock()
+    if remaining <= 0:
+        raise FetchError(
+            "total fetch deadline exceeded while opening a connection")
+    return min(timeout, remaining)
+
+
 def _download_with_retries(ref: SliceRef, *, hosts: tuple[str, ...], opener,
                            resolver, timeout: float, retries: int,
-                           backoff: float, sleep, pinned=None,
+                           backoff: float, sleep, clock,
+                           deadline: float | None, pinned=None,
                            pinned_transport=None) -> bytes:
     attempts = retries + 1
     last_error: FetchError | None = None
     for attempt in range(attempts):
+        _check_deadline(deadline, clock, "starting a fetch attempt")
         if attempt:
             sleep(backoff * (2 ** (attempt - 1)))
         try:
             return _fetch_once(
                 ref, hosts=hosts, opener=opener, resolver=resolver,
-                timeout=timeout, pinned=pinned,
-                pinned_transport=pinned_transport)
+                timeout=timeout, deadline=deadline, clock=clock,
+                pinned=pinned, pinned_transport=pinned_transport)
         except _TransientFailure as exc:
             last_error = exc
     raise FetchError(
@@ -664,8 +743,12 @@ def _download_with_retries(ref: SliceRef, *, hosts: tuple[str, ...], opener,
 
 
 def _fetch_once(ref: SliceRef, *, hosts: tuple[str, ...], opener, resolver,
-                timeout: float, pinned: _PinnedAddress | None = None,
+                timeout: float, deadline: float | None = None,
+                clock=time.monotonic,
+                pinned: _PinnedAddress | None = None,
                 pinned_transport=None) -> bytes:
+    # Never let a single connect/request wait longer than the remaining budget.
+    request_timeout = _bounded_timeout(deadline, clock, timeout)
     last_byte = ref.byte_start + ref.byte_length - 1
     headers = {
         "Range": f"bytes={ref.byte_start}-{last_byte}",
@@ -678,8 +761,8 @@ def _fetch_once(ref: SliceRef, *, hosts: tuple[str, ...], opener, resolver,
         try:
             response = _open_pinned(
                 ref.source_url, pinned=pinned, headers=headers, hosts=hosts,
-                resolver=resolver, timeout=timeout,
-                transport=pinned_transport)
+                resolver=resolver, timeout=request_timeout,
+                transport=pinned_transport, deadline=deadline, clock=clock)
         except FetchError:
             raise
         except ssl.SSLCertVerificationError as exc:
@@ -702,7 +785,7 @@ def _fetch_once(ref: SliceRef, *, hosts: tuple[str, ...], opener, resolver,
         request = urllib.request.Request(ref.source_url, headers=headers,
                                          method="GET")
         try:
-            response = opener.open(request, timeout=timeout)
+            response = opener.open(request, timeout=request_timeout)
         except urllib.error.HTTPError as exc:
             code = getattr(exc, "code", None)
             _close_quietly(exc)
@@ -738,7 +821,8 @@ def _fetch_once(ref: SliceRef, *, hosts: tuple[str, ...], opener, resolver,
         _check_content_range(response, ref)
         _check_content_length(response, ref)
         try:
-            payload = _read_body(response, ref.byte_length)
+            payload = _read_body(response, ref.byte_length, deadline=deadline,
+                                 clock=clock)
         except (TimeoutError, ConnectionError, http.client.HTTPException) as exc:
             raise _TransientFailure(
                 f"error reading range body from {ref.source_url}: {exc}") from exc
@@ -831,9 +915,16 @@ def _check_content_encoding(response) -> None:
 
 
 def _check_content_range(response, ref: SliceRef) -> None:
+    """Validate the mandatory ``Content-Range`` of a 206 response.
+
+    The header must name exactly the requested ``start-end`` pair.  A 206
+    without it is malformed: without the header the body could be any bytes of
+    the representation, so it is refused before the body is read.
+    """
     header = _header_value(response, "Content-Range")
     if header is None:
-        return
+        raise FetchError(
+            "HTTP 206 response is missing the Content-Range header")
     match = _CONTENT_RANGE.fullmatch(header.strip())
     if match is None:
         raise FetchError(f"invalid Content-Range header: {header!r}")
@@ -863,15 +954,47 @@ def _check_content_length(response, ref: SliceRef) -> None:
             f"{ref.byte_length}")
 
 
-def _read_body(response, expected: int) -> object:
+def _read_body(response, expected: int, *, deadline: float | None = None,
+               clock=time.monotonic) -> object:
+    """Read at most ``expected + 1`` body bytes, enforcing the fetch deadline.
+
+    The extra byte is a hard cap: a body longer than the requested range is
+    refused before verification.  Reads are incremental and the monotonic
+    ``deadline`` is re-checked before and after every read, so a server that
+    drips bytes just under the per-recv socket timeout cannot hold a worker past
+    its total budget.  Responses exposing ``read1`` (``http.client`` responses
+    do) perform at most one underlying ``recv`` per chunk; minimal doubles
+    without it -- and doubles whose ``read`` takes no size -- still work.
+    """
     reader = getattr(response, "read", None)
     if not callable(reader):
         raise FetchError("HTTP response is not readable")
+    read = getattr(response, "read1", None)
+    if not callable(read):
+        read = reader
+    chunks: list[object] = []
+    remaining = expected + 1
+    while remaining > 0:
+        _check_deadline(deadline, clock, "reading the range body")
+        try:
+            chunk = read(min(_BODY_READ_CHUNK, remaining))
+        except TypeError:
+            # Minimal test doubles expose read() with no size argument.
+            chunks.append(reader())
+            break
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    _check_deadline(deadline, clock, "reading the range body")
+    if not chunks:
+        return b""
+    if len(chunks) == 1:
+        return chunks[0]
     try:
-        return reader(expected + 1)
-    except TypeError:
-        # Minimal test doubles expose read() with no size argument.
-        return reader()
+        return b"".join(chunks)
+    except TypeError as exc:
+        raise FetchError("range response body is not bytes") from exc
 
 
 def _close_quietly(response) -> None:

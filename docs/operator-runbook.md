@@ -131,6 +131,8 @@ token alike; the token check remains as a second factor.
 | `YUKI_TRUST_UNSAMPLED` | 0 | testnet trust mode: skip replay for unsampled results after commitment and shape checks; requires `YUKI_ALLOW_INSECURE_TRUST=1` |
 | `YUKI_TRUST_CROSS_BACKEND` | 0 | testnet experiment: accept a backend-mismatched result as trusted, never as a replay verdict; requires `YUKI_ALLOW_INSECURE_TRUST=1` |
 | `YUKI_REQUIRE_COMMITMENT` | 0 | require a signed `/text-commit` before a result (set 1 in production) |
+| `YUKI_HTTP_MAX_CONCURRENCY` | 16 | concurrent HTTP request handlers per dispatch/RPC server, clamped to 1..256; excess connections get a retryable 503 without spawning a thread |
+| `YUKI_PROMOTE_ACCOUNTS` | unset | comma/whitespace separated 32-byte hex accounts allowed to call `POST /promote-pending`; unset or empty disables the route (403) |
 
 | `YUKI_LAN_TOKEN_FILE` | unset | required for LAN mode; the server refuses to start without it |
 
@@ -350,9 +352,15 @@ the checkpoint and evidence digests.  The coordinator stores one commitment per
 assignment; a result whose digests do not match it is rejected.  Set
 `YUKI_REQUIRE_COMMITMENT=1` to reject results that have no commitment at all.
 
-`POST /promote-pending` requires a signed header set from a registered account
-(`X-Yuki-Account`, `X-Yuki-Time`, `X-Yuki-Signature` over `/promote-pending`).  The LAN
-token still applies in LAN mode.  Unsigned loopback calls get 401.
+`POST /promote-pending` requires a signed header set from a **configured
+operator account** (`X-Yuki-Account`, `X-Yuki-Time`, `X-Yuki-Signature` over
+`/promote-pending`).  The account must be a registered coordinator account
+listed in `YUKI_PROMOTE_ACCOUNTS` (comma or whitespace separated 32-byte hex);
+an unset or empty list disables the route, and a malformed list refuses to
+start the coordinator.  The LAN token still applies in LAN mode.  Unsigned
+loopback calls get 401, registered accounts that are not listed get 403.
+`GET /health` and `GET /network` return an O(1) view (height, day and scalar
+identity fields) and do not scan the work/reward tables.
 
 ## Schema
 

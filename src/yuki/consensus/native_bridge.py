@@ -115,7 +115,10 @@ def native_job_bundle_payload(envelope) -> dict:
 
     ``bundle_digest`` is ``job_bundle.bundle_digest(bundle)`` and ``signature``
     is the envelope signature over the canonical bundle bytes (the ledger
-    re-verifies both with ``job_bundle.CTX``).
+    re-verifies the signature plus the chain/network binding fields with
+    ``job_bundle.verify_bundle``).  Chain/network bindings are not top-level
+    payload fields: they live inside the signed bundle so the digest covers
+    them too.
     """
     if not isinstance(envelope, Mapping):
         raise BridgeError("signed bundle must be an object")

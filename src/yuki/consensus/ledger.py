@@ -168,7 +168,8 @@ class Ledger:
                  native_arbitrator: str = "",
                  native_treasury: str = "",
                  native_beacon_operator: str = "",
-                 native_bundle_signer: str = "") -> None:
+                 native_bundle_signer: str = "",
+                 native_network: str = "") -> None:
         self.accounts: dict[str, Account] = {}
         self.settled_works: set[str] = set()
         self.settled_audits: set[str] = set()
@@ -200,6 +201,9 @@ class Ledger:
         self.native_treasury = native_treasury
         self.native_beacon_operator = native_beacon_operator
         self.native_bundle_signer = native_bundle_signer
+        if not isinstance(native_network, str):
+            raise LedgerError("native_network must be a string")
+        self.native_network = native_network
         if accounts:
             for key, value in accounts.items():
                 self.accounts[_account(key)] = Account(
@@ -214,7 +218,8 @@ class Ledger:
             native_arbitrator=self.native_arbitrator,
             native_treasury=self.native_treasury,
             native_beacon_operator=self.native_beacon_operator,
-            native_bundle_signer=self.native_bundle_signer)
+            native_bundle_signer=self.native_bundle_signer,
+            native_network=self.native_network)
         clone.settled_works = set(self.settled_works)
         clone.settled_audits = set(self.settled_audits)
         clone.manifest_audit_modes = dict(self.manifest_audit_modes)
@@ -838,6 +843,13 @@ class Ledger:
                     suite=str(payload["suite"]))
             except Exception as exc:  # noqa: BLE001
                 raise LedgerError(f"invalid referee signature: {exc}") from exc
+            if not tx.signature:
+                raise LedgerError(
+                    "referee attestation transaction must be signed")
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError(
+                    "invalid referee attestation transaction signature")
             account.nonce += 1
             self.native_referee_attestations[(coordinate, slot, referee)] = {
                 "passed": bool(attestation.passed),
@@ -1048,10 +1060,13 @@ class Ledger:
             #   signature           hybrid signature over the canonical bundle
             #                       bytes with ctx job_bundle.CTX
             #
-            # The transaction must come from the registered account that owns
-            # the signer key (so ``tx.sender`` is the signer's address
-            # commitment); the transaction signature and nonce then make an
-            # identical replay fail even before the duplicate-digest check.
+            # The signed bundle must carry ``chain_id == tx.chain_id``; when
+            # this ledger has a configured ``native_network`` it must carry that
+            # network too.  The transaction must come from the registered
+            # account that owns the signer key (so ``tx.sender`` is the signer's
+            # address commitment); the transaction signature and nonce then
+            # make an identical replay fail even before the duplicate-digest
+            # check.
             required = {"bundle_digest", "signer_public_key", "bundle",
                         "signature"}
             if set(payload) != required:
@@ -1082,9 +1097,13 @@ class Ledger:
                     {"domain": job_bundle.DOMAIN, "bundle": bundle,
                      "signer_public_key": signer_hex,
                      "signature": signature_hex},
-                    expected_signer_hex=signer_hex)
+                    expected_signer_hex=signer_hex,
+                    expected_chain_id=tx.chain_id,
+                    expected_network=self.native_network or None)
             except job_bundle.BundleSignatureError as exc:
-                raise LedgerError(f"invalid job bundle signature: {exc}") from exc
+                raise LedgerError(
+                    f"invalid job bundle signature or chain/network binding: "
+                    f"{exc}") from exc
             job_ids = _job_bundle_job_ids(bundle)
             sender = _account(tx.sender, "sender")
             if self.native_bundle_signer and sender != self.native_bundle_signer:
@@ -1232,6 +1251,11 @@ class Ledger:
                 raise LedgerError("beacon sender does not match operator account")
             if tx.nonce != account.nonce:
                 raise LedgerError("bad nonce")
+            if not tx.signature:
+                raise LedgerError("beacon transaction must be signed")
+            if not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid beacon transaction signature")
             account.nonce += 1
             self.native_beacons[int(beacon.height)] = beacon.value.hex()
             return

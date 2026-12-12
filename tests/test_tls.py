@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import datetime
 import ipaddress
+import socket
+import ssl
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -112,3 +115,33 @@ def test_endpoint_validator_accepts_https_and_still_refuses_other_schemes():
         validate_endpoint("ftp://127.0.0.1:1")
     with pytest.raises(DispatchError):
         validate_endpoint("https://example.com:443")
+
+
+def test_stalled_tls_handshake_does_not_block_the_accept_loop(tmp_path):
+    """A client that connects and never sends a ClientHello must not stall others.
+
+    The handshake runs in the bounded handler thread under a timeout; an
+    implementation that handshakes inside ``accept()`` would leave the second
+    request hanging until its own timeout.
+    """
+    cert, key = make_cert(tmp_path)
+    node, _, server, thread = start(tmp_path / "node", tls_cert=cert, tls_key=key)
+    port = server.server_port
+    stalled = socket.create_connection(("127.0.0.1", port), timeout=10)
+    try:
+        deadline = time.monotonic() + 10
+        while server.request_gate.in_flight < 1:
+            assert time.monotonic() < deadline, "the stalled handshake was never admitted"
+            time.sleep(0.01)
+        context = ssl.create_default_context(cafile=str(cert))
+        started = time.monotonic()
+        with urllib.request.urlopen(f"https://127.0.0.1:{port}/health",
+                                    context=context, timeout=10) as response:
+            assert response.status == 200
+        assert time.monotonic() - started < 5
+    finally:
+        stalled.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(10)
+        node.store.close()

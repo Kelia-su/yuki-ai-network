@@ -69,10 +69,11 @@ def _ref_kwargs(**overrides):
 
 
 class FakeResponse:
-    """Minimal stand-in for an ``http.client.HTTPResponse``."""
+    """Minimal stand-in for an ``http.client.HTTPResponse`` (a real stream)."""
 
     def __init__(self, body, *, status=206, headers=None, url=None):
         self._body = body
+        self._offset = 0
         self.status = status
         self.headers = dict(headers or {})
         self._url = url
@@ -80,8 +81,12 @@ class FakeResponse:
 
     def read(self, size=-1):
         if size is None or size < 0:
-            return self._body
-        return self._body[:size]
+            data = self._body[self._offset:]
+            self._offset = len(self._body)
+            return data
+        data = self._body[self._offset:self._offset + size]
+        self._offset += len(data)
+        return data
 
     def geturl(self):
         return self._url
@@ -90,17 +95,93 @@ class FakeResponse:
         self.closed = True
 
 
+class FakeClock:
+    """Deterministic monotonic clock for total-deadline tests."""
+
+    def __init__(self, start=0.0):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+        return self.now
+
+
+class SlowDripResponse(FakeResponse):
+    """206 response that delivers a few bytes per read on a fake slow clock."""
+
+    DRIP_BYTES = 256
+    DRIP_SECONDS = 30.0
+
+    def __init__(self, clock):
+        super().__init__(
+            DATA,
+            headers={
+                "Content-Range": f"bytes 0-{len(DATA) - 1}/{len(DATA)}",
+                "Content-Length": str(len(DATA)),
+            },
+        )
+        self._clock = clock
+
+    def read(self, size=-1):
+        self._clock.advance(self.DRIP_SECONDS)
+        if size is None or size < 0:
+            amount = self.DRIP_BYTES
+        else:
+            amount = min(size, self.DRIP_BYTES)
+        return super().read(amount)
+
+
 class NoArgReadResponse:
     """Test double that only implements ``read()``, like a hand-rolled fake."""
 
     status = 206
-    headers: dict = {}
+    headers = {
+        "Content-Range": f"bytes 0-{len(DATA) - 1}/{len(DATA)}",
+    }
 
     def read(self):
         return DATA
 
     def close(self):
         return None
+
+
+class Read1SlowDripResponse:
+    """Response double with ``read1`` (http.client-like) that drips slowly."""
+
+    DRIP_BYTES = 256
+    DRIP_SECONDS = 30.0
+
+    status = 206
+    headers = {
+        "Content-Range": f"bytes 0-{len(DATA) - 1}/{len(DATA)}",
+    }
+
+    def __init__(self, clock):
+        self._clock = clock
+        self._offset = 0
+        self.read1_calls = []
+        self.closed = False
+
+    def read1(self, size=-1):
+        self.read1_calls.append(size)
+        self._clock.advance(self.DRIP_SECONDS)
+        if size is None or size < 0:
+            amount = self.DRIP_BYTES
+        else:
+            amount = min(size, self.DRIP_BYTES)
+        data = DATA[self._offset:self._offset + amount]
+        self._offset += len(data)
+        return data
+
+    def read(self, size=-1):
+        raise AssertionError("_read_body must prefer read1 when available")
+
+    def close(self):
+        self.closed = True
 
 
 class FakeOpener:
@@ -602,6 +683,30 @@ def test_fetch_slice_allows_length_equal_to_max_bytes(tmp_path):
     assert path.read_bytes() == DATA
 
 
+def test_fetch_slice_rejects_cached_oversize_slice_without_reading(
+        tmp_path, monkeypatch):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    seeded = cache_dir / f"{SLICE_SHA}.bin"
+    seeded.write_bytes(DATA)
+
+    def fail_if_read(*_args, **_kwargs):
+        raise AssertionError("an oversized cache entry must not be read")
+
+    monkeypatch.setattr(datafetch, "_cache_is_valid", fail_if_read)
+    opener = FakeOpener()
+
+    with pytest.raises(FetchError) as info:
+        fetch_slice(make_ref(), allow_hosts=ALLOW_HOSTS, cache_dir=cache_dir,
+                    max_bytes=len(DATA) - 1, opener=opener,
+                    resolver=must_not_resolve, sleep=no_sleep)
+
+    assert "max_bytes" in str(info.value)
+    assert opener.call_count == 0
+    # The budget check happens before the cache path: the file is untouched.
+    assert seeded.read_bytes() == DATA
+
+
 # ---------------------------------------------------------------------------
 # 8. Redirect targets
 # ---------------------------------------------------------------------------
@@ -644,9 +749,16 @@ class _UrlOnlyResponse:
 
     def __init__(self, url):
         self.url = url
+        self._offset = 0
 
     def read(self, size=-1):
-        return DATA
+        if size is None or size < 0:
+            data = DATA[self._offset:]
+            self._offset = len(DATA)
+            return data
+        data = DATA[self._offset:self._offset + size]
+        self._offset += len(data)
+        return data
 
     def close(self):
         return None
@@ -691,3 +803,131 @@ def test_fetch_slice_rejects_disallowed_source_url_before_network(tmp_path):
 
     assert opener.call_count == 0
     assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# 9. Mandatory Content-Range on 206 responses
+# ---------------------------------------------------------------------------
+
+
+def test_fetch_slice_rejects_206_without_content_range(tmp_path):
+    sleeps = []
+    response = FakeResponse(DATA, headers={"Content-Length": str(len(DATA))})
+    opener = FakeOpener(response, ok_response())
+
+    with pytest.raises(FetchError) as info:
+        fetch_slice(make_ref(), **fetch_options(tmp_path, opener,
+                                                sleep=sleeps.append))
+
+    assert "Content-Range" in str(info.value)
+    assert opener.call_count == 1
+    assert sleeps == []
+    assert not cache_file(tmp_path).exists()
+
+
+def test_fetch_slice_accepts_exact_content_range(tmp_path):
+    response = FakeResponse(
+        DATA,
+        headers={"Content-Range":
+                 f"bytes 0-{len(DATA) - 1}/{len(DATA)}"})
+    opener = FakeOpener(response)
+
+    path = fetch_slice(make_ref(), **fetch_options(tmp_path, opener))
+
+    assert path.read_bytes() == DATA
+    assert opener.call_count == 1
+
+
+def test_fetch_slice_accepts_content_range_with_unknown_total(tmp_path):
+    response = FakeResponse(
+        DATA,
+        headers={"Content-Range": f"bytes 0-{len(DATA) - 1}/*"})
+    opener = FakeOpener(response)
+
+    path = fetch_slice(make_ref(), **fetch_options(tmp_path, opener))
+
+    assert path.read_bytes() == DATA
+
+
+# ---------------------------------------------------------------------------
+# 10. Total wall-clock fetch deadline (slow drip)
+# ---------------------------------------------------------------------------
+
+
+def test_fetch_slice_slow_drip_aborts_at_total_deadline(tmp_path):
+    clock = FakeClock()
+    response = SlowDripResponse(clock)
+    sleeps = []
+    opener = FakeOpener(response, ok_response())
+
+    with pytest.raises(FetchError) as info:
+        fetch_slice(make_ref(), **fetch_options(
+            tmp_path, opener, clock=clock, total_timeout=60.0,
+            sleep=sleeps.append))
+
+    assert "deadline" in str(info.value)
+    assert opener.call_count == 1  # an exhausted budget is not retried
+    assert sleeps == []
+    assert response.closed
+    assert not cache_file(tmp_path).exists()
+
+
+def test_fetch_slice_slow_drip_aborts_via_read1(tmp_path):
+    clock = FakeClock()
+    response = Read1SlowDripResponse(clock)
+    opener = FakeOpener(response)
+
+    with pytest.raises(FetchError) as info:
+        fetch_slice(make_ref(), **fetch_options(
+            tmp_path, opener, clock=clock, total_timeout=60.0))
+
+    assert "deadline" in str(info.value)
+    assert opener.call_count == 1
+    assert response.read1_calls  # incremental reads were used
+    assert response.closed
+    assert not cache_file(tmp_path).exists()
+
+
+def test_fetch_slice_deadline_caps_request_timeout(tmp_path):
+    clock = FakeClock()
+    opener = FakeOpener(ok_response())
+
+    path = fetch_slice(make_ref(), **fetch_options(
+        tmp_path, opener, clock=clock, timeout=30, total_timeout=10.0))
+
+    assert path.read_bytes() == DATA
+    assert opener.timeouts == [10]  # min(timeout, remaining budget)
+
+
+def test_fetch_slice_deadline_expiry_after_transient_error_stops_retries(
+        tmp_path):
+    clock = FakeClock()
+    sleeps = []
+
+    def sleeping_backoff(seconds):
+        sleeps.append(seconds)
+        clock.advance(seconds)
+
+    opener = FakeOpener(urllib.error.URLError("temporary failure"))
+
+    with pytest.raises(FetchError) as info:
+        fetch_slice(make_ref(), **fetch_options(
+            tmp_path, opener, clock=clock, total_timeout=0.5,
+            retries=3, backoff=1.0, sleep=sleeping_backoff))
+
+    assert "deadline" in str(info.value)
+    assert opener.call_count == 1  # the retry would start past the deadline
+    assert sleeps == [1.0]
+    assert not cache_file(tmp_path).exists()
+
+
+@pytest.mark.parametrize("bad_total_timeout", [0, -1, 0.0, True, "60", None])
+def test_fetch_slice_rejects_invalid_total_timeout(tmp_path, bad_total_timeout):
+    opener = FakeOpener()
+
+    with pytest.raises(FetchError):
+        fetch_slice(make_ref(), **fetch_options(
+            tmp_path, opener, total_timeout=bad_total_timeout))
+
+    assert opener.call_count == 0
+    assert not cache_file(tmp_path).exists()

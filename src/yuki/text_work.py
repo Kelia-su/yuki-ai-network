@@ -890,7 +890,8 @@ def audit_worker_result(
     header, submitted_delta = parse_evidence(evidence_bytes)
     _check_header_assignment(header, assignment)
     # Refuse to audit evidence from another backend instead of failing an honest
-    # worker on a tolerance that only holds within one fingerprint.
+    # worker on a tolerance that only holds within one fingerprint.  The header
+    # stays untrusted metadata: it never selects the Delta-W guard below.
     recorded_backend = header.get("backend")
     if not referee:
         try:
@@ -913,7 +914,6 @@ def audit_worker_result(
                 f"{recorded_backend.get('device')} ({recorded_backend.get('device_name')}) "
                 f"but this auditor runs {expected_backend.get('device')} "
                 f"({expected_backend.get('device_name')}); refusing to replay")
-    delta_tolerance = delta_tolerance_for_backend(recorded_backend)
     worker_checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
     if not _is_digest(worker_checkpoint_sha):
         raise TextWorkError("evidence has no valid result checkpoint digest")
@@ -988,6 +988,12 @@ def audit_worker_result(
             rtol=rtol,
             atol=atol,
         )
+
+    # Select the Delta-W guard from the backend this auditor actually resolved
+    # for the replay (device_override if provided, else assignment.device).  A
+    # worker that claims ``device=cuda`` in the untrusted evidence header must
+    # not get the looser CUDA guard on a CPU audit.
+    delta_tolerance = delta_tolerance_for_backend({"device": recomputed["device"]})
 
     try:
         worker_delta = _worker_model_delta(

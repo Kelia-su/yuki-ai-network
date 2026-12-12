@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections import OrderedDict
 import hashlib
 from decimal import Decimal
 import hmac
@@ -33,7 +34,12 @@ from . import canonical, text_lm, text_work, units
 from .fileio import atomic_replace
 from .crypto.hybrid import HybridPublicKey, HybridSignature
 from .native_node import _assignment_key
-from .native_rpc import NativeRequestHandler, make_server as make_native_server
+from .native_rpc import (
+    NativeRequestHandler,
+    TLS_HANDSHAKE_TIMEOUT,
+    limit_http_server,
+    make_server as make_native_server,
+)
 from .node_store import validate_database_path
 from .shares import Share, SignedShare
 from .text_protocol import (
@@ -69,7 +75,17 @@ BODY_SHA256_HEADER = "X-Yuki-Body-Sha256"
 IP_RATE, IP_BURST = 60.0, 60
 ACCOUNT_RATE, ACCOUNT_BURST = 30.0, 30
 REGISTER_RATE, REGISTER_BURST = 0.2, 5
+# Hard cap for every request-keyed map (rate-limit buckets and the result
+# signature cache).  Insertion evicts the least recently used entry once the cap
+# is reached; eviction only by "has refilled" let a flood of fresh keys grow the
+# map without bound.
 MAX_TRACKED_BUCKETS = 4096
+# /promote-pending replays every pending work, which is operator maintenance,
+# not a worker action.  Only the registered accounts named here may trigger it.
+# The value is a comma or whitespace separated list of 32-byte hex account
+# addresses; empty or unset disables the route (403).  A malformed value aborts
+# coordinator startup instead of silently enabling a broader surface.
+PROMOTE_ACCOUNTS_ENV = "YUKI_PROMOTE_ACCOUNTS"
 # LAN mode puts the unsigned native RPC routes (/health, /network, /head,
 # /block, /account, /transaction, /register, /transfer) behind this shared
 # token.  The text routes keep their own per-request hybrid signatures.
@@ -98,15 +114,60 @@ class RateLimited(DispatchError):
         self.retry_after = retry_after
 
 
-class RateLimiter:
-    """Thread-safe token bucket per key (IP string or account hex)."""
+def _account_hex(value):
+    """Normalise one 32-byte account address to lowercase hex or fail closed."""
+    if isinstance(value, str):
+        text = value.strip().lower()
+    elif isinstance(value, (bytes, bytearray)):
+        if len(value) != 32:
+            raise DispatchError(f"{PROMOTE_ACCOUNTS_ENV} account must be 32 bytes")
+        return bytes(value).hex()
+    else:
+        raise DispatchError(
+            f"{PROMOTE_ACCOUNTS_ENV} must contain 32-byte hex account addresses")
+    if len(text) != 64:
+        raise DispatchError(f"{PROMOTE_ACCOUNTS_ENV} account must be 32 bytes of hex")
+    try:
+        bytes.fromhex(text)
+    except ValueError as exc:
+        raise DispatchError(
+            f"{PROMOTE_ACCOUNTS_ENV} account must be 32 bytes of hex") from exc
+    return text
 
-    def __init__(self, rate, burst, *, clock=time.monotonic):
+
+def parse_promote_accounts(value):
+    """Parse the operator allowlist; empty or missing means the route is off."""
+    if value is None:
+        return frozenset()
+    if not isinstance(value, str):
+        raise DispatchError(f"{PROMOTE_ACCOUNTS_ENV} must be a hex account list")
+    return frozenset(_account_hex(entry) for entry in value.replace(",", " ").split())
+
+
+class RateLimiter:
+    """Thread-safe token bucket per key (IP string or account hex).
+
+    Buckets live in an LRU-ordered map with a hard cap.  When the cap is
+    reached the least recently used bucket is evicted, so the map cannot grow
+    without bound.  An evicted bucket starts full again, which is why the token
+    bucket alone is never the only defence; the hard memory cap is what keeps a
+    flood of distinct keys from exhausting the process.
+    """
+
+    def __init__(self, rate, burst, *, clock=time.monotonic, max_tracked=MAX_TRACKED_BUCKETS):
         if rate <= 0 or burst < 1:
             raise ValueError("rate must be positive and burst at least 1")
+        if isinstance(max_tracked, bool) or not isinstance(max_tracked, int) or max_tracked < 1:
+            raise ValueError("max_tracked must be a positive integer")
         self.rate, self.burst, self.clock = float(rate), float(burst), clock
-        self._buckets = {}
+        self.max_tracked = max_tracked
+        self._buckets = OrderedDict()
         self._lock = threading.Lock()
+
+    @property
+    def tracked_buckets(self):
+        with self._lock:
+            return len(self._buckets)
 
     def check(self, key):
         """Take one token; return 0.0 if admitted, else seconds until one is free."""
@@ -120,11 +181,9 @@ class RateLimiter:
             else:
                 self._buckets[key] = (tokens, now)
                 wait = (1.0 - tokens) / self.rate
-            if len(self._buckets) > MAX_TRACKED_BUCKETS:
-                # A bucket that has refilled is indistinguishable from a new one.
-                for stale in [k for k, (t, s) in self._buckets.items()
-                              if t + (now - s) * self.rate >= self.burst]:
-                    del self._buckets[stale]
+            self._buckets.move_to_end(key)
+            while len(self._buckets) > self.max_tracked:
+                self._buckets.popitem(last=False)
             return wait
 
 
@@ -135,8 +194,13 @@ class RequestLimits:
         self.register = register or RateLimiter(REGISTER_RATE, REGISTER_BURST)
         self._inflight = set()
         self._inflight_lock = threading.Lock()
-        self._seen = {}  # sha256(signature) -> expiry (wall clock)
+        self._seen = OrderedDict()  # sha256(signature) -> expiry (wall clock)
         self._seen_lock = threading.Lock()
+
+    @property
+    def tracked_signatures(self):
+        with self._seen_lock:
+            return len(self._seen)
 
     def first_use(self, signature_bytes, *, now=None):
         """Accept each result pre-authorization signature once.
@@ -144,17 +208,21 @@ class RequestLimits:
         A timestamp is valid for +/-MAX_CLOCK_SKEW, so a signature cannot be
         accepted again later than 2*MAX_CLOCK_SKEW after it was first seen.
         Only signatures that already verified reach this point, so an
-        attacker without the key cannot fill the cache."""
+        attacker without the key cannot fill the cache.  The map is capped
+        oldest-first: entries are inserted in expiry order, so eviction drops
+        the replay window closest to closing.
+        """
         now = time.time() if now is None else now
         tag = hashlib.sha256(bytes(signature_bytes)).digest()
         with self._seen_lock:
-            if len(self._seen) > MAX_TRACKED_BUCKETS:
-                for old in [k for k, expiry in self._seen.items() if expiry <= now]:
-                    del self._seen[old]
             expiry = self._seen.get(tag)
             if expiry is not None and expiry > now:
+                self._seen.move_to_end(tag)
                 return False
             self._seen[tag] = now + 2 * MAX_CLOCK_SKEW + 1
+            self._seen.move_to_end(tag)
+            while len(self._seen) > MAX_TRACKED_BUCKETS:
+                self._seen.popitem(last=False)
             return True
 
     def admit_account(self, account):
@@ -271,11 +339,16 @@ def _log_audit_stats(runtime: Path, result: dict) -> None:
 
 
 class TextCoordinator:
-    def __init__(self, node, runtime_dir):
+    def __init__(self, node, runtime_dir, *, promote_accounts=None):
         self.node = node
         self.runtime = validate_database_path(Path(runtime_dir) / "location").parent.resolve()
         self.objects = self.runtime / "objects"
         self.objects.mkdir(parents=True, exist_ok=True)
+        # /promote-pending is an operator maintenance action, not a worker
+        # right: a sweep replays every pending work on the CPU.  An empty
+        # allowlist disables the route; callers must name the coordinator
+        # accounts explicitly, either in-process or via YUKI_PROMOTE_ACCOUNTS.
+        self.promote_accounts = self._load_promote_accounts(promote_accounts)
         # Auditor concurrency.  The replay is CPU bound and was deliberately
         # serialised, which meant a 72-core host audited on one core.  The gate
         # stays bounded so a burst of submissions cannot oversubscribe the host;
@@ -316,7 +389,8 @@ class TextCoordinator:
             raise DispatchError("YUKI_AUDIT_RATE must be in (0, 1]")
         self._audit_gate = threading.BoundedSemaphore(self.audit_parallel)
         # /promote-pending triggers full pending replays.  It must not be
-        # callable concurrently by many accounts; one sweep at a time.
+        # callable concurrently by many operators; one sweep at a time (on top
+        # of the coordinator-account allowlist checked by the HTTP handler).
         self._promote_lock = threading.Lock()
         # Per-account serialization for challenge pre-check -> replay -> charge.
         # Quota counters are rechecked in a write transaction, but the audit
@@ -354,6 +428,26 @@ class TextCoordinator:
                 "WHERE status = 'locked' AND work_id LIKE 'challenge:%' AND NOT EXISTS ("
                 "SELECT 1 FROM challenges c WHERE c.work_id = substr(bonds.work_id, 11))",
                 (height,))
+
+    @staticmethod
+    def _load_promote_accounts(configured):
+        """Resolve the operator allowlist from the constructor or the environment."""
+        if configured is None:
+            return parse_promote_accounts(os.environ.get(PROMOTE_ACCOUNTS_ENV))
+        if isinstance(configured, str):
+            return parse_promote_accounts(configured)
+        accounts = set()
+        try:
+            for entry in configured:
+                accounts.add(_account_hex(entry))
+        except TypeError as exc:
+            raise DispatchError(
+                "promote_accounts must be an iterable of 32-byte account addresses") from exc
+        return frozenset(accounts)
+
+    def is_promote_authority(self, account):
+        """Whether one account may request a full pending-work replay sweep."""
+        return bytes(account).hex() in self.promote_accounts
 
     def register_task(self, assignment, *, baseline_path, corpus_path, settlement_day, window_id):
         """Trusted administrative action. Persist one beneficiary per coordinate."""
@@ -1438,7 +1532,12 @@ class TextDispatchHandler(NativeRequestHandler):
         return self.reply(receipt)
 
     def _post_promote(self):
-        """Promote pending work only with a signed, registered account."""
+        """Promote pending work only with a signed, registered operator account.
+
+        The sweep replays every pending work, so it is locked to the coordinator
+        accounts named by ``YUKI_PROMOTE_ACCOUNTS``; an unset allowlist disables
+        the route (403) instead of letting any registered worker pay the cost.
+        """
         if self.headers.get("Transfer-Encoding"):
             return self._reject_unread(400, "transfer encoding not supported")
         try:
@@ -1457,6 +1556,11 @@ class TextDispatchHandler(NativeRequestHandler):
         if abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
             return self._reject_unread(401, "expired promotion authorization")
         coordinator = self.server.coordinator
+        if not coordinator.is_promote_authority(account):
+            # Fail closed before the registry read, signature verification or
+            # body read: the sweep is expensive and is not a worker right.
+            return self._reject_unread(
+                403, "account is not authorized to promote pending work")
         if coordinator.node.is_banned(account):
             return self._reject_unread(403, "account is banned")
         with coordinator.node.store.read() as conn:
@@ -1579,7 +1683,8 @@ class TextDispatchHandler(NativeRequestHandler):
 
 
 def make_server(coordinator, host="127.0.0.1", port=0, *, allow_lan=False, lan_token=None,
-                limits=None, require_result_auth=None, tls_cert=None, tls_key=None):
+                limits=None, require_result_auth=None, tls_cert=None, tls_key=None,
+                max_concurrent=None):
     """Loopback by default.  ``allow_lan`` permits one RFC1918 IPv4 bind (never
     0.0.0.0) and then requires ``lan_token``; startup is refused without it.
 
@@ -1587,34 +1692,52 @@ def make_server(coordinator, host="127.0.0.1", port=0, *, allow_lan=False, lan_t
     /text-result upload without signed pre-authorization headers.  On loopback
     the default still accepts header-less legacy uploads, which are then only
     bounded by size, slots and rate; uploads that do carry headers are always
-    authenticated before their body is read."""
+    authenticated before their body is read.
+
+    ``max_concurrent`` caps simultaneously executing request handlers for both
+    the LAN and loopback paths (default: ``YUKI_HTTP_MAX_CONCURRENCY`` or 16);
+    excess connections receive a retryable 503 without spawning a thread."""
     if (tls_cert is None) != (tls_key is None):
         raise DispatchError("TLS requires both a certificate and a private key")
     validate_endpoint("http://" + host + ":" + str(port or 1), allow_lan=allow_lan)
-    if allow_lan:
-        token = check_lan_token(lan_token)
-        server = ThreadingHTTPServer((host, port), TextDispatchHandler)
-        server.daemon_threads = True
-        server.node = coordinator.node
-        server.lan_token = token
-        print(LAN_WARNING.format(host=host, port=server.server_port), file=sys.stderr, flush=True)
-    else:
-        if lan_token is not None:
-            raise DispatchError("a LAN token is only accepted together with allow_lan")
-        server = make_native_server(coordinator.node, host, port)
-        server.lan_token = None
-    server.RequestHandlerClass = TextDispatchHandler
-    server.coordinator = coordinator
-    server.limits = limits or RequestLimits()
-    server.require_result_auth = allow_lan if require_result_auth is None else bool(require_result_auth)
-    if tls_cert is not None:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(str(tls_cert), str(tls_key))
-        # Wrapping the listener means the handshake happens before any HTTP byte
-        # is parsed, and a client that speaks plaintext simply fails to connect.
-        server.socket = context.wrap_socket(server.socket, server_side=True)
-    return server
+    server = None
+    try:
+        if allow_lan:
+            token = check_lan_token(lan_token)
+            server = ThreadingHTTPServer((host, port), TextDispatchHandler)
+            server.daemon_threads = True
+            server.node = coordinator.node
+            server.lan_token = token
+            limit_http_server(server, max_concurrent=max_concurrent)
+            print(LAN_WARNING.format(host=host, port=server.server_port), file=sys.stderr, flush=True)
+        else:
+            if lan_token is not None:
+                raise DispatchError("a LAN token is only accepted together with allow_lan")
+            server = make_native_server(coordinator.node, host, port,
+                                        max_concurrent=max_concurrent)
+            server.lan_token = None
+        server.RequestHandlerClass = TextDispatchHandler
+        server.coordinator = coordinator
+        server.limits = limits or RequestLimits()
+        server.require_result_auth = (
+            allow_lan if require_result_auth is None else bool(require_result_auth))
+        if tls_cert is not None:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(str(tls_cert), str(tls_key))
+            # Do not handshake in the accept loop: a client that connects and
+            # stalls would otherwise block every later connection.  The bounded
+            # handler thread performs the handshake under TLS_HANDSHAKE_TIMEOUT
+            # instead, and a client that speaks plaintext still simply fails to
+            # connect.
+            server.tls_handshake_timeout = TLS_HANDSHAKE_TIMEOUT
+            server.socket = context.wrap_socket(
+                server.socket, server_side=True, do_handshake_on_connect=False)
+        return server
+    except BaseException:
+        if server is not None:
+            server.server_close()
+        raise
 
 
 def _remove_stale_training_dirs(output):

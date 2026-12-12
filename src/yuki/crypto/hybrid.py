@@ -9,9 +9,13 @@ The rule that matters operationally: **AND, never OR**.  A missing, malformed
 or invalid signature of either algorithm is a hard rejection.  "Fallback to
 Ed25519 if ML-DSA fails" is exactly the downgrade the whitepaper forbids.
 
-Both algorithms sign the same canonical message bytes; ML-DSA additionally
-uses a FIPS 204 context string so a signature made for one purpose (say,
-account registration) cannot be replayed as a transaction.
+Both algorithms sign the same canonical message bytes, and both bind the
+FIPS 204 context string.  ML-DSA passes ``ctx`` natively; Ed25519 has no
+context parameter, so its signing input is a length-prefixed, domain-separated
+encoding of ``(ctx, message)``.  Without that binding an Ed25519 component
+could be replayed across contexts that share a message (for example an account
+registration signature reused as a transaction signature), because ML-DSA
+alone is the only algorithm that would notice the different context.
 """
 
 from __future__ import annotations
@@ -51,6 +55,12 @@ COMBINED_PUBLIC_KEY_BYTES = ED25519_PUBLIC_KEY_BYTES + MLDSA44_PUBLIC_KEY_BYTES
 COMBINED_SIGNATURE_BYTES = ED25519_SIGNATURE_BYTES + MLDSA44_SIGNATURE_BYTES
 
 SUITE_NAME = "ed25519+ml-dsa-44"
+
+#: Domain separator for the Ed25519 signing input.  RFC 8032 Ed25519 has no
+#: context string, so the FIPS 204 ``ctx`` is bound by encoding it here:
+#: ``b"YUKI-hybrid-ctx/v1" || u16(len(ctx)) || ctx || message``.  The length
+#: prefix makes the encoding unambiguous even though ``ctx`` is variable width.
+ED25519_CTX_DOMAIN = b"YUKI-hybrid-ctx/v1"
 
 
 class HybridCryptoError(ValueError):
@@ -124,6 +134,21 @@ def _check_ctx(ctx: bytes) -> bytes:
     return raw
 
 
+def ed25519_signing_input(message: bytes, ctx: bytes) -> bytes:
+    """Bytes the Ed25519 component signs so that it binds ``ctx`` too.
+
+    RFC 8032 has no context string, so a raw ``message`` signature would replay
+    across contexts sharing that message.  The canonical encoding is
+    ``ED25519_CTX_DOMAIN || u16(len(ctx)) || ctx || message``; ``ctx`` is
+    length-prefixed so no two ``(ctx, message)`` pairs collide.
+    """
+    raw_ctx = _check_ctx(ctx)
+    if not isinstance(message, (bytes, bytearray)):
+        raise HybridCryptoError("message must be bytes")
+    return (ED25519_CTX_DOMAIN + len(raw_ctx).to_bytes(2, "big")
+            + raw_ctx + bytes(message))
+
+
 class HybridKeyPair:
     """An Ed25519 private key plus an ML-DSA-44 key pair.
 
@@ -190,15 +215,18 @@ class HybridKeyPair:
     # -- operations ----------------------------------------------------------
 
     def sign(self, message: bytes, *, ctx: bytes) -> HybridSignature:
-        """Sign the same message with both algorithms.
+        """Sign the same message with both algorithms, binding ``ctx``.
 
         ``ctx`` is the FIPS 204 context string.  Callers pass a domain tag from
-        :mod:`yuki.canonical`; nothing here invents a prehash variant.
+        :mod:`yuki.canonical`; nothing here invents a prehash variant.  ML-DSA
+        consumes the context natively; Ed25519 signs
+        :func:`ed25519_signing_input` so a signature made for one purpose
+        (say, account registration) cannot be replayed as a transaction.
         """
         raw_ctx = _check_ctx(ctx)
         if not isinstance(message, (bytes, bytearray)):
             raise HybridCryptoError("message must be bytes")
-        ed_sig = self._ed.sign(bytes(message))
+        ed_sig = self._ed.sign(ed25519_signing_input(message, raw_ctx))
         with _ML_DSA_LOCK:
             ml_sig = ML_DSA_44.sign(self._ml_sk, bytes(message), ctx=raw_ctx)
         return HybridSignature(ed25519=ed_sig, ml_dsa=ml_sig)
@@ -212,7 +240,11 @@ def verify(
     ctx: bytes,
     strict: bool = True,
 ) -> bool:
-    """Verify **both** signatures over ``message``.
+    """Verify **both** signatures over ``message`` with ``ctx`` bound.
+
+    Both algorithms are required to pass: the Ed25519 component is checked over
+    :func:`ed25519_signing_input` (message plus ``ctx``), the ML-DSA component
+    over ``message`` with the FIPS 204 context.
 
     Returns ``False`` when ``strict`` is false, otherwise raises
     :class:`HybridCryptoError` with a reason.  Both paths require both
@@ -230,7 +262,7 @@ def verify(
     reason = None
     try:
         Ed25519PublicKey.from_public_bytes(public_key.ed25519).verify(
-            signature.ed25519, msg
+            signature.ed25519, ed25519_signing_input(msg, raw_ctx)
         )
     except InvalidSignature:
         reason = "Ed25519 signature is invalid"

@@ -117,7 +117,9 @@ The other half is `POST /promote-pending`: a coordinator that does share the wor
 fingerprint walks the stored work, replays it, and updates the row to `audited` with
 the real audit digest. A mismatch is reported as *skipped*, never as a failure, and a
 promotion is refused once the window is sealed, because settlement has already fixed
-the denominator.
+the denominator. Because a sweep replays every pending work, the signing account must
+be listed in `YUKI_PROMOTE_ACCOUNTS`; with an unset or empty list the route is
+disabled and any registered worker account gets 403.
 
 Verified on the demo runtime: a CPU coordinator stored a cuda result as
 `pending_review`; a GPU coordinator on the same host (torch 2.10.0+cu128, RTX 3070)

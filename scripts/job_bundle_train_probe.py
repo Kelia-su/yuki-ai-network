@@ -15,11 +15,14 @@ import base64
 import hashlib
 import json
 import multiprocessing as mp
+import os
 from pathlib import Path
+import tempfile
 import time
 
 from yuki import canonical, text_lm, text_work
 from yuki.crypto.hybrid import HybridKeyPair
+from yuki.fileio import atomic_replace
 from yuki.job_bundle import sign_bundle, verify_bundle
 from yuki.datafetch import SliceRef, fetch_slice
 
@@ -31,6 +34,42 @@ ALLOW_HOSTS = ("raw.githubusercontent.com",)
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Write *data* to *path* atomically (temp file + fsync + os.replace).
+
+    A crash, full disk or interrupted copy must never leave a truncated
+    ``.bin`` in either the index cache or the worker cache: a short file with
+    the right hash-derived name would poison a later cache hit and be served as
+    if it were the verified slice.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        atomic_replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def stage_worker_slice(job: dict, cache: Path) -> Path:
+    """Copy an offline-indexed slice into the worker cache atomically."""
+    cache = Path(cache)
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / f"{job['slice_sha256']}.bin"
+    if not target.exists():
+        atomic_write_bytes(target, Path(job["slice_path"]).read_bytes())
+    return target
 
 
 def fetch_probe(url: str, start: int, length: int, cache: Path) -> bytes:
@@ -87,7 +126,7 @@ def build_job(index: int, start: int, length: int, cache: Path,
         # Fall back to the nearest safe prefix.
         raw = raw.decode("utf-8", errors="ignore").encode("utf-8")
     slice_path = cache / f"{sha256(raw)}.bin"
-    slice_path.write_bytes(raw)
+    atomic_write_bytes(slice_path, raw)
     return {
         "job_id": sha256(f"tiny-{index}-{start}-{length}-{config_digest}".encode()),
         "source_url": DATASET_URL,
@@ -223,11 +262,9 @@ def main() -> int:
         job = build_job(index, start, args.length, index_cache, cfg,
                         config_digest, offline_slice=offline)
         if args.offline_slice:
-            worker_cache = Path(args.cache)
-            worker_cache.mkdir(parents=True, exist_ok=True)
-            target = worker_cache / f"{job['slice_sha256']}.bin"
-            if not target.exists():
-                target.write_bytes(Path(job["slice_path"]).read_bytes())
+            # Worker cache entry for the already-local slice; atomic so a
+            # crashed run cannot leave a truncated file under a valid hash name.
+            stage_worker_slice(job, cache)
         job["baseline"] = build_baseline(job, index_cache, args.baseline_steps)
         job["steps"] = args.steps
         job["baseline_steps"] = args.baseline_steps
