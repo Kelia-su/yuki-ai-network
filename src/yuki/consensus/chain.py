@@ -54,7 +54,8 @@ def params_hash(chain_id: int, validators: Iterable[str],
                 founder_account: str = "",
                 settlement_cap: int = 0,
                 auditor_accounts: tuple[str, ...] = (),
-                beacon_operator: str = "") -> str:
+                beacon_operator: str = "",
+                native_bundle_signer: str = "") -> str:
     if isinstance(chain_id, bool) or not isinstance(chain_id, int) or chain_id < 0:
         raise ChainError("chain_id must be a non-negative integer")
     items = list(validators)
@@ -79,6 +80,16 @@ def params_hash(chain_id: int, validators: Iterable[str],
             bytes.fromhex(beacon_operator)
         except ValueError as exc:
             raise ChainError("beacon_operator must be valid hex") from exc
+    if native_bundle_signer:
+        if (not isinstance(native_bundle_signer, str)
+                or len(native_bundle_signer) != 64
+                or native_bundle_signer != native_bundle_signer.lower()):
+            raise ChainError(
+                "native_bundle_signer must be 64 lowercase hex characters")
+        try:
+            bytes.fromhex(native_bundle_signer)
+        except ValueError as exc:
+            raise ChainError("native_bundle_signer must be valid hex") from exc
     payload = {
         "domain": "yuki-consensus-params/v1",
         "chain_id": chain_id,
@@ -92,6 +103,8 @@ def params_hash(chain_id: int, validators: Iterable[str],
     }
     if beacon_operator:
         payload["beacon_operator"] = beacon_operator
+    if native_bundle_signer:
+        payload["native_bundle_signer"] = native_bundle_signer
     return hashlib.sha256(canonical.tagged(
         DOMAIN_PARAMS, canonical.canonical_json(payload))).hexdigest()
 
@@ -123,6 +136,7 @@ class ChainParams:
     settlement_cap: int = 0
     auditor_accounts: tuple[str, ...] = ()
     beacon_operator: str = ""
+    native_bundle_signer: str = ""
 
     def __post_init__(self) -> None:
         if not self.validators:
@@ -167,6 +181,17 @@ class ChainParams:
                 bytes.fromhex(self.beacon_operator)
             except ValueError as exc:
                 raise ChainError("beacon_operator must be valid hex") from exc
+        if self.native_bundle_signer:
+            if (not isinstance(self.native_bundle_signer, str)
+                    or len(self.native_bundle_signer) != 64
+                    or self.native_bundle_signer
+                    != self.native_bundle_signer.lower()):
+                raise ChainError(
+                    "native_bundle_signer must be 64 lowercase hex characters")
+            try:
+                bytes.fromhex(self.native_bundle_signer)
+            except ValueError as exc:
+                raise ChainError("native_bundle_signer must be valid hex") from exc
         params_hash(
             self.chain_id, self.validators, self.model_root,
             settlement_authority=self.settlement_authority,
@@ -175,7 +200,8 @@ class ChainParams:
             founder_account=self.founder_account,
             settlement_cap=self.settlement_cap,
             auditor_accounts=self.auditor_accounts,
-            beacon_operator=self.beacon_operator)
+            beacon_operator=self.beacon_operator,
+            native_bundle_signer=self.native_bundle_signer)
 
     @property
     def validator_hash(self) -> str:
@@ -191,7 +217,8 @@ class ChainParams:
             founder_account=self.founder_account,
             settlement_cap=self.settlement_cap,
             auditor_accounts=self.auditor_accounts,
-            beacon_operator=self.beacon_operator)
+            beacon_operator=self.beacon_operator,
+            native_bundle_signer=self.native_bundle_signer)
 
 
 class Chain:
@@ -217,7 +244,8 @@ class Chain:
                             native_referee_accounts=params.auditor_accounts,
                             native_arbitrator=params.settlement_authority,
                             native_treasury=params.treasury_account,
-                            native_beacon_operator=params.beacon_operator)
+                            native_beacon_operator=params.beacon_operator,
+                            native_bundle_signer=params.native_bundle_signer)
         for account, amount in (balances or {}).items():
             ledger.credit(account, amount,
                           (account_keys or {}).get(account))

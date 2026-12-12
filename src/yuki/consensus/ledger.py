@@ -10,9 +10,11 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from typing import Iterable, Mapping
+from urllib.parse import urlsplit
 
-from .. import canonical, merkle
+from .. import canonical, job_bundle, merkle
 from ..crypto.address import address_commitment
+from ..datafetch import MAX_SLICE_BYTES
 from ..replica_beacon import SpotBeacon, verify_beacon
 from ..replica_referee import RefereeAttestation, verify_attestation
 from ..crypto.hybrid import HybridPublicKey
@@ -24,6 +26,7 @@ DOMAIN_NATIVE_REPLICA_COMMIT = b"YUKI/consensus/native-replica-commit/v1"
 EMPTY_LEDGER_ROOT = hashlib.sha256(
     canonical.tagged(DOMAIN_LEDGER_EMPTY, b"empty")).digest()
 MAX_BALANCE = 2**63 - 1
+_HEX_LOWER = frozenset("0123456789abcdef")
 
 
 class LedgerError(ConsensusError):
@@ -60,6 +63,90 @@ def _amount_or_zero(value) -> int:
     return value
 
 
+def _lower_hex(value, field_name: str) -> str:
+    """Validate a non-empty lowercase hex string of even length."""
+    if not isinstance(value, str) or not value:
+        raise LedgerError(f"{field_name} must be a non-empty lowercase hex string")
+    if len(value) % 2 or any(char not in _HEX_LOWER for char in value):
+        raise LedgerError(
+            f"{field_name} must be lowercase hex with an even number of characters")
+    return value
+
+
+def _plain_value(value):
+    """Thaw a frozen transaction-payload value into plain JSON types.
+
+    ``Transaction`` stores payloads as ``MappingProxyType``/tuples (see
+    :mod:`yuki.consensus.types`); the job-bundle helpers expect ordinary dicts
+    and lists because they re-encode the value canonically.
+    """
+    if isinstance(value, Mapping):
+        return {key: _plain_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_value(item) for item in value]
+    return value
+
+
+def _job_source_url(value) -> str:
+    """Structural URL policy for a signed bundle job (never resolves DNS)."""
+    if not isinstance(value, str) or not value:
+        raise LedgerError("job source_url must be a non-empty string")
+    if any(ord(char) <= 0x20 or ord(char) == 0x7F for char in value):
+        raise LedgerError(
+            "job source_url must not contain whitespace or control characters")
+    try:
+        parts = urlsplit(value)
+    except ValueError as exc:
+        raise LedgerError(f"job source_url is not a valid URL: {exc}") from exc
+    if parts.scheme != "https":
+        raise LedgerError("job source_url must use the https scheme")
+    if not parts.hostname:
+        raise LedgerError("job source_url must include a hostname")
+    if parts.username is not None or parts.password is not None:
+        raise LedgerError("job source_url must not contain userinfo")
+    if parts.fragment:
+        raise LedgerError("job source_url must not contain a fragment")
+    return value
+
+
+def _job_bundle_job_ids(bundle: Mapping) -> tuple[str, ...]:
+    """Validate the job descriptors of a signed bundle and return their ids."""
+    jobs = bundle.get("jobs")
+    if not isinstance(jobs, (list, tuple)) or not jobs:
+        raise LedgerError("job bundle must contain a non-empty jobs list")
+    job_ids: list[str] = []
+    seen: set[str] = set()
+    for index, job in enumerate(jobs):
+        if not isinstance(job, Mapping):
+            raise LedgerError(f"job bundle job {index} must be an object")
+        job_id = _account(job.get("job_id"), "job_id")
+        _account(job.get("slice_sha256"), "slice_sha256")
+        _job_source_url(job.get("source_url"))
+        byte_start = job.get("byte_start")
+        if (isinstance(byte_start, bool) or not isinstance(byte_start, int)
+                or byte_start < 0):
+            raise LedgerError("job byte_start must be a non-negative integer")
+        byte_length = job.get("byte_length")
+        if (isinstance(byte_length, bool) or not isinstance(byte_length, int)
+                or not 1 <= byte_length <= MAX_SLICE_BYTES):
+            raise LedgerError(
+                "job byte_length must be an integer in [1, MAX_SLICE_BYTES]")
+        config = job.get("config")
+        if not isinstance(config, Mapping) or not config:
+            raise LedgerError("job config must be a non-empty object")
+        baseline = job.get("baseline")
+        if not isinstance(baseline, Mapping):
+            raise LedgerError("job baseline must be an object")
+        _account(baseline.get("baseline_file_sha256"), "baseline_file_sha256")
+        _account(baseline.get("baseline_weights_digest"),
+                 "baseline_weights_digest")
+        if job_id in seen:
+            raise LedgerError("job bundle contains duplicate job ids")
+        seen.add(job_id)
+        job_ids.append(job_id)
+    return tuple(job_ids)
+
+
 @dataclass
 class Account:
     balance: int = 0
@@ -80,13 +167,15 @@ class Ledger:
                  native_referee_accounts: tuple[str, ...] = (),
                  native_arbitrator: str = "",
                  native_treasury: str = "",
-                 native_beacon_operator: str = "") -> None:
+                 native_beacon_operator: str = "",
+                 native_bundle_signer: str = "") -> None:
         self.accounts: dict[str, Account] = {}
         self.settled_works: set[str] = set()
         self.settled_audits: set[str] = set()
         self.manifest_audit_modes: dict[str, str] = {}
         self.native_anchors: dict[str, str] = {}
         self.native_beacons: dict[int, str] = {}
+        self.native_job_bundles: dict[str, dict] = {}
         self.native_replica_groups: dict[str, dict] = {}
         self.native_challenges: dict[tuple[str, str], dict] = {}
         self.native_replica_commits: dict[tuple[str, int], dict] = {}
@@ -110,6 +199,7 @@ class Ledger:
         self.native_arbitrator = native_arbitrator
         self.native_treasury = native_treasury
         self.native_beacon_operator = native_beacon_operator
+        self.native_bundle_signer = native_bundle_signer
         if accounts:
             for key, value in accounts.items():
                 self.accounts[_account(key)] = Account(
@@ -123,12 +213,15 @@ class Ledger:
             native_referee_accounts=self.native_referee_accounts,
             native_arbitrator=self.native_arbitrator,
             native_treasury=self.native_treasury,
-            native_beacon_operator=self.native_beacon_operator)
+            native_beacon_operator=self.native_beacon_operator,
+            native_bundle_signer=self.native_bundle_signer)
         clone.settled_works = set(self.settled_works)
         clone.settled_audits = set(self.settled_audits)
         clone.manifest_audit_modes = dict(self.manifest_audit_modes)
         clone.native_anchors = dict(self.native_anchors)
         clone.native_beacons = dict(self.native_beacons)
+        clone.native_job_bundles = {
+            key: dict(value) for key, value in self.native_job_bundles.items()}
         clone.native_replica_groups = {
             key: dict(value) for key, value in self.native_replica_groups.items()}
         clone.native_challenges = {
@@ -220,6 +313,13 @@ class Ledger:
                 "height": height,
                 "value": value,
             }))
+        for bundle_digest, record in sorted(self.native_job_bundles.items()):
+            items.append(canonical.canonical_json({
+                "domain": "yuki-consensus-native-job-bundle/v1",
+                "bundle_digest": bundle_digest,
+                "signer": record["signer"],
+                "jobs": list(record["jobs"]),
+            }))
         for coordinate, record in sorted(self.native_replica_groups.items()):
             items.append(canonical.canonical_json({
                 "domain": "yuki-consensus-native-replica-group/v1",
@@ -227,6 +327,7 @@ class Ledger:
                 "assignment_id": record["assignment_id"],
                 "replicas": list(record["replicas"]),
                 "creator": record["creator"],
+                "bundle_digest": record.get("bundle_digest", ""),
             }))
         for (coordinate, challenger), record in sorted(
                 self.native_challenges.items()):
@@ -340,7 +441,8 @@ class Ledger:
     def apply(self, tx: Transaction) -> None:
         if tx.tx_type not in ("TRANSFER", "SETTLE", "AUDIT_SETTLE",
                               "NATIVE_ANCHOR", "NATIVE_REGISTER",
-                              "NATIVE_BEACON", "NATIVE_REPLICA_GROUP",
+                              "NATIVE_BEACON", "NATIVE_JOB_BUNDLE",
+                              "NATIVE_REPLICA_GROUP",
                               "NATIVE_CHALLENGE", "NATIVE_REPLICA_COMMIT",
                               "NATIVE_REPLICA_REVEAL",
                               "NATIVE_REFEREE_ATTESTATION",
@@ -935,15 +1037,87 @@ class Ledger:
                 beneficiary_account.balance += bond
                 record["status"] = "rejected"
             return
+        if tx.tx_type == "NATIVE_JOB_BUNDLE":
+            # Payload format (explicit fields; the job_bundle envelope is
+            # flattened so the fixed "yuki-job-bundle/v1" domain is implied by
+            # the transaction type):
+            #
+            #   bundle_digest       job_bundle.bundle_digest(bundle)
+            #   signer_public_key   hybrid public key that signed the bundle
+            #   bundle              the canonical job descriptor object
+            #   signature           hybrid signature over the canonical bundle
+            #                       bytes with ctx job_bundle.CTX
+            #
+            # The transaction must come from the registered account that owns
+            # the signer key (so ``tx.sender`` is the signer's address
+            # commitment); the transaction signature and nonce then make an
+            # identical replay fail even before the duplicate-digest check.
+            required = {"bundle_digest", "signer_public_key", "bundle",
+                        "signature"}
+            if set(payload) != required:
+                raise LedgerError(
+                    "NATIVE_JOB_BUNDLE requires bundle_digest,signer_public_key,"
+                    "bundle,signature")
+            claimed_digest = _account(payload["bundle_digest"], "bundle_digest")
+            signer_hex = _lower_hex(
+                payload["signer_public_key"], "signer_public_key")
+            signature_hex = _lower_hex(payload["signature"], "signature")
+            bundle = _plain_value(payload["bundle"])
+            if not isinstance(bundle, dict):
+                raise LedgerError("job bundle must be a JSON object")
+            try:
+                computed_digest = job_bundle.bundle_digest(bundle)
+            except job_bundle.BundleSignatureError as exc:
+                raise LedgerError(
+                    f"job bundle is not canonical JSON: {exc}") from exc
+            if computed_digest != claimed_digest:
+                raise LedgerError("job bundle digest does not match the bundle")
+            try:
+                public_key = HybridPublicKey.from_bytes(
+                    bytes.fromhex(signer_hex))
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("invalid job bundle signer key") from exc
+            try:
+                job_bundle.verify_bundle(
+                    {"domain": job_bundle.DOMAIN, "bundle": bundle,
+                     "signer_public_key": signer_hex,
+                     "signature": signature_hex},
+                    expected_signer_hex=signer_hex)
+            except job_bundle.BundleSignatureError as exc:
+                raise LedgerError(f"invalid job bundle signature: {exc}") from exc
+            job_ids = _job_bundle_job_ids(bundle)
+            sender = _account(tx.sender, "sender")
+            if self.native_bundle_signer and sender != self.native_bundle_signer:
+                raise LedgerError("job bundle signer is not allowlisted")
+            account = self.accounts.get(sender)
+            if account is None:
+                raise LedgerError("job bundle signer account does not exist")
+            if account.public_key != signer_hex:
+                raise LedgerError("job bundle signer key does not match account")
+            if claimed_digest in self.native_job_bundles:
+                raise LedgerError("job bundle was already registered")
+            if tx.nonce != account.nonce:
+                raise LedgerError("bad nonce")
+            if not tx.signature or not verify_signature(
+                    public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
+                raise LedgerError("invalid job bundle transaction signature")
+            account.nonce += 1
+            self.native_job_bundles[claimed_digest] = {
+                "signer": sender,
+                "jobs": tuple(sorted(job_ids)),
+            }
+            return
         if tx.tx_type == "NATIVE_REPLICA_GROUP":
             required = {"coordinate_digest", "assignment_id", "replicas",
                         "network", "suite", "requester_public_key",
                         "group_signature"}
-            if set(payload) != required:
+            allowed = required | {"bundle_digest"}
+            if not required <= set(payload) or set(payload) - allowed:
                 raise LedgerError(
                     "NATIVE_REPLICA_GROUP requires coordinate_digest,"
                     "assignment_id,replicas,network,suite,"
-                    "requester_public_key,group_signature")
+                    "requester_public_key,group_signature"
+                    " (optional bundle_digest)")
             coordinate = _account(payload["coordinate_digest"], "coordinate_digest")
             assignment = _account(payload["assignment_id"], "assignment_id")
             replicas = payload["replicas"]
@@ -974,6 +1148,16 @@ class Ledger:
                 raise LedgerError("requester account does not exist")
             if account.public_key != public_key.to_bytes().hex():
                 raise LedgerError("requester key does not match account")
+            bundle_digest: str | None = payload.get("bundle_digest")
+            if bundle_digest is not None:
+                bundle_digest = _account(bundle_digest, "bundle_digest")
+                bundle_record = self.native_job_bundles.get(bundle_digest)
+                if bundle_record is None:
+                    raise LedgerError(
+                        "replica group references an unregistered job bundle")
+                if bundle_record["jobs"].count(assignment) != 1:
+                    raise LedgerError(
+                        "replica group assignment_id is not a job in the job bundle")
             if coordinate in self.native_replica_groups:
                 raise LedgerError("replica group already exists")
             if tx.nonce != account.nonce:
@@ -981,14 +1165,17 @@ class Ledger:
             if not tx.signature or not verify_signature(
                     public_key, tx.signing_digest(), tx.signature, ctx=TX_CTX):
                 raise LedgerError("invalid replica group transaction signature")
-            message = canonical.canonical_json({
+            message_fields = {
                 "domain": "yuki-native-replica-group/v1",
                 "chain_id": tx.chain_id,
                 "nonce": tx.nonce,
                 "coordinate_digest": coordinate,
                 "assignment_id": assignment,
                 "replicas": cleaned,
-            })
+            }
+            if bundle_digest is not None:
+                message_fields["bundle_digest"] = bundle_digest
+            message = canonical.canonical_json(message_fields)
             if not verify_signature(
                     public_key, message, str(payload["group_signature"]),
                     ctx=TX_CTX):
@@ -998,6 +1185,7 @@ class Ledger:
                 "assignment_id": assignment,
                 "replicas": tuple(cleaned),
                 "creator": sender,
+                "bundle_digest": bundle_digest or "",
             }
             return
         if tx.tx_type == "NATIVE_BEACON":

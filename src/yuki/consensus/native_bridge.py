@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from decimal import Decimal, ROUND_FLOOR
 import hashlib
 
-from .. import canonical
+from .. import canonical, job_bundle
 from ..crypto.address import address_commitment
 from .types import Transaction
 
@@ -29,6 +29,25 @@ def _hex64(value, field: str) -> str:
         raise BridgeError(f"{field} must be 64 lowercase hex characters")
     if any(ch not in _HEX_LOWER for ch in value):
         raise BridgeError(f"{field} must be 64 lowercase hex characters")
+    return value
+
+
+def _hex_bytes(value, field: str) -> str:
+    """Validate non-empty lowercase hex of even length (keys/signatures)."""
+    if not isinstance(value, str) or not value:
+        raise BridgeError(f"{field} must be a non-empty lowercase hex string")
+    if len(value) % 2 or any(ch not in _HEX_LOWER for ch in value):
+        raise BridgeError(
+            f"{field} must be lowercase hex with an even number of characters")
+    return value
+
+
+def _plain(value):
+    """Thaw a frozen transaction-payload value into plain JSON types."""
+    if isinstance(value, Mapping):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
     return value
 
 
@@ -84,27 +103,81 @@ def native_register_address(public_key, *, network: str, suite: str) -> str:
         public_key, network=network, suite=suite).hex()
 
 
+def native_job_bundle_payload(envelope) -> dict:
+    """Build a NATIVE_JOB_BUNDLE payload from a ``job_bundle.sign_bundle`` envelope.
+
+    The consensus transaction uses explicit fields instead of the envelope's
+    ``domain`` key: the ``yuki-job-bundle/v1`` domain is implied by the
+    transaction type.  The resulting payload is::
+
+        {"bundle_digest": <64 hex>, "signer_public_key": <hex>,
+         "bundle": {...}, "signature": <hex>}
+
+    ``bundle_digest`` is ``job_bundle.bundle_digest(bundle)`` and ``signature``
+    is the envelope signature over the canonical bundle bytes (the ledger
+    re-verifies both with ``job_bundle.CTX``).
+    """
+    if not isinstance(envelope, Mapping):
+        raise BridgeError("signed bundle must be an object")
+    if envelope.get("domain") != job_bundle.DOMAIN:
+        raise BridgeError("signed bundle has the wrong domain")
+    bundle = envelope.get("bundle")
+    if not isinstance(bundle, Mapping):
+        raise BridgeError("signed bundle is missing its bundle object")
+    signer = _hex_bytes(envelope.get("signer_public_key"), "signer_public_key")
+    signature = _hex_bytes(envelope.get("signature"), "signature")
+    plain = _plain(bundle)
+    try:
+        digest = job_bundle.bundle_digest(plain)
+    except job_bundle.BundleSignatureError as exc:
+        raise BridgeError(f"bundle is not canonical JSON: {exc}") from exc
+    return {
+        "bundle_digest": digest,
+        "signer_public_key": signer,
+        "bundle": plain,
+        "signature": signature,
+    }
+
+
+def native_job_bundle_transaction(envelope, *, sender: str, chain_id: int,
+                                  nonce: int, signature: str = "") -> Transaction:
+    """Create a signed-ready NATIVE_JOB_BUNDLE transaction (signature optional)."""
+    payload = native_job_bundle_payload(envelope)
+    return Transaction(
+        tx_type="NATIVE_JOB_BUNDLE", chain_id=int(chain_id), nonce=int(nonce),
+        sender=_hex64(sender, "sender"), payload=payload, signature=signature)
+
+
 def native_replica_group_message(coordinate_digest: str,
                                  assignment_id: str,
                                  replicas, *, chain_id: int,
-                                 nonce: int) -> bytes:
-    """Canonical bytes signed by a replica-group creator."""
+                                 nonce: int,
+                                 bundle_digest: str | None = None) -> bytes:
+    """Canonical bytes signed by a replica-group creator.
+
+    ``bundle_digest`` is included only when the group references a registered
+    job bundle, so the legacy message (no bundle) is byte-for-byte unchanged.
+    """
     cleaned = sorted(_hex64(item, "replica") for item in replicas)
-    return canonical.canonical_json({
+    message = {
         "domain": "yuki-native-replica-group/v1",
         "chain_id": int(chain_id),
         "nonce": int(nonce),
         "coordinate_digest": _hex64(coordinate_digest, "coordinate_digest"),
         "assignment_id": _hex64(assignment_id, "assignment_id"),
         "replicas": cleaned,
-    })
+    }
+    if bundle_digest is not None:
+        message["bundle_digest"] = _hex64(bundle_digest, "bundle_digest")
+    return canonical.canonical_json(message)
 
 
 def native_replica_group_payload(public_key, *, coordinate_digest: str,
                                  assignment_id: str, replicas,
                                  network: str, suite: str,
-                                 group_signature: str) -> dict:
-    return {
+                                 group_signature: str,
+                                 bundle_digest: str | None = None) -> dict:
+    payload = {
         "coordinate_digest": coordinate_digest,
         "assignment_id": assignment_id,
         "replicas": sorted(_hex64(item, "replica") for item in replicas),
@@ -113,6 +186,9 @@ def native_replica_group_payload(public_key, *, coordinate_digest: str,
         "requester_public_key": public_key.to_bytes().hex(),
         "group_signature": group_signature,
     }
+    if bundle_digest is not None:
+        payload["bundle_digest"] = _hex64(bundle_digest, "bundle_digest")
+    return payload
 
 
 def native_anchor_payload(export: dict) -> dict:

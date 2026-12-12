@@ -40,7 +40,16 @@ precision and step length; this file does not replace that work.
 
 ## Node group step cap
 
-The comparison policy has a 128-step entry (`atol=1e-3`), but NativeNode still
-caps replica groups at 64 steps. The 128-step entry is for offline comparison
-only until a cross-device 128-step `TextWorkAssignment` run is measured and
-reviewed; do not infer that node groups may use 128 steps yet.
+The comparison policy has a 128-step entry (`atol=1e-3`) and NativeNode now
+accepts replica groups up to 128 steps. Enabling it was based on a measured
+128-step `TextWorkAssignment` run on RTX 3070 vs RTX 5060:
+
+```text
+max_abs = 2.6504469e-05
+policy  = 1e-3
+headroom ≈ 37x
+config  = d_model=128, layers=2, heads=4, context=128, batch=16, lr=3e-4
+```
+
+This is still a controlled-testnet calibration, not a mainnet threshold. Larger
+models, other dtypes, or 129+ steps require a new measurement.

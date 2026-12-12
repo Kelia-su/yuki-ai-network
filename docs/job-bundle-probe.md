@@ -159,26 +159,65 @@ status     ambiguous
 That matches the rule: with two replicas there is no way to tell which one is
 wrong; a third replica identifies the outlier.
 
+## Worker pool real backend
+
+`scripts/gpu_worker_pool.py` now runs the real backend by default: each worker
+fetches its job's byte range through `yuki.datafetch`, runs the fixed
+`text_work.run_worker_segment` segment in `<out>/work/<job_id>/<attempt-uuid>`,
+and returns digest-only result metadata plus on-demand evidence artifacts:
+
+```text
+out/results/<job_id>.json             result + digest chain
+out/artifacts/<job_id>/<attempt>.bin  transferred evidence bytes
+out/work/<job_id>/<attempt>/result.pt worker checkpoint
+```
+
+Example:
+
+```bash
+python scripts/gpu_worker_pool.py run \
+    --real-backend --allow-hosts raw.githubusercontent.com \
+    --workers 2 --device cuda --bundle bundle.json \
+    --cache-dir /srv/slice-cache --out /srv/pool-out
+```
+
+The real bundle keeps `job_id`/`slice_sha256` and adds `source_url`,
+`byte_start`, `byte_length`, `baseline_path`, `baseline_file_sha256`,
+`baseline_weights_digest`, and the fixed `assignment` (task/account/config,
+corpus and baseline digests, start/end step, device, optimizer). Legacy dry-run
+fields are optional in real mode and are derived from the assignment.
+
+Evidence is digest + path by default; `--include-evidence` embeds base64 for
+tests/small jobs, and `load_evidence(result, out_dir=...)` re-reads and verifies
+the artifact on demand. The parent re-reads every artifact it verifies.
+
+## NativeNode signed bundle
+
+`NATIVE_JOB_BUNDLE` is now a consensus transaction. The ledger verifies the
+canonical `yuki-job-bundle/v1` signature, binds the sender account to the
+signer key, rejects duplicate/tampered bundles, and `NATIVE_REPLICA_GROUP` can
+reference a `bundle_digest`; the group signature binds that digest and the
+assignment id must be one of the registered jobs. Optional
+`native_bundle_signer` is an address allowlist and is included in `params_hash`
+only when non-empty. Legacy groups without a bundle digest are unchanged.
+
 ## Limits
 
 ```text
 job bundle probe still carries a local baseline path
-signed bundle is not yet wired into NativeNode consensus
+probe scripts do not yet submit NATIVE_JOB_BUNDLE to consensus
 no SSRF/DNS-rebinding proof on real hostile resolvers
-no long-run GPU utilization/queue measurement
-gpu_worker_pool currently uses its own dry-run/placeholder torch backend;
-  the real run_worker_segment path is in job_bundle_train_probe.py
-evidence is returned as full bytes here; production should return digests and
-  request evidence only on dispute
+3070 1-4 worker load was measured; clean 5060 2-3 worker load is still pending
+  because 154 PRL was running and parent fetch retries contaminated timings
+job_bundle_train_probe still returns full evidence for cross-card comparison;
+  gpu_worker_pool uses digest-only + on-demand artifacts
 ```
 
 ## Next
 
-1. Sign descriptors and bind `bundle_id`, job_id, slice_sha256, baseline digest,
-   assignment digest and expiry.
-2. Wire `datafetch.fetch_slice` + `text_work.run_worker_segment` into
-   `gpu_worker_pool._WorkerRuntime.execute`.
-3. Run 4 workers per GPU with pre-fetch overlap and record utilization gaps.
-4. Run the public slice matrix on 3070/5060 with 32/64 steps and mixed dtype
-   policies; update tolerance policy only from measured data.
-5. Move evidence transfer to digest + on-demand bytes for disputes.
+1. Submit signed bundles through `NATIVE_JOB_BUNDLE` in the probe/VPS path.
+2. Run a clean 5060 2-3 worker utilization test with PRL stopped and no parent
+   network retries.
+3. Wire `load_evidence`/evidence-path results into the VPS dispute path.
+4. Run the mixed-dtype matrix; 128-step production policy is enabled from the
+   measured 3070/5060 `2.65e-5` result.

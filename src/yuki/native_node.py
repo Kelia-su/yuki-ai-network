@@ -1667,8 +1667,8 @@ class NativeNode:
                 "assignment_work_units is required when require_commitment is true")
         if not _HEX64.fullmatch(str(coordinate_digest)):
             raise NativeNodeError("coordinate_digest must be 64 lowercase hex")
-        if isinstance(steps, bool) or not isinstance(steps, int) or not 1 <= steps <= 64:
-            raise NativeNodeError("replica steps must be in [1, 64]")
+        if isinstance(steps, bool) or not isinstance(steps, int) or not 1 <= steps <= 128:
+            raise NativeNodeError("replica steps must be in [1, 128]")
         if not isinstance(settlement_day, int) or isinstance(settlement_day, bool) or settlement_day < 0:
             raise NativeNodeError("settlement_day must be a non-negative integer")
         if not isinstance(window_id, str) or not window_id or len(window_id) > 128:

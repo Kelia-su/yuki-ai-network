@@ -80,13 +80,21 @@ This probe is not a settlement calibration: it is a 3-layer MLP, not
 local 3070 uses `X:\Yuki\runtime\py311-torch\Scripts\python.exe`
 (torch 2.10.0+cu128). All three used the same probe settings.
 
-## Why node groups still cap at 64 steps
+## Why the node cap moved from 64 to 128
 
-`replication.tolerance_for_steps` already has a 128-step policy (`atol=1e-3`),
-but `NativeNode.create_replica_group` still rejects `steps > 64`. That is
-deliberate: the 128-step policy is a replay/compare envelope, not a production
-rollout decision. Keep the 64-step cap until a 128-step cross-device run over
-the real `TextWorkAssignment` is completed and reviewed.
+`replication.tolerance_for_steps` has a 128-step policy (`atol=1e-3`).
+`NativeNode.create_replica_group` now accepts up to 128 steps after a real
+128-step `TextWorkAssignment` cross-device run:
+
+```text
+RTX 3070 vs RTX 5060, production-shaped fp32 config
+max_abs = 2.6504469e-05
+policy  = 1e-3
+headroom ≈ 37x
+```
+
+The 64-step cap was removed only for this measured configuration. Re-run the
+calibration before changing model width, dtype, or extending past 128 steps.
 
 ## Status
 

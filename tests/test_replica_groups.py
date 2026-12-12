@@ -1378,3 +1378,18 @@ def test_expire_slashes_operator_bond(tmp_path):
         assert status == "slashed"
     finally:
         node.store.close()
+
+
+def test_replica_group_accepts_128_step_policy(share_node):
+    group = share_node.create_replica_group(
+        "e" * 64, assignment_account=b"\x11" * 32,
+        allow_unregistered_workers=True, steps=128, settlement_day=0,
+        window_id="steps", slots=_share_slots(2), total_weight=2,
+        require_commitment=False)
+    assert int(group["steps"]) == 128
+    with pytest.raises(NativeNodeError, match=r"steps must be in \[1, 128\]"):
+        share_node.create_replica_group(
+            "d" * 64, assignment_account=b"\x11" * 32,
+            allow_unregistered_workers=True, steps=129, settlement_day=0,
+            window_id="steps", slots=_share_slots(2), total_weight=2,
+            require_commitment=False)
