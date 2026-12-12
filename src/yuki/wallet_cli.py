@@ -93,7 +93,7 @@ def cmd_info(args: argparse.Namespace) -> int:
     print(f"address      {account.formatted}")
     print(f"key version  {account.key_version}")
     print(f"nonce        {account.next_nonce}")
-    print(f"balance      {units.format_amount(account.balance)} YUKI")
+    print(f"balance      {units.format_amount(account.balance)} {units.TOKEN_SYMBOL}")
     return 0
 
 
@@ -125,10 +125,10 @@ def cmd_send(args: argparse.Namespace) -> int:
     )
     receipt = registry.transfer(envelope, signature)
     _save_state(registry, Path(args.state))
-    print(f"sent         {units.format_amount(receipt.amount)} YUKI (+{units.format_amount(receipt.fee)} fee)")
+    print(f"sent         {units.format_amount(receipt.amount)} {units.TOKEN_SYMBOL} (+{units.format_amount(receipt.fee)} fee)")
     print(f"to           {args.to}")
     print(f"nonce        {receipt.nonce}")
-    print(f"balance      {units.format_amount(registry.account(sender).balance)} YUKI")
+    print(f"balance      {units.format_amount(registry.account(sender).balance)} {units.TOKEN_SYMBOL}")
     return 0
 
 
@@ -292,7 +292,7 @@ def cmd_sign(args: argparse.Namespace) -> int:
         "txid": _txid(envelope, signature),
     }
     Path(args.out).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"signed       {units.format_amount(envelope.amount)} YUKI -> {args.to}")
+    print(f"signed       {units.format_amount(envelope.amount)} {units.TOKEN_SYMBOL} -> {args.to}")
     print(f"nonce        {envelope.nonce} (state untouched)")
     print(f"txid         {payload['txid'][:32]}...")
     print(f"written      {args.out}")
@@ -325,7 +325,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
             "source": "offline",
         },
     )
-    print(f"submitted    {units.format_amount(receipt.amount)} YUKI (+{units.format_amount(receipt.fee)} fee)")
+    print(f"submitted    {units.format_amount(receipt.amount)} {units.TOKEN_SYMBOL} (+{units.format_amount(receipt.fee)} fee)")
     print(f"nonce        {receipt.nonce}")
     print(f"txid         {data.get('txid', '')[:32]}...")
     return 0
@@ -364,7 +364,7 @@ def cmd_fund(args: argparse.Namespace) -> int:
     address = parse_address(args.address)
     registry.mint(address, Decimal(args.amount))
     _save_state(registry, Path(args.state))
-    print(f"funded       {args.address} with {args.amount} simulated YUKI (no value)")
+    print(f"funded       {args.address} with {args.amount} simulated {units.TOKEN_SYMBOL} (testnet only, no value)")
     return 0
 
 

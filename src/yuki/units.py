@@ -16,6 +16,9 @@ from typing import Union
 
 Number = Union[int, str, Decimal]
 
+#: Display symbol for the testnet token.
+TOKEN_SYMBOL = "tYuki"
+
 DECIMALS = 12
 QUANTUM = Decimal(1).scaleb(-DECIMALS)  # 10^-DECIMALS
 ATOMIC_PER_YUKI = 10 ** DECIMALS
