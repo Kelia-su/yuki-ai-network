@@ -123,3 +123,39 @@ def test_tolerance_policy_is_calibrated_not_guessed():
     assert tolerance_for_steps(128)["atol"] == 1e-3
     with pytest.raises(ReplicationPolicyError, match="no replicated-segment policy"):
         tolerance_for_steps(512)
+
+
+def test_three_way_disagreement_is_ambiguous_not_an_outlier(tmp_path):
+    assignment, header, delta, _ = _fixture(tmp_path)
+    name = sorted(delta)[0]
+    plus = {key: value.copy() for key, value in delta.items()}
+    minus = {key: value.copy() for key, value in delta.items()}
+    plus[name] = plus[name] + 6.4e-4
+    minus[name] = minus[name] - 6.4e-4
+    verdict = compare_replicas([
+        _encode(assignment, header, delta),
+        _encode(assignment, header, plus),
+        _encode(assignment, header, minus),
+    ], atol=1e-4)
+    assert verdict.agree is False
+    assert verdict.status == "ambiguous"
+    assert verdict.outlier is None
+
+
+def test_worst_abs_is_independent_of_worst_ratio(tmp_path):
+    import numpy as np
+    assignment, header, delta, _ = _fixture(tmp_path)
+    names = sorted(delta)
+    ratio_tensor, abs_tensor = names[0], names[1]
+    base = {key: value.copy() for key, value in delta.items()}
+    tampered = {key: value.copy() for key, value in delta.items()}
+    base[abs_tensor] = np.full_like(delta[abs_tensor], 100.0)
+    tampered[abs_tensor] = np.full_like(delta[abs_tensor], 100.005)
+    tampered[ratio_tensor] = tampered[ratio_tensor] + 0.001
+    verdict = compare_replicas(
+        [_encode(assignment, header, base),
+         _encode(assignment, header, tampered)],
+        atol=1e-9, rtol=1.0)
+    assert verdict.worst_abs == pytest.approx(0.005, abs=1e-9)
+    assert verdict.worst_abs_tensor == abs_tensor
+    assert verdict.worst_tensor == ratio_tensor

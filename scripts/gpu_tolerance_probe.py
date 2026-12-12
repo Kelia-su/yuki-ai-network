@@ -7,6 +7,8 @@ the same seed/dtype, then compare deltas with scripts/compare_gpu_deltas.py.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import pathlib
 
@@ -26,6 +28,12 @@ def build(device, dtype, seed):
     return model
 
 
+def tensor_sha256(value) -> str:
+    buffer = io.BytesIO()
+    torch.save(value, buffer)
+    return hashlib.sha256(buffer.getvalue()).hexdigest()
+
+
 def run(device: str, dtype_name: str, steps: int, seed: int, out: pathlib.Path) -> dict:
     dtype = DTYPES[dtype_name]
     torch.backends.cudnn.deterministic = True
@@ -33,7 +41,9 @@ def run(device: str, dtype_name: str, steps: int, seed: int, out: pathlib.Path) 
     model = build(device, dtype, seed)
     initial = {name: param.detach().clone().float().cpu()
                for name, param in model.named_parameters()}
+    initial_digest = tensor_sha256(initial)
     x = torch.randn(64, 256, device=device, dtype=dtype)
+    input_digest = tensor_sha256(x.detach().float().cpu())
     optimizer = torch.optim.SGD(model.parameters(), lr=1e-2)
     for _ in range(steps):
         optimizer.zero_grad(set_to_none=True)
@@ -42,15 +52,25 @@ def run(device: str, dtype_name: str, steps: int, seed: int, out: pathlib.Path) 
         optimizer.step()
     deltas = {name: (param.detach().float().cpu() - initial[name])
               for name, param in model.named_parameters()}
+    if device.startswith("cuda"):
+        index = torch.device(device).index
+        resolved_name = torch.cuda.get_device_name(0 if index is None else index)
+        resolved_index = 0 if index is None else index
+    else:
+        resolved_name, resolved_index = "cpu", None
     payload = {
-        "device": torch.cuda.get_device_name(0) if device.startswith("cuda") else "cpu",
+        "device": resolved_name, "device_index": resolved_index,
         "dtype": dtype_name, "steps": steps, "seed": seed,
         "torch": str(torch.__version__),
+        "input_sha256": input_digest,
+        "initial_weights_sha256": initial_digest,
         "deltas": deltas,
     }
     torch.save(payload, out)
-    return {"device": payload["device"], "dtype": dtype_name, "steps": steps,
-            "seed": seed, "out": str(out),
+    return {"device": payload["device"], "device_index": resolved_index,
+            "dtype": dtype_name, "steps": steps, "seed": seed,
+            "input_sha256": input_digest,
+            "initial_weights_sha256": initial_digest, "out": str(out),
             "max_abs": max(float(d.abs().max()) for d in deltas.values())}
 
 

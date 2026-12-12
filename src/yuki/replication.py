@@ -90,6 +90,9 @@ class ReplicationVerdict:
     worst_tensor: str
     pairwise: list[list[float]] = field(default_factory=list)
     outlier: int | None = None
+    status: str = "consensus"
+    worst_abs_pair: tuple[int, int] = (0, 1)
+    worst_abs_tensor: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -103,6 +106,9 @@ class ReplicationVerdict:
             "worst_pair": list(self.worst_pair),
             "worst_tensor": self.worst_tensor,
             "outlier": self.outlier,
+            "status": self.status,
+            "worst_abs_pair": list(self.worst_abs_pair),
+            "worst_abs_tensor": self.worst_abs_tensor,
             "pairwise": self.pairwise,
         }
 
@@ -163,12 +169,15 @@ def compare_replicas(
     worst_abs = 0.0
     worst_pair = (0, 1)
     worst_tensor = ""
+    worst_abs_pair = (0, 1)
+    worst_abs_tensor = ""
     for left in range(count):
         for right in range(left + 1, count):
             left_delta = parsed[left][1]
             right_delta = parsed[right][1]
             pair_ratio = 0.0
             pair_abs = 0.0
+            pair_abs_tensor = ""
             pair_tensor = ""
             for name in sorted(names):
                 allowed = atol + rtol * np.abs(left_delta[name])
@@ -177,19 +186,36 @@ def compare_replicas(
                 absolute = float(difference.max())
                 if ratio > pair_ratio:
                     pair_ratio, pair_tensor = ratio, name
+                if absolute > pair_abs:
                     pair_abs = absolute
+                    pair_abs_tensor = name
             pairwise[left][right] = pairwise[right][left] = pair_ratio
             if pair_ratio > worst_ratio:
-                worst_ratio, worst_abs = pair_ratio, pair_abs
+                worst_ratio = pair_ratio
                 worst_pair, worst_tensor = (left, right), pair_tensor
+            if pair_abs > worst_abs:
+                worst_abs = pair_abs
+                worst_abs_pair = (left, right)
+                worst_abs_tensor = pair_abs_tensor
 
     agree = worst_ratio <= 1.0
     outlier = None
+    status = "consensus" if agree else "ambiguous"
     if not agree and count >= 3:
-        # A single replica that disagrees with every other one is the likely culprit;
-        # with two replicas there is no way to tell which one is wrong.
-        scores = [sum(pairwise[i]) for i in range(count)]
-        outlier = int(np.argmax(scores))
+        # Match replica_protocol.compare_deltas: name an outlier only when one
+        # replica is far from every other while the remaining replicas agree.
+        candidates = []
+        for index in range(count):
+            others = [j for j in range(count) if j != index]
+            far_from_all = all(pairwise[index][j] > 1.0 for j in others)
+            others_agree = all(
+                pairwise[a][b] <= 1.0
+                for a in others for b in others if a < b)
+            if far_from_all and others_agree:
+                candidates.append(index)
+        if len(candidates) == 1:
+            outlier = candidates[0]
+            status = "dispute"
     return ReplicationVerdict(
         assignment_digest=digest,
         replicas=count,
@@ -202,4 +228,7 @@ def compare_replicas(
         worst_tensor=worst_tensor,
         pairwise=pairwise,
         outlier=outlier,
+        status=status,
+        worst_abs_pair=worst_abs_pair,
+        worst_abs_tensor=worst_abs_tensor,
     )

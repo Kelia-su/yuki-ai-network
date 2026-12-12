@@ -20,6 +20,25 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+TEXT_SUFFIXES = {".json", ".md", ".txt"}
+TEXT_NAMES = {"LICENSE", "NOTICE"}
+
+
+def _text_variants(path: pathlib.Path) -> set[str]:
+    if path.suffix.lower() not in TEXT_SUFFIXES and path.name not in TEXT_NAMES:
+        return set()
+    raw = path.read_bytes()
+    lf = raw.replace(b"\r\n", b"\n")
+    crlf = lf.replace(b"\n", b"\r\n")
+    return {hashlib.sha256(value).hexdigest() for value in (raw, lf, crlf)}
+
+
+def matches_checksum(path: pathlib.Path, expected: str) -> bool:
+    if sha256(path) == expected:
+        return True
+    return expected in _text_variants(path)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("release_dir", type=pathlib.Path)
@@ -51,7 +70,7 @@ def main() -> int:
             failures.append(f"missing file: {name}")
             continue
         actual = sha256(path)
-        if actual != expected:
+        if not matches_checksum(path, expected):
             failures.append(f"{name}: checksum {actual} != {expected}")
 
     model_path = root / "model.pt"

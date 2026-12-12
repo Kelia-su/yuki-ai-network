@@ -37,3 +37,10 @@ The model predicts that bf16 and larger models lose separation quickly. That is
 a reason to run the real matrix, not a reason to ship a threshold from this
 script. Real calibration must cover the actual GPU, driver, model, batch,
 precision and step length; this file does not replace that work.
+
+## Node group step cap
+
+The comparison policy has a 128-step entry (`atol=1e-3`), but NativeNode still
+caps replica groups at 64 steps. The 128-step entry is for offline comparison
+only until a cross-device 128-step `TextWorkAssignment` run is measured and
+reviewed; do not infer that node groups may use 128 steps yet.

@@ -75,14 +75,23 @@ fp16/bf16 replicas. Replication must either require a common dtype or use a
 dtype-specific tolerance.
 
 This probe is not a settlement calibration: it is a 3-layer MLP, not
-`TextWorkAssignment`, and it measures one 5060. The 3070 host in this session
-has CPU-only torch. Host 101's CUDA interpreter is `F:\PythonEnvs\pytorch-cuda-312\Scripts\python.exe`
-(torch 2.14.1+cu130); it ran the same probe. The remaining gap is a real
-3070-vs-5060 comparison, because this session's 3070 torch is CPU-only.
+`TextWorkAssignment`. Host 101's CUDA interpreter is
+`F:\PythonEnvs\pytorch-cuda-312\Scripts\python.exe` (torch 2.14.1+cu130); the
+local 3070 uses `X:\Yuki\runtime\py311-torch\Scripts\python.exe`
+(torch 2.10.0+cu128). All three used the same probe settings.
+
+## Why node groups still cap at 64 steps
+
+`replication.tolerance_for_steps` already has a 128-step policy (`atol=1e-3`),
+but `NativeNode.create_replica_group` still rejects `steps > 64`. That is
+deliberate: the 128-step policy is a replay/compare envelope, not a production
+rollout decision. Keep the 64-step cap until a 128-step cross-device run over
+the real `TextWorkAssignment` is completed and reviewed.
 
 ## Status
 
 - 154 real measurement: completed.
-- 101 real measurement: pending CUDA torch / probe run.
-- 3070 real measurement: blocked by CPU-only local torch.
+- 101 real measurement: completed.
+- 3070 real measurement: completed.
+- Probe now records `device_index`, `input_sha256` and `initial_weights_sha256`.
 - No production threshold is changed by this file.
