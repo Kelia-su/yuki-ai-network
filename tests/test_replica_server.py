@@ -29,6 +29,7 @@ from yuki.replica_http import MAX_BODY
 from yuki.replica_server import (
     DEFAULT_OPERATOR_OU,
     DEFAULT_WORKER_OU,
+    OPERATOR_POST_PATHS,
     make_replica_server,
 )
 
@@ -811,3 +812,9 @@ def test_assignment_route_is_reachable_through_mtls(tmp_path: Path):
         assert "assignment_id" in body["error"]
     finally:
         _stop_server(node, server, thread)
+
+
+def test_operator_post_paths_include_assignment_route():
+    assert "/replica/group" in OPERATOR_POST_PATHS
+    assert "/replica/group/from-assignment" in OPERATOR_POST_PATHS
+    assert "/replica/beacon" in OPERATOR_POST_PATHS

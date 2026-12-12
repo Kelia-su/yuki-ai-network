@@ -172,6 +172,15 @@ def _load_revoked_serials(
     return union, min(next_updates), numbers, by_issuer
 
 
+OPERATOR_POST_PATHS = frozenset({
+    "/replica/group",
+    "/replica/group/from-assignment",
+    "/replica/beacon",
+    "/replica/referee",
+    "/replica/referee/apply",
+})
+
+
 class ReplicaRequestHandler(BaseHTTPRequestHandler):
     server_version = "YukiReplicaMTLS/0.1"
     timeout = DEFAULT_REQUEST_TIMEOUT
@@ -322,8 +331,7 @@ class ReplicaRequestHandler(BaseHTTPRequestHandler):
         path = self._parse_path()
         if path is None:
             return
-        if path in ("/replica/group", "/replica/group/from-assignment",
-                    "/replica/beacon", "/replica/referee", "/replica/referee/apply"):
+        if path in OPERATOR_POST_PATHS:
             if role != "operator":
                 self.close_connection = True
                 self._send_json(403, {"error": "forbidden: operator OU required"})
