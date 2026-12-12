@@ -154,10 +154,19 @@ def build_baseline(job: dict, cache: Path, baseline_steps: int) -> dict:
 
 
 def worker(index: int, envelope: bytes, expected_signer: str, cache_dir: str,
-           out_dir: str, tamper: bool, device: str, result_queue) -> None:
+           out_dir: str, tamper: bool, device: str, result_queue,
+           expected_chain_id: int | None = None,
+           expected_network: str | None = None) -> None:
     try:
         signed = json.loads(envelope.decode("utf-8"))
-        jobs = verify_bundle(signed, expected_signer_hex=expected_signer)["jobs"]
+        # H3 fix: enforce chain_id/network binding so a bundle signed for
+        # chain A cannot be accepted by a worker running on chain B.
+        jobs = verify_bundle(
+            signed,
+            expected_signer_hex=expected_signer,
+            expected_chain_id=expected_chain_id,
+            expected_network=expected_network,
+        )["jobs"]
         job = jobs[index % len(jobs)]
         baseline = job["baseline"]
         cfg = text_lm.TrainingConfig(**config_from_job(job))
@@ -270,9 +279,15 @@ def main() -> int:
         job["baseline_steps"] = args.baseline_steps
         jobs.append(job)
     key = HybridKeyPair.generate()
+    # Probe uses a fixed chain/network so the worker's verify_bundle call can
+    # enforce them (H3 fix: without these the bundle has no binding and a bundle
+    # from a different chain would pass signature verification unchecked).
+    PROBE_CHAIN_ID = 0
+    PROBE_NETWORK = "yuki-probe"
     bundle = {"bundle_id": sha256(b"train-probe"), "jobs": jobs,
               "expires_height": 999999}
-    envelope = sign_bundle(bundle, key)
+    envelope = sign_bundle(bundle, key,
+                           chain_id=PROBE_CHAIN_ID, network=PROBE_NETWORK)
     envelope_bytes = json.dumps(envelope).encode()
     signer_hex = key.public_key.to_bytes().hex()
 
@@ -285,7 +300,8 @@ def main() -> int:
         process = context.Process(
             target=worker,
             args=(index, envelope_bytes, signer_hex, str(cache), str(out),
-                  index == args.tamper_worker, args.device, queue))
+                  index == args.tamper_worker, args.device, queue,
+                  PROBE_CHAIN_ID, PROBE_NETWORK))
         process.start()
         processes.append(process)
     results = [queue.get(timeout=300) for _ in range(total)]

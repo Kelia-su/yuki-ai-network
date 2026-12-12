@@ -98,7 +98,12 @@ class ConsensusNode:
     _vote_journal: SqliteVoteJournal | None = field(default=None, init=False, repr=False)
     _timeout_task: asyncio.Task | None = field(default=None, init=False, repr=False)
     _stopping: bool = field(default=False, init=False, repr=False)
-    _round_change_votes: dict[str, int] = field(
+    # H4 fix: bucket votes by round so counts for round R never include
+    # votes cast for a different round.  Structure: {round_no: set(sender)}.
+    # The old dict[str, int] stored only the highest round per sender and then
+    # counted `value >= round_no`, mixing votes from multiple rounds and making
+    # the threshold arithmetic non-monotonic.
+    _round_change_votes: dict[int, set] = field(
         default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -555,12 +560,12 @@ class ConsensusNode:
         async with self._lock:
             if height != self._engine.height or round_no <= self._engine.round:
                 return
-            prior = self._round_change_votes.get(sender, -1)
-            if round_no <= prior:
-                return
-            self._round_change_votes[sender] = round_no
-            if sum(1 for value in self._round_change_votes.values()
-                   if value >= round_no) < threshold:
+            # H4 fix: bucket by exact round so only votes for the same round
+            # count toward the threshold.  The old flat dict[str,int] with
+            # `value >= round_no` mixed votes from different rounds.
+            bucket = self._round_change_votes.setdefault(round_no, set())
+            bucket.add(sender)
+            if len(bucket) < threshold:
                 return
             try:
                 self._engine.start_round(height=height, round=round_no)

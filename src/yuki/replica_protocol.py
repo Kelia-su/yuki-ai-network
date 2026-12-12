@@ -96,8 +96,11 @@ def delta_digest(delta: Sequence[float]) -> str:
 def make_commitment(worker: str, work_key: str, delta: Sequence[float],
                     nonce: bytes) -> str:
     """Commit to a result without revealing it."""
-    if not nonce:
-        raise ReplicaError("nonce must not be empty")
+    # M5 fix: enforce a minimum nonce length to prevent grinding attacks where
+    # a worker exhaustively tries short nonces to find one that shifts their
+    # reveal into a preferred outcome bucket before the reveal window opens.
+    if len(nonce) < 16:
+        raise ReplicaError("nonce must be at least 16 bytes")
     material = b"|".join((worker.encode(), work_key.encode(),
                           delta_digest(delta).encode(), nonce))
     return hashlib.sha256(hashlib.sha256(COMMIT_DOMAIN).digest() + material).hexdigest()

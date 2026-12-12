@@ -2813,13 +2813,25 @@ class NativeNode:
                 if final is None:
                     undecided = True
                     verdicts[key] = False
+                    # H1 fix: an undecided slot (not enough eligible referee
+                    # attestations, or contradictory ones) must stay settleable.
+                    # Writing "outlier" here permanently blocked honest workers
+                    # even when the group later reached the signature threshold.
+                    # Downgrade any provisional "accepted" back to "revealed" so
+                    # the slot is neither paid nor punished while awaiting more
+                    # attestations; a later decided verdict overwrites it.
+                    conn.execute(
+                        "UPDATE replica_slots SET status='revealed' "
+                        "WHERE coordinate_digest=? AND slot=? AND status='accepted'",
+                        (coordinate_digest, int(slot["slot"])))
                 else:
                     verdicts[key] = final
                     any_passed = any_passed or final
-                conn.execute(
-                    "UPDATE replica_slots SET status=? WHERE coordinate_digest=? AND slot=?",
-                    ("accepted" if final else "outlier",
-                     coordinate_digest, int(slot["slot"])))
+                    conn.execute(
+                        "UPDATE replica_slots SET status=? "
+                        "WHERE coordinate_digest=? AND slot=?",
+                        ("accepted" if final else "outlier",
+                         coordinate_digest, int(slot["slot"])))
             # The group settles only when every slot reached a final verdict and
             # at least one of them passed.  Outlier slots stay ``outlier`` and are
             # excluded by ``materialize_replica_works``.
@@ -3001,9 +3013,11 @@ class NativeNode:
                     "WHERE coordinate_digest=?",
                     (json.dumps({"arbitration": False, "challenge_upheld": True},
                                 sort_keys=True), coordinate_digest))
-                conn.execute(
-                    "UPDATE replica_slots SET status='outlier' WHERE coordinate_digest=?",
-                    (coordinate_digest,))
+                # H2 fix: do NOT bulk-mark slots as outlier on upheld challenge.
+                # The group is now "disputed" and each slot will be adjudicated
+                # individually by referees via apply_referee_attestations.
+                # Blanket outlier here would permanently block all honest workers
+                # from settlement even after the referee clears them.
             if bond is not None:
                 if upheld:
                     cursor = conn.execute(
