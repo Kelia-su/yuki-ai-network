@@ -518,7 +518,8 @@ def _start_worker(machine: str, ssh_worker, ssh_vps,
     print(f"  Starting miner on worker-{machine}...")
     out, err, rc = _exec(ssh_worker, launch_cmd, timeout=30, print_output=False)
     if rc != 0 and err.strip():
-        print(f"    Warning: {err.strip()[:200]}")
+        safe = err.encode("utf-8", errors="replace").decode("utf-8", "replace")
+        print(f"    Warning: {safe[:200]}")
     print(f"  Worker-{machine} miner launched")
     log_path = (f"D:/yuki/miner-{machine}.log" if is_windows
                 else f"{work_dir}/miner-{machine}.log")
