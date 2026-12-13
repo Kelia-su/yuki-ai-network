@@ -970,6 +970,13 @@ class TextCoordinator:
                         evidence_bytes=evidence, signed_share=signed, public_key=public,
                         auditor_dir=run / "auditor", settlement_day=row["settlement_day"],
                         window_id=row["window_id"], result_checkpoint_path=checkpoint_path)
+                    # Persist auditor leaf data for Merkle bisection fast-path.
+                    _auditor_leaves = result.get("auditor_leaf_data") or []
+                    if _auditor_leaves:
+                        from .text_work import serialise_leaf_data as _serialise_leaves
+                        _leaf_bytes = _serialise_leaves(_auditor_leaves)
+                        _leaf_sha = digest(_leaf_bytes)
+                        self._put_object(self.runtime / "accepted", _leaf_sha, _leaf_bytes)
                 except text_work.BackendMismatch as exc:
                     # Honest work, wrong auditor.  By default store it for a later
                     # replay.  In an explicit cross-backend trust experiment, accept
@@ -1236,6 +1243,49 @@ class TextCoordinator:
                 atomic_blob(baseline_path, baseline)
                 corpus_path = run / "corpus.txt"
                 atomic_blob(corpus_path, corpus)
+                # --- Merkle root fast-path ----------------------------------
+                # If the evidence declares a step_merkle_root, check whether the
+                # stored auditor root (from the initial submit replay) already
+                # matches.  If it does, the work is correct without a re-replay.
+                worker_root_hex = str(header.get("step_merkle_root", ""))
+                _leaf_digest = None
+                with self.node.store.read() as _rc:
+                    _lrow = _rc.execute(
+                        "SELECT step_leaf_digest FROM works WHERE work_id = ?",
+                        (work_id,)
+                    ).fetchone()
+                    if _lrow:
+                        _leaf_digest = (_lrow["step_leaf_digest"]
+                                        if _lrow["step_leaf_digest"] else None)
+                if worker_root_hex and _leaf_digest:
+                    from .text_work import deserialise_leaf_data
+                    from . import step_cert as _sc, merkle as _merkle
+                    try:
+                        _raw = self._accepted_blob(_leaf_digest)
+                        _leaves = deserialise_leaf_data(_raw)
+                        _hashes = [_merkle.leaf_hash(ld) for ld in _leaves]
+                        _auditor_root = _merkle.root(_hashes).hex()
+                        if _auditor_root == worker_root_hex:
+                            # Roots match: the initial audit already proved every
+                            # step was deterministically correct.  Return upheld
+                            # without re-running the expensive replay.
+                            with self.node.store.transaction() as conn:
+                                conn.execute(
+                                    "UPDATE challenges SET verdict = 'upheld' "
+                                    "WHERE work_id = ? AND challenger = ?",
+                                    (work_id, bytes(challenger))
+                                )
+                            return {
+                                "work_id": work_id,
+                                "challenger": bytes(challenger).hex(),
+                                "weight": str(work["weight"]),
+                                "passed": True,
+                                "reason": "step_root_match: auditor root verified at submit time",
+                                "stats": {"bisection": "fast_path"},
+                            }
+                    except Exception:  # noqa: BLE001
+                        pass  # fall through to full replay on any error
+                # --- end fast-path ------------------------------------------
                 verdict = text_work.audit_worker_result(
                     assignment, evidence_bytes=evidence, signed_share=signed, public_key=public,
                     baseline_path=baseline_path, corpus_path=corpus_path,
@@ -1376,6 +1426,15 @@ class TextDispatchHandler(NativeRequestHandler):
                 return self._too_many(exc.retry_after, str(exc))
             except (ValueError, LookupError, TypeError) as exc:
                 return self.reply({"error": str(exc)}, 400)
+        if self.path.startswith("/text-bisect-step"):
+            try:
+                return self._get_bisect_step()
+            except RateLimited as exc:
+                return self._too_many(exc.retry_after, str(exc))
+            except (LookupError, FileNotFoundError):
+                return self.reply({"error": "not found"}, 404)
+            except ValueError as exc:
+                return self.reply({"error": str(exc)}, 400)
         parts = urlsplit(self.path).path.strip("/").split("/")
         if len(parts) != 2 or parts[0] not in ("text-task", "text-input"):
             if self._lan_token_ok():
@@ -1495,6 +1554,64 @@ class TextDispatchHandler(NativeRequestHandler):
                 shutil.rmtree(run, ignore_errors=True)
         return self.reply({"scanned": len(rows), "promoted": promoted,
                            "skipped": skipped, "failed": failed})
+
+    def _get_bisect_step(self):
+        """GET /text-bisect-step?work_id=X&lo=L&hi=H
+
+        Returns the Merkle sub-root of the auditor's stored leaf range [lo, hi]
+        (inclusive, 0-based).  Challengers use this to bisect the first diverging
+        step in O(log K) round trips instead of re-running the full replay.
+
+        Response: {"work_id": str, "lo": int, "hi": int,
+                   "sub_root": "<hex>", "total_steps": int}
+        """
+        from urllib.parse import parse_qs
+        from . import merkle as _merkle
+        from .text_work import deserialise_leaf_data
+
+        coordinator = self.server.coordinator
+        qs = parse_qs(urlsplit(self.path).query)
+
+        def _one(key):
+            vals = qs.get(key)
+            if not vals:
+                raise ValueError(f"missing query parameter: {key}")
+            return vals[0]
+
+        work_id = _one("work_id")
+        lo = int(_one("lo"))
+        hi = int(_one("hi"))
+        if lo < 0 or hi < lo:
+            raise ValueError("lo and hi must satisfy 0 <= lo <= hi")
+
+        with coordinator.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT step_leaf_digest FROM works WHERE work_id = ?",
+                (work_id,)
+            ).fetchone()
+        if row is None:
+            raise LookupError(f"unknown work: {work_id}")
+        leaf_digest = row["step_leaf_digest"] if row["step_leaf_digest"] else None
+        if not leaf_digest:
+            raise LookupError("no step leaf data stored for this work")
+
+        raw = coordinator._accepted_blob(leaf_digest)
+        leaves = deserialise_leaf_data(raw)
+        total = len(leaves)
+        if hi >= total:
+            raise ValueError(
+                f"hi={hi} is out of range for {total} steps (0-based)")
+
+        hashes = [_merkle.leaf_hash(ld) for ld in leaves[lo: hi + 1]]
+        sub_root = _merkle.root(hashes).hex()
+
+        self.reply({
+            "work_id": work_id,
+            "lo": lo,
+            "hi": hi,
+            "sub_root": sub_root,
+            "total_steps": total,
+        })
 
     def _post_challenge(self):
         """A registered account disputes one accepted work.

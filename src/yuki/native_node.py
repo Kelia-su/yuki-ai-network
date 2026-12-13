@@ -3510,6 +3510,7 @@ class NativeNode:
                     return {
                         "work": self._work_dict(existing),
                         "audit": verdict.to_dict(),
+                        "auditor_leaf_data": [],
                         "idempotent": True,
                     }
                 raise DuplicateWork("this fixed text-work coordinate already has a result")
@@ -3533,12 +3534,22 @@ class NativeNode:
                 )
             except sqlite3.IntegrityError as exc:
                 raise DuplicateWork("this fixed text-work coordinate already has a result") from exc
+            # Store auditor leaf digest so challenges can fast-path via sub-root queries.
+            if verdict.auditor_leaf_data:
+                from .text_work import serialise_leaf_data as _serialise_leaves
+                _leaf_bytes = _serialise_leaves(list(verdict.auditor_leaf_data))
+                _leaf_sha = hashlib.sha256(_leaf_bytes).hexdigest()
+                conn.execute(
+                    "UPDATE works SET step_leaf_digest = ? WHERE work_id = ?",
+                    (_leaf_sha, str(task["work_id"]))
+                )
             row = conn.execute(
                 "SELECT * FROM works WHERE work_id = ?", (str(task["work_id"]),)
             ).fetchone()
             return {
                 "work": self._work_dict(row),
                 "audit": verdict.to_dict(),
+                "auditor_leaf_data": list(verdict.auditor_leaf_data),
                 "idempotent": False,
             }
 

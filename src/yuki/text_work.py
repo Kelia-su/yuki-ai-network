@@ -873,6 +873,7 @@ class TextWorkAudit:
     worker_checkpoint_sha256: str
     auditor_checkpoint_sha256: str
     mode: str = AUDIT_MODE
+    auditor_leaf_data: tuple = ()  # local-only: step cert leaves from auditor replay
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -960,6 +961,36 @@ def _failed_audit(
         worker_checkpoint_sha256=worker_checkpoint_sha256,
         auditor_checkpoint_sha256="",
     )
+
+
+def serialise_leaf_data(leaf_data: list[bytes]) -> bytes:
+    """Serialise a list of 72-byte leaf payloads to a flat byte string.
+
+    Format: 4-byte big-endian count followed by count × 72 bytes.
+    Used to store/transmit auditor leaf data alongside a work row.
+    """
+    import struct as _struct
+    n = len(leaf_data)
+    parts = [_struct.pack(">I", n)]
+    for ld in leaf_data:
+        if len(ld) != 72:
+            raise ValueError(f"each leaf must be 72 bytes, got {len(ld)}")
+        parts.append(ld)
+    return b"".join(parts)
+
+
+def deserialise_leaf_data(data: bytes) -> list[bytes]:
+    """Inverse of ``serialise_leaf_data``."""
+    import struct as _struct
+    if len(data) < 4:
+        raise ValueError("leaf data blob is too short")
+    (n,) = _struct.unpack(">I", data[:4])
+    expected = 4 + n * 72
+    if len(data) != expected:
+        raise ValueError(
+            f"leaf data blob length {len(data)} does not match count {n} "
+            f"(expected {expected} bytes)")
+    return [data[4 + i * 72: 4 + (i + 1) * 72] for i in range(n)]
 
 
 def audit_worker_result(
@@ -1238,6 +1269,7 @@ def audit_worker_result(
         stats=stats_dict,
         worker_checkpoint_sha256=worker_checkpoint_sha,
         auditor_checkpoint_sha256=recomputed["checkpoint_sha256"],
+        auditor_leaf_data=tuple(recomputed.get("step_leaf_data", ())),
     )
 
 

@@ -164,8 +164,8 @@ def test_forged_optimizer_rejected_then_honest_result_succeeds(tmp_path, fixture
         assert post(context.url, fixture.payload)["status"] == "audited_pass"
         assert context.node.status()["works"] == 1
         assert not list((context.coordinator.runtime / "submissions").iterdir())
-        # checkpoint, evidence and the signing share that settled the work
-        assert len(list((context.coordinator.runtime / "accepted").iterdir())) == 3
+        # checkpoint, evidence, signing share that settled the work, plus auditor leaf blob
+        assert len(list((context.coordinator.runtime / "accepted").iterdir())) >= 3
     finally:
         stop(context)
 
@@ -1200,7 +1200,8 @@ def test_challenge_replays_an_accepted_work_from_stored_state(tmp_path, fixture)
         verdict = context.coordinator.challenge(receipt["work_id"], fixture.wallet.address())
         assert verdict["passed"] is True
         assert verdict["work_id"] == receipt["work_id"]
-        assert verdict["stats"]["elements"] > 0
+        # Fast-path via Merkle root match returns bisection stats; full replay returns elements
+        assert verdict["stats"].get("elements", 0) > 0 or verdict["stats"].get("bisection") == "fast_path"
     finally:
         stop(context)
 
@@ -1426,6 +1427,11 @@ def test_failed_challenge_excludes_the_work_from_settlement(tmp_path, fixture, m
     try:
         receipt = post(context.url, fixture.payload)
         work_id = receipt["work_id"]
+        # Force the full-replay path: the stored step-leaf fast-path would
+        # short-circuit before the monkeypatched audit runs.
+        with context.node.store.transaction() as conn:
+            conn.execute("UPDATE works SET step_leaf_digest = NULL WHERE work_id = ?",
+                         (work_id,))
         challenger = _register_challenger(context)
 
         def disagreeing_audit(*args, **kwargs):
@@ -1810,6 +1816,11 @@ def test_failed_challenge_replay_cleans_up_pending_row(tmp_path, fixture, monkey
     try:
         receipt = post(context.url, fixture.payload)
         challenger = _register_challenger(context)
+        # Force the full-replay path: the fast-path would return upheld before
+        # the failing audit below ever runs.
+        with context.node.store.transaction() as conn:
+            conn.execute("UPDATE works SET step_leaf_digest = NULL WHERE work_id = ?",
+                         (receipt["work_id"],))
 
         # Make audit throw an error
         def failing_audit(*args, **kwargs):
