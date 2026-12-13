@@ -516,11 +516,13 @@ def test_real_bundle_validation_accepts_and_normalises():
     assert assignment["config"]["context"] == 8
     assert assignment["config"]["precision"] == "float32"
     assert assignment["config"]["dropout"] == 0.0
-    assert set(assignment["config"]) == {
+    # Core fields always present; execution-mode and DiLoCo fields
+    # are included only when non-default, so test a subset.
+    assert {
         "context", "n_layer", "n_head", "d_model", "d_ff", "dropout",
         "batch", "lr", "weight_decay", "seed", "precision",
         "train_fraction", "val_fraction", "eval_batch",
-    }
+    }.issubset(set(assignment["config"]))
 
 
 def test_real_mode_accepts_compact_job_and_derives_legacy_fields():
