@@ -2483,8 +2483,8 @@ pip install -r requirements.txt</div>
       </div>
 
       <div class="form-field">
-        <label for="apiBaseInput">HTTPS 反代 Base URL（已预设测试网节点）</label>
-        <input class="form-input font-mono" id="apiBaseInput" type="text" placeholder="https://yuki.topofcloud.top/yuki-api" />
+        <label for="apiBaseInput">HTTPS 反代 Base URL（例如 https://your-site.com/yuki-api）</label>
+        <input class="form-input font-mono" id="apiBaseInput" type="text" placeholder="https://your-site.com/yuki-api" />
       </div>
       <p style="font-size:0.78rem; color:var(--ink-soft); margin-bottom:14px;">
         提示：浏览器出于安全与 CORS 限制无法直接请求明文 HTTP 节点，请在部署站点通过 Nginx 转发至节点并开启 <code class="font-mono">Access-Control-Allow-Origin: *</code>（完整配置见「社区文档 → API 与 Nginx 反代部署」）。
@@ -3645,7 +3645,6 @@ pip install -r requirements.txt</div>
       lookupTransaction("tx_demo_05_abc123");
       updateCalculator();
       startSimulation();
-      // Auto-sync on load — apiBaseUrl is pre-wired to testnet proxy
       syncLiveNetworkAndHead(true);
       setInterval(() => { if (state.apiLive) syncLiveNetworkAndHead(true); }, 30000);
     })();
