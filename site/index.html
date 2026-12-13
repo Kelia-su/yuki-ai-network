@@ -109,7 +109,7 @@
 
   <div class="hero">
     <div class="badge" data-en="Research Testnet · Not Mainnet · Test tokens have no value" data-zh="研究型测试网 · 不是主网 · 测试币无价值">Research Testnet · Not Mainnet · Test tokens have no value</div>
-    <h1 data-en="Training on ordinary GPUs, verifiable." data-zh="让普通 GPU 的训练结果可以被复核">Training on ordinary GPUs, <em>verifiable.</em></h1>
+    <h1 id="hero-h1">Training on ordinary GPUs, <em>verifiable.</em></h1>
     <p class="lead" data-en="Yuki splits training into segments of up to 256 steps. Workers submit model deltas and checkpoints; auditors replay from the same baseline and compare element-by-element. Results that cannot be reproduced are not settled." data-zh="Yuki 把训练切成最多 256 步的小片段。Worker 提交模型增量和 checkpoint，审计者从同一基线独立重放，逐元素比对。不能复现的结果，不能结算。">Yuki splits training into segments of up to 256 steps. Workers submit model deltas and checkpoints; auditors replay from the same baseline and compare element-by-element. Results that cannot be reproduced are not settled.</p>
     <div class="actions">
       <a class="btn" href="https://github.com/Kelia-su/yuki-ai-network" data-en="Challenge it on GitHub" data-zh="来 GitHub 挑问题">Challenge it on GitHub</a>
@@ -324,6 +324,15 @@ function setLang(lang) {
     const val = lang === 'zh' ? el.dataset.zh : el.dataset.en;
     if (val !== undefined) el.textContent = val;
   });
+  // h1 contains an <em> child — rebuild it instead of clobbering innerHTML
+  const h1 = document.getElementById('hero-h1');
+  if (h1) {
+    if (lang === 'zh') {
+      h1.innerHTML = '让普通 GPU 的训练结果<em>可以被复核</em>';
+    } else {
+      h1.innerHTML = 'Training on ordinary GPUs, <em>verifiable.</em>';
+    }
+  }
   renderWindows();
   renderRewards();
 }
