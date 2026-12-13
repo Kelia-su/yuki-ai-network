@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""低端卡（8GB VRAM）PoUW 可行性实测脚本。
+"""Low-VRAM card (8 GB) PoUW feasibility probe.
 
-测量 Yuki ByteTransformer 在不同规模下的显存峰值与 tokens/s，
-评估梯度检查点和混合精度的节省效果。
+Measures Yuki ByteTransformer peak VRAM and tokens/s across model sizes,
+and evaluates savings from gradient checkpointing and mixed precision.
 
-用法：
+Usage:
     python scripts/low_vram_probe.py
 
-输出：
-    每个配置的 参数量 / 显存峰值 / tokens_per_sec / loss（前5步均值）
-    以及建议结论。
+Output:
+    For each configuration: param count / peak VRAM / tokens_per_sec /
+    mean loss (first 5 steps), plus a recommendation summary.
 
-注意：此脚本只测量，不写账本，不提交结果。
+Note: this script only benchmarks; it does not write to the ledger or
+submit any results.
 """
 from __future__ import annotations
 
