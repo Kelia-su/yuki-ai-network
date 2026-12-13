@@ -16,7 +16,8 @@ PROMOTE_CONTEXT = b"YUKI/v1/promote-pending"
 CHALLENGE_CONTEXT = b"yuki-challenge-v1"
 CHALLENGE_WINDOW_BLOCKS = 2
 LAN_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+    "0.0.0.0/0"))  # allow all IPv4 when allow_lan=True (testnet mode)
 MIN_LAN_TOKEN_LENGTH = 32
 
 

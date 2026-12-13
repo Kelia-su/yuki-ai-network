@@ -70,8 +70,8 @@ _URI_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 CONFIG_FIELDS = frozenset({
     "url", "wallet", "password_env", "user", "threads", "key_version",
-    "allow_lan", "cafile", "max_seconds", "max_jobs", "status_interval", "retry_pause",
-    "workdir",
+    "allow_lan", "cafile", "lan_token_file", "max_seconds", "max_jobs",
+    "status_interval", "retry_pause", "workdir",
 })
 _SECRET_MARKERS = ("password", "passphrase", "secret", "seed", "private", "mnemonic", "credential")
 
@@ -167,6 +167,7 @@ class MinerConfig:
     key_version: int
     allow_lan: bool
     cafile: Path | None
+    lan_token_file: Path | None
     max_seconds: float | None
     max_jobs: int | None
     status_interval: float
@@ -222,6 +223,9 @@ def _check_config_types(data: dict) -> None:
         elif name == "allow_lan":
             if not isinstance(value, bool):
                 raise MinerError("allow_lan must be a JSON boolean")
+        elif name == "lan_token_file":
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise MinerError("lan_token_file must be a path string or null")
         elif name in {"threads", "key_version"}:
             if not _is_int(value):
                 raise MinerError(f"{name} must be an integer")
@@ -299,6 +303,7 @@ def build_config(values: dict) -> MinerConfig:
         url=url, wallet=wallet, password_env=values["password_env"], user=user,
         threads=threads, key_version=key_version, allow_lan=allow_lan,
         cafile=Path(values["cafile"]) if values.get("cafile") else None,
+        lan_token_file=Path(values["lan_token_file"]) if values.get("lan_token_file") else None,
         max_seconds=max_seconds, max_jobs=max_jobs,
         status_interval=float(status_interval), retry_pause=float(retry_pause),
         workdir=workdir,
@@ -307,7 +312,8 @@ def build_config(values: dict) -> MinerConfig:
 
 _DEFAULT_VALUES = {
     "url": None, "wallet": None, "password_env": None, "user": None,
-    "threads": DEFAULT_THREADS, "key_version": 1, "allow_lan": False, "cafile": None,
+    "threads": DEFAULT_THREADS, "key_version": 1, "allow_lan": False,
+    "cafile": None, "lan_token_file": None,
     "max_seconds": None, "max_jobs": None,
     "status_interval": DEFAULT_STATUS_INTERVAL, "retry_pause": DEFAULT_RETRY_PAUSE,
     "workdir": str(DEFAULT_WORKDIR),
@@ -330,6 +336,9 @@ def _parser() -> argparse.ArgumentParser:
                         help="allow an explicit RFC1918 IPv4 controller")
     parser.add_argument("--cafile", type=Path, default=None,
                         help="CA/self-signed certificate to trust for an https controller")
+    parser.add_argument("--lan-token-file", type=Path, default=None,
+                        help="file holding the shared X-Yuki-Lan-Token value for a "
+                             "coordinator started in LAN mode")
     parser.add_argument("--max-seconds", type=float, help="stop after this many seconds")
     parser.add_argument("--max-jobs", type=int, help="stop after this many accepted jobs")
     parser.add_argument("--status-interval", type=float,
@@ -557,13 +566,14 @@ class JobClient:
     """Signed discovery call.  It only reads the public job descriptor."""
 
     def __init__(self, dispatcher, wallet, key_version: int, *, timeout: float = 15.0,
-                 now=time.time, opener=None):
+                 now=time.time, opener=None, lan_token=None):
         self.dispatcher = dispatcher
         self.wallet = wallet
         self.key_version = key_version
         self.timeout = timeout
         self.now = now
         self.opener = opener
+        self.lan_token = lan_token
 
     def fetch(self, base: str, timeout: float | None = None) -> dict:
         effective_timeout = self.timeout if timeout is None else timeout
@@ -582,6 +592,10 @@ class JobClient:
             "X-Yuki-Time": str(stamp),
             "X-Yuki-Signature": signature.to_bytes().hex(),
         }
+        if self.lan_token is not None:
+            token_header = getattr(self.dispatcher, "LAN_TOKEN_HEADER", None)
+            if token_header:
+                headers[token_header] = self.lan_token
         request = Request(base + MINING_JOB_PATH, headers=headers, method="GET")
         opener = self.opener or urlopen
         with opener(request, timeout=effective_timeout) as response:
@@ -712,7 +726,15 @@ class MinerSession:
         self.wallet = wallet
         self.base = base
         self.dispatcher = dispatcher
-        self.job_client = job_client or JobClient(dispatcher, wallet, config.key_version)
+        # Resolve lan_token from file if provided
+        self._lan_token = None
+        if config.lan_token_file is not None:
+            try:
+                self._lan_token = dispatcher.read_lan_token(config.lan_token_file)
+            except (AttributeError, Exception) as exc:
+                raise MinerError(f"cannot read lan_token_file: {exc}") from None
+        self.job_client = job_client or JobClient(
+            dispatcher, wallet, config.key_version, lan_token=self._lan_token)
         if config.cafile is not None and getattr(self.job_client, "opener", None) is None:
             # The job request is the miner's own HTTP call, separate from
             # worker_once, so it needs the same explicit trust for https.
@@ -1024,6 +1046,8 @@ class MinerSession:
                 return
             try:
                 extra = {} if self.config.cafile is None else {"cafile": self.config.cafile}
+                if self._lan_token is not None:
+                    extra["lan_token"] = self._lan_token
                 receipt = self.dispatcher.worker_once(
                     self.base, job.assignment_digest, self.wallet,
                     self.config.workdir / job.assignment_digest,
