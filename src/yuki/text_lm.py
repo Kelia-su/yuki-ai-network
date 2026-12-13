@@ -668,7 +668,8 @@ def _step_rng(seed: int, step: int) -> random.Random:
     return random.Random(derived)
 
 
-def run_steps(model, optimizer, tokens, cfg: TrainingConfig, *, start_step: int, steps: int, device):
+def run_steps(model, optimizer, tokens, cfg: TrainingConfig, *, start_step: int, steps: int, device,
+              step_tracker=None):
     """Run ``steps`` deterministic optimizer updates; return per-step mean loss.
 
     When ``cfg.grad_checkpoint`` is True, gradient checkpointing is applied to
@@ -676,6 +677,13 @@ def run_steps(model, optimizer, tokens, cfg: TrainingConfig, *, start_step: int,
     When ``cfg.amp`` is True, autocast + GradScaler are used (fp16 activations,
     fp32 master weights); only valid on CUDA with precision='float32'.
     AMP is silently skipped on CPU (autocast with fp16 is unsupported there).
+
+    ``step_tracker``: optional :class:`yuki.step_cert.StepCertTracker` instance.
+    When provided, the model state dict is captured after each optimizer step and
+    recorded as a Merkle leaf, enabling Gensyn-Verde-style bisection auditing.
+    The caller retrieves the Merkle root via ``step_tracker.merkle_root()``.
+    Passing a tracker adds one ``model.state_dict()`` call per step (~1–3 ms
+    extra on CPU; negligible on GPU for large models).
     """
     if start_step < 0 or steps < 0:
         raise TextLMError("start_step and steps must be non-negative")
@@ -725,6 +733,9 @@ def run_steps(model, optimizer, tokens, cfg: TrainingConfig, *, start_step: int,
             loss.backward()
             optimizer.step()
         losses.append(float(loss.detach().cpu()))
+        # Step certificate: record weight state for Merkle bisection auditing.
+        if step_tracker is not None:
+            step_tracker.record(step, starts, model.state_dict())
     return losses
 
 

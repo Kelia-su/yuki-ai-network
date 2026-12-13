@@ -478,6 +478,7 @@ def encode_evidence(
     result_checkpoint_sha256: str,
     losses: list[float],
     actual_device: str | None = None,
+    step_merkle_root: bytes | None = None,
 ) -> bytes:
     """Encode the auditor's evidence header.
 
@@ -486,10 +487,16 @@ def encode_evidence(
     ``assignment.device``, which is correct for same-backend workers.
     Passing the override avoids calling ``backend_fingerprint("cuda")`` on a
     CPU-only coordinator during a cross-backend audit.
+
+    ``step_merkle_root``: optional 32-byte Gensyn-Verde-style Merkle root over
+    all per-step weight certificates.  When provided it is embedded in the
+    evidence header as ``"step_merkle_root"`` (hex-encoded) so challengers can
+    compare roots without replaying the full segment.  Absent in legacy
+    evidence (older workers); auditors treat absence as "no root claim".
     """
     effective_device = actual_device if actual_device is not None else assignment.device
     checkpoint_digest = _require_digest(result_checkpoint_sha256, "result_checkpoint_sha256")
-    header = {
+    header: dict[str, Any] = {
         "format": FORMAT_EVIDENCE,
         "version": 1,
         "domain": "yuki-text-work-evidence/v1",
@@ -518,6 +525,10 @@ def encode_evidence(
         "mode": AUDIT_MODE,
         "note": "replay evidence is a tensor delta, not proof of unique computation",
     }
+    if step_merkle_root is not None:
+        if not isinstance(step_merkle_root, (bytes, bytearray)) or len(step_merkle_root) != 32:
+            raise TextWorkError("step_merkle_root must be 32 bytes")
+        header["step_merkle_root"] = bytes(step_merkle_root).hex()
     header_bytes = canonical.canonical_json(header)
     if len(header_bytes) > 4 * 1024 * 1024:
         raise TextWorkError("evidence header is unreasonably large")
@@ -730,6 +741,9 @@ def _execute_fixed_segment(
     ranges = text_lm.split_ranges(len(tokens), assignment.config)
     train_start, train_end = ranges["train"]
     train_tokens = tokens[train_start:train_end]
+    # Build per-step Merkle tree for Gensyn-Verde-style bisection auditing.
+    from . import step_cert as _step_cert
+    tracker = _step_cert.StepCertTracker(start_step=assignment.start_step)
     losses = text_lm.run_steps(
         model,
         optimizer,
@@ -738,7 +752,10 @@ def _execute_fixed_segment(
         start_step=assignment.start_step,
         steps=assignment.steps,
         device=resolved,
+        step_tracker=tracker,
     )
+    step_merkle_root = tracker.merkle_root()
+    step_leaf_data = tracker.leaf_data_list()  # kept locally, not in evidence
     checkpoint_sha = text_lm.save_checkpoint(
         checkpoint_path,
         cfg=assignment.config,
@@ -756,6 +773,7 @@ def _execute_fixed_segment(
         result_checkpoint_sha256=checkpoint_sha,
         losses=losses,
         actual_device=str(resolved),
+        step_merkle_root=step_merkle_root,
     )
     evidence_path.write_bytes(evidence)
     return {
@@ -768,8 +786,9 @@ def _execute_fixed_segment(
         "losses": losses,
         "step": assignment.end_step,
         "device": str(resolved),
-        # Kept in-memory for the coordinator audit; these are the independent
-        # replay's trusted baseline and final optimizer state, not file bytes.
+        "step_merkle_root": step_merkle_root.hex(),
+        "step_leaf_data": step_leaf_data,          # kept locally, not in evidence
+        # Kept in-memory for the coordinator audit
         "baseline_model_state": loaded.payload["model_state"],
         "optimizer_state": optimizer.state_dict(),
     }
@@ -786,6 +805,11 @@ class TextWorkerResult:
     evidence_path: str
     step: int
     losses: tuple[float, ...]
+    step_merkle_root: str = ""       # hex; empty for legacy results
+    step_leaf_data: tuple = ()       # local-only: not sent in evidence
+
+    def step_merkle_root_hex(self) -> str:
+        return self.step_merkle_root
 
 
 def run_worker_segment(
@@ -812,6 +836,8 @@ def run_worker_segment(
         evidence_path=result["evidence_path"],
         step=result["step"],
         losses=tuple(float(loss) for loss in result["losses"]),
+        step_merkle_root=result.get("step_merkle_root", ""),
+        step_leaf_data=tuple(result.get("step_leaf_data", ())),
     )
 
 
