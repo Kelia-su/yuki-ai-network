@@ -350,8 +350,9 @@ def test_attack_a1_fp16_rounding(cheat_fixture):
     """A1: Worker does real training but submits fp16-quantised delta.
 
     fp16 has ~11 mantissa bits => rounding error ~5e-4 * |x|.
-    CPU same-backend atol=1e-9: even tiny weights produce detectable error.
-    Expected: CAUGHT by element-wise comparison.
+    The _reject_fp16_quantised guard now catches this in parse_evidence
+    (before replay): 100% of nonzero elements round-trip exactly through fp16.
+    Expected: CAUGHT at parse time (TextWorkError), not at replay.
     """
     honest_delta = _get_honest_delta(cheat_fixture)
     fp16_delta = {
@@ -359,12 +360,10 @@ def test_attack_a1_fp16_rounding(cheat_fixture):
         for k, v in honest_delta.items()
     }
 
-    # use_honest_optimizer=True so the model-delta check is the gating test
-    result = _run_attack(cheat_fixture, fp16_delta, "a1_fp16_rounding",
-                         use_honest_optimizer=True)
-    assert not result.passed, "A1: fp16 rounding attack should be caught"
-    # Caught by element-wise check (layer name) or global delta guard
-    assert result.reason, f"A1: failed with empty reason"
+    # _run_attack calls audit_worker_result which calls parse_evidence first
+    with pytest.raises(text_work.TextWorkError, match="fp16-representable"):
+        _run_attack(cheat_fixture, fp16_delta, "a1_fp16_rounding",
+                    use_honest_optimizer=True)
 
 
 # ---------------------------------------------------------------------------
@@ -630,43 +629,72 @@ def test_bonus_fp16_vs_referee_tolerances(cheat_fixture):
     )
 
     # Call the referee logic directly (bypass the wrapper's verify_share=True)
+def test_bonus_fp16_vs_referee_tolerances(cheat_fixture):
+    """BONUS (now fixed): fp16 rounding is caught at parse time, not at replay.
+
+    Previously the guard was only the relative-L2 check with 13% margin.
+    Now _reject_fp16_quantised fires in parse_evidence before any replay
+    runs, so this test confirms the parse-layer guard works against the
+    referee path too.
+    """
+    honest_delta = _get_honest_delta(cheat_fixture)
+    fp16_delta = {
+        k: v.astype(np.float16).astype(np.float64)
+        for k, v in honest_delta.items()
+    }
+
+    assignment = cheat_fixture["assignment"]
+    baseline_path = cheat_fixture["baseline_path"]
+    corpus_path = cheat_fixture["corpus_path"]
+    root = cheat_fixture["root"]
+    corpus = cheat_fixture["corpus"]
+
+    work_dir = root / "bonus_fp16_referee"
+    honest_opt = _get_honest_optimizer_state(cheat_fixture)
+    ckpt_path, evidence = _forge_checkpoint_and_evidence(
+        assignment, baseline_path, corpus, work_dir, fp16_delta,
+        honest_optimizer_state=honest_opt,
+    )
+
+    # With _reject_fp16_quantised in parse_evidence, audit_worker_result
+    # raises TextWorkError before reaching the replay comparison.
     tol = text_work.referee_tolerance_for_steps(assignment.steps)
-    result = audit_worker_result(
-        assignment,
-        evidence_bytes=evidence,
-        verify_share=False,
-        baseline_path=baseline_path,
-        corpus_path=corpus_path,
-        auditor_dir=root / "bonus_fp16_referee_audit",
-        result_checkpoint_path=ckpt_path,
-        rtol=tol["rtol"],
-        atol=tol["atol"],
-        device_override="cpu",
-        referee=True,
-        max_relative_l2_override=text_work._REFEREE_DELTA_RELATIVE_L2,
-        min_cosine_override=text_work._REFEREE_DELTA_COSINE,
-    )
-
-    # Record statistics regardless of outcome
-    stats = result.stats or {}
-    print(
-        f"\n[BONUS fp16 vs referee] passed={result.passed} "
-        f"reason={result.reason!r} stats={stats}"
-    )
-
-    if result.passed:
-        # This is a FINDING: fp16 quantisation slipped through referee tolerances.
-        # The test is marked xfail to document it without blocking CI, but the
-        # finding should trigger a tighter _REFEREE_DELTA_RELATIVE_L2 bound.
-        pytest.xfail(
-            "FINDING: fp16-quantised delta passed the CPU-referee path "
-            f"(stats: {stats}).  Tighten _REFEREE_DELTA_RELATIVE_L2 or add "
-            "a fp16-rounding guard in audit_worker_result_cpu_referee."
+    with pytest.raises(text_work.TextWorkError, match="fp16-representable"):
+        audit_worker_result(
+            assignment,
+            evidence_bytes=evidence,
+            verify_share=False,
+            baseline_path=baseline_path,
+            corpus_path=corpus_path,
+            auditor_dir=root / "bonus_fp16_referee_audit",
+            result_checkpoint_path=ckpt_path,
+            rtol=tol["rtol"],
+            atol=tol["atol"],
+            device_override="cpu",
+            referee=True,
+            max_relative_l2_override=text_work._REFEREE_DELTA_RELATIVE_L2,
+            min_cosine_override=text_work._REFEREE_DELTA_COSINE,
         )
-    else:
-        # Correctly caught — confirm it was the right check
-        assert any(kw in result.reason.lower() for kw in ("delta", "model", "l2", "cosine")), \
-            f"BONUS: caught for unexpected reason: {result.reason}"
+    print("\n[BONUS fp16 vs referee] CAUGHT at parse_evidence (fp16 guard)")
+
+
+# ---------------------------------------------------------------------------
+# Regression: honest delta must NOT trigger the fp16 guard
+# ---------------------------------------------------------------------------
+
+def test_honest_delta_not_flagged_as_fp16(cheat_fixture):
+    """Regression: honest float64 training delta passes the fp16 guard.
+
+    _reject_fp16_quantised must not fire on real training output.
+    """
+    honest_delta = _get_honest_delta(cheat_fixture)
+    for name, arr in honest_delta.items():
+        # Should not raise
+        text_work._reject_fp16_quantised(name, arr)
+    # Double-check: parse_evidence on the honest evidence must succeed
+    evidence_bytes = Path(cheat_fixture["honest"].evidence_path).read_bytes()
+    header, delta = text_work.parse_evidence(evidence_bytes)
+    assert delta  # non-empty
 
 
 # ---------------------------------------------------------------------------
@@ -674,22 +702,18 @@ def test_bonus_fp16_vs_referee_tolerances(cheat_fixture):
 # ---------------------------------------------------------------------------
 
 def test_audit_guarantees_summary():
-    """Non-failing documentation test: print the guarantee matrix.
-
-    Not a real assertion — exists so pytest -v shows the guarantee table
-    alongside the attack results.
-    """
+    """Non-failing documentation test: print the guarantee matrix."""
     guarantees = [
-        ("A1 fp16_rounding",    "CPU atol=1e-9",   "CAUGHT — per-element check"),
-        ("A2 fp16_noise",       "CPU atol=1e-9",   "CAUGHT — per-element check"),
-        ("A3 scaled_delta",     "relative-L2",     "CAUGHT — global guard"),
-        ("A4 zero_delta",       "explicit guard",  "CAUGHT — all-zero check + replay"),
-        ("A5 wrong_steps",      "replay mismatch", "CAUGHT — step count in replay"),
-        ("A6 optimizer_skip",   "opt comparison",  "CAUGHT — AdamW state check"),
-        ("A7 stale_evidence",   "header binding",  "CAUGHT — assignment_digest check"),
-        ("BONUS fp16 referee",  "atol=2e-3",       "see bonus test — may need tightening"),
+        ("A1 fp16_rounding",    "parse_evidence guard",  "CAUGHT — _reject_fp16_quantised"),
+        ("A2 fp16_noise",       "CPU atol=1e-9",         "CAUGHT — per-element check"),
+        ("A3 scaled_delta",     "relative-L2",           "CAUGHT — global guard"),
+        ("A4 zero_delta",       "explicit guard",        "CAUGHT — all-zero check + replay"),
+        ("A5 wrong_steps",      "replay mismatch",       "CAUGHT — step count in replay"),
+        ("A6 optimizer_skip",   "opt comparison",        "CAUGHT — AdamW state check"),
+        ("A7 stale_evidence",   "header binding",        "CAUGHT — assignment_digest check"),
+        ("BONUS fp16 referee",  "parse_evidence guard",  "CAUGHT — _reject_fp16_quantised (fixed)"),
     ]
     print("\n[Audit guarantee matrix]")
     for attack, mechanism, outcome in guarantees:
-        print(f"  {attack:<24} {mechanism:<18} {outcome}")
-    assert True  # always passes
+        print(f"  {attack:<24} {mechanism:<26} {outcome}")
+    assert True

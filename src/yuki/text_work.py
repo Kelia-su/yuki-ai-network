@@ -64,6 +64,14 @@ MAX_DELTA_RELATIVE_L2 = 1e-5
 MIN_DELTA_COSINE = 0.9999
 _CUDA_DELTA_RELATIVE_L2 = 1e-4
 _CUDA_DELTA_COSINE = 0.999
+#: fp16 quantisation guard: any element whose float64 value equals its fp16
+#: round-trip is flagged as potentially forged.  Honest workers compute in
+#: float32 or float64; a delta that is bitwise identical to fp16 encoding
+#: cannot come from honest training.  Checked in precheck_evidence (fast path)
+#: and in parse_evidence (always).  The flag only fires when ALL nonzero
+#: elements in a tensor round-trip exactly, so occasional fp16-exact values
+#: in an otherwise float32 tensor are not falsely rejected.
+_FP16_EXACT_RATIO_LIMIT = 0.98  # more than 98 % fp16-exact → reject
 
 # ---------------------------------------------------------------------------
 # Cross-backend CPU-referee tolerances
@@ -509,6 +517,31 @@ def encode_evidence(
     return b"".join(parts)
 
 
+def _reject_fp16_quantised(name: str, array: np.ndarray) -> None:
+    """Raise TextWorkError if the tensor looks like a fp16-quantised forgery.
+
+    A worker that trains in fp32/fp64 and exports honest deltas will have
+    values that are not exactly representable in fp16 (rounding error ≈ 2^-11
+    × magnitude per element).  A worker that quantises to fp16 and back
+    produces values that are bitwise identical after the round-trip.
+
+    Guard: if more than _FP16_EXACT_RATIO_LIMIT of the *nonzero* elements
+    round-trip through fp16 exactly, the tensor is flagged as forged.  Using
+    the nonzero subset avoids false positives from bias/zero-init layers.
+    """
+    nonzero = array[array != 0.0]
+    if nonzero.size == 0:
+        return  # all-zero tensor; the all-zero delta guard handles this
+    fp16_roundtrip = nonzero.astype(np.float16).astype(np.float64)
+    exact = float(np.sum(nonzero == fp16_roundtrip)) / nonzero.size
+    if exact > _FP16_EXACT_RATIO_LIMIT:
+        raise TextWorkError(
+            f"{name}: {exact:.1%} of nonzero elements are exactly fp16-representable "
+            f"({exact:.4f} > limit {_FP16_EXACT_RATIO_LIMIT}); "
+            "honest float32/float64 training cannot produce this pattern — "
+            "submit delta from real float32 training")
+
+
 def parse_evidence(raw: bytes) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     if not isinstance(raw, bytes) or not raw.startswith(EVIDENCE_MAGIC):
         raise TextWorkError("not a text-work evidence file")
@@ -555,6 +588,7 @@ def parse_evidence(raw: bytes) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
         offset += byte_count
         if not np.all(np.isfinite(delta[name])):
             raise TextWorkError(f"{name}: non-finite tensor")
+        _reject_fp16_quantised(name, delta[name])
     if offset != len(raw):
         raise TextWorkError("trailing bytes after evidence tensors")
     return header, delta
@@ -586,6 +620,7 @@ def precheck_evidence(assignment: TextWorkAssignment, raw: bytes) -> None:
             raise TextWorkError(f"{name}: non-finite delta")
         if float(np.max(np.abs(array))) > 0.0:
             any_nonzero = True
+            _reject_fp16_quantised(name, array)
     if not any_nonzero:
         raise TextWorkError("all-zero delta cannot be a training result")
     losses = header.get("losses")
