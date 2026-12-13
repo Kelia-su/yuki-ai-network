@@ -2545,6 +2545,38 @@ class NativeNode:
                 conn.execute(
                     "UPDATE replica_slots SET status=? WHERE coordinate_digest=? AND slot=?",
                     (slot_status, coordinate_digest, int(slot["slot"])))
+            # --- BFT delta aggregation (opt-in) --------------------------------
+            # When the group is accepted and at least 2 slots have parsable
+            # deltas, compute a coordinate-wise median/trimmed-mean aggregate
+            # and store it in verdict_json under "aggregate_digest".  This does
+            # NOT replace per-slot settlement; it is an additional field that
+            # downstream callers (e.g. a model merge pipeline) can consume.
+            # Previously there was NO aggregation step here — each accepted slot
+            # settled its own result_digest independently.
+            if status == "accepted":
+                try:
+                    from . import aggregate as _agg
+                    from . import text_work as _tw
+                    slot_deltas = []
+                    for ev in evidences:
+                        try:
+                            _, delta = _tw.parse_evidence(ev)
+                            slot_deltas.append(delta)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if len(slot_deltas) >= 2:
+                        agg_delta = _agg.aggregate(slot_deltas)
+                        from . import audit as _audit
+                        agg_digest = _audit.delta_digest(agg_delta)
+                        verdict_dict["aggregate_digest"] = agg_digest
+                        conn.execute(
+                            "UPDATE replica_groups SET verdict_json=? "
+                            "WHERE coordinate_digest=?",
+                            (json.dumps(verdict_dict, sort_keys=True),
+                             coordinate_digest))
+                except Exception:  # noqa: BLE001
+                    pass  # aggregation is best-effort; never block settlement
+            # -------------------------------------------------------------------
             return {"coordinate_digest": coordinate_digest, "status": status,
                     "audit_mode": "replicated" if status == "accepted" else "pending",
                     "verdict": verdict_dict}
