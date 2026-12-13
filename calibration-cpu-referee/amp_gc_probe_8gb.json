@@ -1,0 +1,18 @@
+[
+  {"name": "100M-plain",      "params_M": 25.6,  "peak_MB": 697,   "tokens_per_sec": 20499, "config": "d512/L8/h8/ff2048/c256/b4",  "grad_checkpoint": false, "amp": false, "oom": false},
+  {"name": "100M-gc",         "params_M": 25.6,  "peak_MB": 476,   "tokens_per_sec": 16484, "config": "d512/L8/h8/ff2048/c256/b4",  "grad_checkpoint": true,  "amp": false, "oom": false},
+  {"name": "100M-gc-amp",     "params_M": 25.6,  "peak_MB": 662,   "tokens_per_sec": 12737, "config": "d512/L8/h8/ff2048/c256/b4",  "grad_checkpoint": true,  "amp": true,  "oom": false},
+  {"name": "200M-gc",         "params_M": 85.6,  "peak_MB": 1770,  "tokens_per_sec": 5885,  "config": "d768/L12/h12/ff3072/c256/b2", "grad_checkpoint": true,  "amp": false, "oom": false},
+  {"name": "200M-gc-amp",     "params_M": 85.6,  "peak_MB": 1371,  "tokens_per_sec": 4078,  "config": "d768/L12/h12/ff3072/c256/b2", "grad_checkpoint": true,  "amp": true,  "oom": false},
+  {"name": "400M-gc",         "params_M": 202.3, "peak_MB": 3778,  "tokens_per_sec": 1775,  "config": "d1024/L16/h16/ff4096/c256/b1", "grad_checkpoint": true,  "amp": false, "oom": false},
+  {"name": "400M-gc-amp",     "params_M": 202.3, "peak_MB": 4671,  "tokens_per_sec": 1328,  "config": "d1024/L16/h16/ff4096/c256/b1", "grad_checkpoint": true,  "amp": true,  "oom": false},
+  {"name": "600M-gc-amp",     "params_M": 315.6, "peak_MB": 7452,  "tokens_per_sec": 236,   "config": "d1280/L16/h20/ff5120/c64/b1", "grad_checkpoint": true,  "amp": true,  "oom": false},
+  {"name": "600M-gc-amp-b2-c128", "params_M": 315.7, "peak_MB": 4990, "tokens_per_sec": 1282, "config": "d1280/L16/h20/ff5120/c128/b2", "grad_checkpoint": true, "amp": true, "oom": false},
+  {"name": "800M-gc-amp",     "params_M": 394.5, "peak_MB": 7758,  "tokens_per_sec": 408,   "config": "d1280/L20/h20/ff5120/c256/b1", "grad_checkpoint": true, "amp": true, "oom": false},
+  {"name": "700M-b2-c256",   "params_M": 511.2, "peak_MB": 7925,  "tokens_per_sec": 351,   "config": "d1536/L18/h24/ff6144/c256/b2", "grad_checkpoint": true, "amp": true, "oom": false},
+  {"name": "800M-b2-c128",   "params_M": 567.6, "peak_MB": 12707, "tokens_per_sec": 99,    "config": "d1536/L20/h24/ff6144/c128/b2", "grad_checkpoint": true, "amp": true, "oom": false},
+  {"name": "900M-b2-c128",   "params_M": 680.9, "peak_MB": null,  "tokens_per_sec": 0,     "config": "d1536/L24/h24/ff6144/c128/b2", "grad_checkpoint": true, "amp": true, "oom": true},
+  {"name": "1B-gc-b1",       "params_M": 680.9, "peak_MB": 10500, "tokens_per_sec": 55.5,  "config": "d1536/L24/h24/ff6144/c128/b1", "grad_checkpoint": true, "amp": false, "oom": false},
+  {"name": "1B-gc-amp",      "params_M": 680.9, "peak_MB": null,  "tokens_per_sec": 0,     "config": "d1536/L24/h24/ff6144/c128/b1", "grad_checkpoint": true, "amp": true,  "oom": true},
+  {"name": "32step-700M",    "params_M": 511.2, "peak_MB": 7925,  "seconds_32_steps": 46.8, "tokens_per_sec": 350, "loss_mean": 5.6606, "loss_traj": [5.7932, 5.6887, 5.6409, 5.6306], "config": "d1536/L18/h24/ff6144/c256/b2", "grad_checkpoint": true, "amp": true, "oom": false}
+]
