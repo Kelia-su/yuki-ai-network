@@ -1,0 +1,10 @@
+# Yuki miner dependencies (non-torch).
+# For GPU training, install torch separately:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121
+#
+# CPU-only training works without torch.
+
+cryptography==50.0.2
+numpy==2.4.2
+argon2-cffi==25.1.0
+dilithium-py==1.5.1

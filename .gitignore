@@ -9,7 +9,6 @@ __pycache__/
 node_modules/
 *.egg-info/
 build/
-dist/
 .pytest_cache/
 .coverage
 htmlcov/

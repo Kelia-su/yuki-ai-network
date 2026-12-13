@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Yuki tYuki Testnet — miner entry point.
+
+Convenience launcher: sets up the Python path and delegates to
+yuki.miner.main() with all command-line arguments passed through.
+
+Usage:
+    python scripts/start_miner.py --url http://COORDINATOR:PORT \\
+        --wallet wallet.yukibak --password-env YUKI_WALLET_PASSWORD \\
+        --workdir ./work --allow-lan --lan-token-file lan_token.txt
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# Add src/ to path so the package is importable without installation.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from yuki.miner import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)
