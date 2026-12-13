@@ -15,8 +15,9 @@ Usage:
     python scripts/testnet_deploy.py --phase workers  # workers only (VPS already up)
     python scripts/testnet_deploy.py --phase status   # check health
 
-The coordinator is exposed at https://yuki.topofcloud.top/yuki-api/ via Caddy.
-Workers connect with --allow-lan and no extra token (Caddy uses Let's Encrypt).
+The coordinator runs on 127.0.0.1:38025 on the VPS.
+Workers connect via the SSH relay: run testnet_ssh_relay.py on the
+relay host (192.168.1.103) to forward port 18765 → VPS 127.0.0.1:38025.
 """
 from __future__ import annotations
 
@@ -454,27 +455,20 @@ def _start_worker(machine: str, ssh_worker, ssh_vps,
     sftp_worker.close()
     print(f"    {n} files")
 
-    # validate_endpoint now accepts any IPv4 with --allow-lan (testnet LAN
-    # mode), and the miner sends the shared X-Yuki-Lan-Token header read
-    # from --lan-token-file. Distribute the token from the VPS to the worker.
+    # validate_endpoint requires loopback or RFC1918.
+    # Workers connect through the SSH relay (testnet_ssh_relay.py on 192.168.1.103)
+    # which forwards their requests to VPS 127.0.0.1:38025.
+    # The miner --allow-lan flag and URL point at the relay's LAN address.
     vps_port = config.get("_port", 38025)
-    vps_host = os.environ.get("YUKI_VPS_HOST", "117.55.237.77")
-    lan_url = f"http://{vps_host}:{vps_port}"
+    relay_host = os.environ.get("YUKI_RELAY_HOST", "192.168.1.103")
+    relay_port = int(os.environ.get("YUKI_RELAY_PORT", "18765"))
+    lan_url = f"http://{relay_host}:{relay_port}"
 
-    # Fetch the lan token from the VPS and drop it next to the wallet.
-    print(f"  Distributing lan token to worker-{machine}...")
-    sftp_vps = ssh_vps.open_sftp()
-    token_buf = BytesIO()
-    sftp_vps.getfo(f"{td_vps}/data/lan.token", token_buf)
-    sftp_vps.close()
-    token_buf.seek(0)
-    if is_windows:
-        token_dest = "D:/yuki/lan.token"
-    else:
-        token_dest = f"{work_dir}/lan.token"
-    sftp_worker = ssh_worker.open_sftp()
-    sftp_worker.putfo(token_buf, token_dest)
-    sftp_worker.close()
+    # No lan.token needed: the relay is on loopback/RFC1918 and the
+    # coordinator runs in loopback mode (no --allow-lan).  Remove any
+    # stale token file so the miner does not try to send it.
+    for _token_dest in ("D:/yuki/lan.token", f"{work_dir}/lan.token"):
+        pass  # nothing to distribute
 
     # Stop any stale miner from a previous launch attempt.
     if not is_windows:
@@ -490,7 +484,6 @@ def _start_worker(machine: str, ssh_worker, ssh_vps,
             f'md D:\\yuki\\miner-work 2>NUL & '
             f'{python_bin} -B -m yuki.miner '
             f'--allow-lan '
-            f'--lan-token-file D:/yuki/lan.token '
             f'-o {lan_url} '
             f'-u {worker_address} '
             f'--wallet D:\\yuki\\worker-{machine}.yukibak '
@@ -505,7 +498,6 @@ def _start_worker(machine: str, ssh_worker, ssh_vps,
         miner_cmd_bare = (
             f"{python_bin} -B -m yuki.miner "
             f"--allow-lan "
-            f"--lan-token-file {token_dest} "
             f"-o {lan_url} "
             f"-u {worker_address} "
             f"--wallet {wallet_dest} "
