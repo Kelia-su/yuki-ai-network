@@ -16,9 +16,7 @@ Models." arXiv:2311.08105v3, 2024.  Outer-optimizer hyperparameters from §5.1:
 """
 from __future__ import annotations
 
-import copy
 import math
-from typing import Mapping
 
 import numpy as np
 
@@ -91,6 +89,15 @@ class OuterSGD:
         for name in sorted(global_state):
             theta = global_state[name].astype(np.float64)
             delta = aggregated_delta[name].astype(np.float64)
+            if theta.shape != delta.shape:
+                raise DiLoCoError(
+                    f"shape mismatch for '{name}': global_state {theta.shape} "
+                    f"vs aggregated_delta {delta.shape}"
+                )
+            if not np.all(np.isfinite(delta)):
+                raise DiLoCoError(
+                    f"aggregated_delta contains NaN or Inf for key '{name}'"
+                )
             # pseudo-gradient: workers moved θ by +delta (descent direction),
             # so the gradient is -delta
             g = -delta
@@ -114,10 +121,26 @@ class OuterSGD:
         """Restore velocity buffers from a *state_dict* snapshot."""
         if not isinstance(d, dict):
             raise DiLoCoError("state_dict must be a mapping")
-        self.lr = float(d.get("lr", self.lr))
-        self.momentum = float(d.get("momentum", self.momentum))
+        new_lr = float(d.get("lr", self.lr))
+        if not math.isfinite(new_lr) or not 0.0 < new_lr <= 2.0:
+            raise DiLoCoError("outer_lr in state_dict must be finite and in (0, 2.0]")
+        new_momentum = float(d.get("momentum", self.momentum))
+        if not math.isfinite(new_momentum) or not 0.0 <= new_momentum < 1.0:
+            raise DiLoCoError("outer_momentum in state_dict must be finite and in [0, 1)")
         raw_vel = d.get("velocity", {})
-        self._velocity = {k: np.array(v, dtype=np.float64) for k, v in raw_vel.items()}
+        if not isinstance(raw_vel, dict):
+            raise DiLoCoError("velocity in state_dict must be a mapping")
+        new_velocity: dict[str, np.ndarray] = {}
+        for k, v in raw_vel.items():
+            arr = np.array(v, dtype=np.float64)
+            if not np.all(np.isfinite(arr)):
+                raise DiLoCoError(
+                    f"velocity for key '{k}' contains NaN or Inf"
+                )
+            new_velocity[k] = arr
+        self.lr = new_lr
+        self.momentum = new_momentum
+        self._velocity = new_velocity
 
 
 # ---------------------------------------------------------------------------
@@ -181,6 +204,9 @@ def convergence_metrics(
         return {"mean": float("nan"), "min": float("nan"), "max": float("nan"),
                 "n_workers": 0, "steps_per_worker": 0, "all_losses": []}
     flat = [l for worker in losses_per_worker for l in worker]
+    if not flat:
+        return {"mean": float("nan"), "min": float("nan"), "max": float("nan"),
+                "n_workers": len(losses_per_worker), "steps_per_worker": 0, "all_losses": []}
     return {
         "mean": float(np.mean(flat)),
         "min": float(np.min(flat)),

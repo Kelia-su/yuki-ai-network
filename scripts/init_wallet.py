@@ -58,11 +58,27 @@ def main(argv=None):
         account=args.account,
     )
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(blob)
+    # On POSIX, create with mode 0o600 atomically (O_CREAT|O_EXCL) to avoid a
+    # window between write_bytes() and os.chmod() where the file is world-readable.
+    # On Windows os.open() does not enforce POSIX permissions, so fall back to the
+    # simple write + chmod approach.
     try:
-        os.chmod(out, 0o600)
-    except OSError:
-        pass
+        import platform
+        if platform.system() != "Windows":
+            fd = os.open(str(out), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, blob)
+            finally:
+                os.close(fd)
+        else:
+            out.write_bytes(blob)
+            try:
+                os.chmod(out, 0o600)
+            except OSError:
+                pass
+    except FileExistsError:
+        print(f"error: {out} already exists; remove it first", file=sys.stderr)
+        return 1
 
     from yuki.crypto.address import address_commitment, format_address
     addr_hex = format_address(address_commitment(wallet.key_pair(1).public_key, network=args.network))

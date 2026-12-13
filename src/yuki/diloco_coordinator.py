@@ -8,8 +8,11 @@ using the same text_work / text_lm pipeline as the real coordinator.
 
 Each round:
 1. All workers start from the same baseline checkpoint.
-2. Each worker runs K = assignment.steps local AdamW steps (different seeds
-   per worker via seed = base_seed + worker_idx * 1000).
+2. Each worker runs K = assignment.steps local AdamW steps. All simulated
+   workers currently share the same training seed and corpus slice, so their
+   gradients are near-identical; the coordinator exercises aggregation and
+   the outer optimizer update, not heterogeneous-data convergence. A real
+   deployment gives each worker an independent data shard.
 3. The coordinator collects all Δθ dicts and aggregates them (median by default).
 4. An outer SGD-with-Nesterov step updates the global θ.
 5. The updated global θ is saved as the new baseline for the next round.
@@ -21,18 +24,15 @@ Models." arXiv:2311.08105v3, 2024.
 """
 from __future__ import annotations
 
-import hashlib
 import shutil
-import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
 from . import audit, text_lm
 from .diloco import DiLoCoError, OuterSGD, apply_outer_step, convergence_metrics
-from .text_work import TextWorkAssignment, _delta_arrays, _execute_fixed_segment
+from .text_work import TextWorkAssignment, _execute_fixed_segment
 
 
 @dataclass
@@ -56,9 +56,11 @@ def _worker_assignment(
     """Return a copy of *template* for worker *worker_idx* starting at *start_step*.
 
     The config is kept identical to the baseline (same seed) so that
-    ``load_checkpoint(expected_config=...)`` passes. Worker diversity comes
-    from task_id uniqueness rather than seed variation; for a real distributed
-    setup workers would have independent data shards.
+    ``load_checkpoint(expected_config=...)`` passes. Because the seed and the
+    corpus slice are also shared, all simulated workers compute identical
+    gradients; per-worker diversity comes only from task_id uniqueness. Use the
+    real two-machine path (scripts/two_machine_diloco_test.py) to exercise
+    heterogeneous gradients.
     """
     end_step = start_step + template.steps
     return TextWorkAssignment(
@@ -73,24 +75,6 @@ def _worker_assignment(
         device=template.device,
         optimizer=template.optimizer,
     )
-
-
-def _state_dict_to_numpy(state: dict) -> dict[str, np.ndarray]:
-    """Convert torch state_dict tensors to fp64 numpy arrays."""
-    import torch  # local import to keep module importable without torch
-    result = {}
-    for k, v in state.items():
-        if torch.is_tensor(v):
-            result[k] = v.detach().cpu().double().numpy()
-        else:
-            result[k] = np.asarray(v, dtype=np.float64)
-    return result
-
-
-def _numpy_to_state_dict(numpy_state: dict[str, np.ndarray]) -> dict:
-    """Convert fp64 numpy arrays back to fp32 torch tensors for a checkpoint."""
-    import torch
-    return {k: torch.from_numpy(v.astype(np.float32)) for k, v in numpy_state.items()}
 
 
 def run_diloco_rounds(
@@ -156,7 +140,6 @@ def run_diloco_rounds(
         # Run all workers
         worker_deltas: list[dict[str, np.ndarray]] = []
         worker_losses: list[list[float]] = []
-        worker_model_states: list[dict] = []  # torch state dicts after training
 
         for w_idx in range(n_workers):
             worker_dir = round_dir / f"worker_{w_idx}"
@@ -194,7 +177,6 @@ def run_diloco_rounds(
 
             worker_deltas.append(delta_np)
             worker_losses.append(losses)
-            worker_model_states.append(after_state)
 
         # Outer optimizer step
         # global state = baseline (fp64 numpy)
@@ -211,8 +193,9 @@ def run_diloco_rounds(
             aggregation_method=aggregation_method,
         )
 
-        # Build a new checkpoint from the updated global weights
-        # Reuse baseline config, corpus, optimizer state from first worker
+        # Build a new checkpoint from the updated global weights.
+        # A fresh optimizer state is used (no accumulated momentum from any worker),
+        # matching the DiLoCo paper's design where only the outer SGD carries state.
         new_checkpoint_path = work_root / f"baseline_round_{round_idx + 1}.pt"
 
         # Build a fresh model and load the new global weights

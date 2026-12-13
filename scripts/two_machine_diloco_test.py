@@ -124,7 +124,7 @@ def save_updated_baseline(
     work_dir: Path,
 ) -> Path:
     """Save updated global_state as a new .pt checkpoint for the next round."""
-    import copy, hashlib
+    import copy
     import torch  # type: ignore
     from yuki import text_lm
 
@@ -134,14 +134,9 @@ def save_updated_baseline(
         for k, v in global_state.items()
     }
 
-    # Recompute weights_digest the same way text_lm.state_dict_digest does:
-    # sha256(key | dtype | shape | bytes) for each tensor, sorted by key.
-    h = hashlib.sha256()
-    for key in sorted(new_model_state):
-        t = new_model_state[key]
-        h.update(f"{key}|{t.dtype}|{tuple(t.shape)}|".encode("utf-8"))
-        h.update(t.detach().cpu().contiguous().numpy().tobytes())
-    new_weights_digest = h.hexdigest()
+    # Reuse text_lm.state_dict_digest() so the digest stays in sync with the
+    # canonical implementation; avoids drift if the hash format ever changes.
+    new_weights_digest = text_lm.state_dict_digest(new_model_state)
 
     # Build the full checkpoint dict matching load_checkpoint expectations.
     cfg = orig.config
@@ -152,7 +147,6 @@ def save_updated_baseline(
     payload["samples"] = new_step * cfg.batch
     payload["effective_tokens"] = new_step * cfg.batch * cfg.context
     # Build a valid fresh optimizer state dict (no step state, just param_groups).
-    import torch  # already imported above
     _tmp_model = text_lm.build_model(cfg)
     _fresh_opt = text_lm.make_optimizer(_tmp_model, cfg)
     fresh_opt_state = _fresh_opt.state_dict()
@@ -393,23 +387,26 @@ def main() -> int:
             _check(f"round-{round_idx}: aggregation-deterministic",
                    all(np.array_equal(agg_delta[k], agg_delta2[k]) for k in agg_delta))
 
-            # Bounded adversary: replace worker-1 delta with honest*100.
-            # Median of [honest, adversary=honest*100] == honest (midpoint
-            # for 2-element case under our median implementation).
+            # Bounded adversary: 2 honest workers + 1 adversary = honest*100.
+            # With 3 inputs, coordinate-wise median is the middle value, which
+            # equals the honest value exactly (not the arithmetic mean of the two
+            # honest values as in the 2-input case, which only checks "not 100x").
+            # This is a strictly stronger test: the aggregated delta must be
+            # allclose to the honest delta, not merely different from 100x.
             honest = deltas[0]
-            adversarial_deltas = [
+            adversarial_3 = [
+                honest,
                 honest,
                 {k: v * 100.0 for k, v in honest.items()},
             ]
-            _, adv_agg = apply_outer_step(global_state, adversarial_deltas, outer_adv,
+            outer_adv_fresh = OuterSGD(lr=0.7, momentum=0.9)
+            _, adv_agg = apply_outer_step(global_state, adversarial_3, outer_adv_fresh,
                                           aggregation_method="median")
-            # For 2 inputs, coordinate-wise median == arithmetic mean.
-            # The adversary inflates all values 100×, pulling the mean to 50.5×.
-            # The check verifies the aggregated delta is strictly bounded: it must
-            # differ from the adversary's inflated delta (not taken verbatim).
+            # median([h, h, 100h]) == h coordinate-wise, so adv_agg == honest delta.
             _check(f"round-{round_idx}: bounded-adversary-immunity",
-                   not any(np.allclose(adv_agg[k], honest[k] * 100.0) for k in honest),
-                   "aggregated delta is not identical to 100× adversary input")
+                   not any(np.allclose(adv_agg[k], honest[k] * 100.0) for k in honest)
+                   and all(np.allclose(adv_agg[k], honest[k]) for k in honest),
+                   "median(honest, honest, 100×adversary) == honest delta")
 
             global_digest = f"round-{round_idx}-complete"
             start_step += args.steps
@@ -428,11 +425,7 @@ def main() -> int:
         print(f"\nreport written to {report_path}")
         return 0 if REPORT["ok"] else 1
     finally:
-        for client in clients.values():
-            try:
-                client.close()
-            except Exception:
-                pass
+        # Cleanup before closing connections — connections must still be open.
         if not args.keep:
             for machine in MACHINES:
                 try:
@@ -440,9 +433,18 @@ def main() -> int:
                     if c:
                         info = _MACHINE_INFO.get(machine, {})
                         rr = info.get("remote_root", "/tmp/yuki_diloco_test")
-                        run(c, f"rm -rf {rr}")
+                        if info.get("is_windows"):
+                            cmd_root = info.get("cmd_root", "")
+                            run(c, f'rmdir /s /q "{cmd_root}"')
+                        else:
+                            run(c, f"rm -rf {rr}")
                 except Exception:
                     pass
+        for client in clients.values():
+            try:
+                client.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

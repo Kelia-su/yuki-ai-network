@@ -1,10 +1,17 @@
 # Yuki miner dependencies (non-torch).
-# For GPU training, install torch separately:
-#   pip install torch --index-url https://download.pytorch.org/whl/cu121
+# Supported Python versions: 3.10 – 3.13
 #
-# CPU-only training works without torch.
+# For GPU training, install torch separately — choose the wheel matching your CUDA:
+#   CUDA 12.1 (Ampere / Ada, sm_80–sm_89):
+#     pip install torch --index-url https://download.pytorch.org/whl/cu121
+#   CUDA 12.8+ (Blackwell / RTX 50xx, sm_120):
+#     pip install torch --index-url https://download.pytorch.org/whl/cu128
+#   CPU-only (no CUDA):
+#     pip install torch --index-url https://download.pytorch.org/whl/cpu
+#
+# CPU-only training works without torch (synthetic-delta mode).
 
-cryptography==50.0.2
-numpy==2.4.2
-argon2-cffi==25.1.0
-dilithium-py==1.5.1
+cryptography>=42.0,<51
+numpy>=1.26,<3
+argon2-cffi>=23.1,<26
+dilithium-py>=1.5,<2

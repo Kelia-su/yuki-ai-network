@@ -102,7 +102,7 @@ def _run_real_training(
         baseline_weights_digest=str(ckpt.payload["weights_digest"]),
         start_step=start_step,
         end_step=start_step + steps,
-        device="cpu",
+        device="cuda" if __import__("torch").cuda.is_available() else "cpu",
     )
 
     result = _execute_fixed_segment(
@@ -154,7 +154,7 @@ def _load_baseline_weights_numpy(baseline_path: Path) -> dict[str, np.ndarray]:
     # Last resort: try torch import
     try:
         import torch  # type: ignore
-        state = torch.load(str(baseline_path), map_location="cpu", weights_only=False)
+        state = torch.load(str(baseline_path), map_location="cpu", weights_only=True)
         payload = state.get("payload", state)
         model_state = payload.get("model_state", payload)
         return {
@@ -188,16 +188,20 @@ def main() -> int:
 
     # --- decide mode ---------------------------------------------------------
     use_synthetic = args.synthetic
+    _fallback_reason: str | None = None
     if not use_synthetic:
         try:
             import torch  # type: ignore  # noqa: F401
             from yuki import text_lm as _tlm  # noqa: F401
             from yuki.text_work import _execute_fixed_segment as _efs  # noqa: F401
-        except (ImportError, Exception):
+        except (ImportError, Exception) as _exc:
             use_synthetic = True
+            _fallback_reason = repr(_exc)
 
     # --- run -----------------------------------------------------------------
     if use_synthetic:
+        if _fallback_reason:
+            print(f"[warn] falling back to synthetic mode: {_fallback_reason}", file=sys.stderr, flush=True)
         baseline_weights = _load_baseline_weights_numpy(baseline_path)
         delta, losses = _synthetic_delta(
             baseline_weights, args.worker_id, args.start_step, args.steps
