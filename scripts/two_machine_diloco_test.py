@@ -36,8 +36,39 @@ import numpy as np
 
 from remote import RemoteError, connect
 
-REMOTE_ROOT = "/tmp/yuki_diloco_test"
 MACHINES = ["101", "154"]
+
+# Per-machine remote root and python binary (detected at runtime by _probe_machine).
+_MACHINE_INFO: dict[str, dict] = {}
+
+
+def _probe_machine(client, tag: str) -> dict:
+    """Detect OS and python binary for a connected machine."""
+    if tag in _MACHINE_INFO:
+        return _MACHINE_INFO[tag]
+    _, stdout, _ = client.exec_command("uname -s 2>/dev/null || echo Windows", timeout=10)
+    os_name = stdout.read().decode("utf-8", "replace").strip()
+    is_windows = os_name == "Windows"
+    if is_windows:
+        # Windows OpenSSH on this host: SFTP /c/ maps to C:\c\ (not C:\ drive root).
+        # The proper drive-root SFTP path is /C:/ (uppercase).
+        # We use /C:/Users/Administrator/yuki_diloco_test → C:\Users\Administrator\yuki_diloco_test.
+        sftp_root = "/C:/Users/Administrator/yuki_diloco_test"
+        cmd_root = r"C:\Users\Administrator\yuki_diloco_test"
+        python_bin = "python3"
+    else:
+        sftp_root = "/tmp/yuki_diloco_test"
+        cmd_root = "/tmp/yuki_diloco_test"
+        # Use the yuki-venv Python (has torch 2.10+CUDA, cryptography, numpy).
+        python_bin = "/home/administrator/yuki-venv/bin/python3"
+    info = {
+        "is_windows": is_windows,
+        "remote_root": sftp_root,   # for SFTP put/get
+        "cmd_root": cmd_root,       # for shell cd / PYTHONPATH
+        "python": python_bin,
+    }
+    _MACHINE_INFO[tag] = info
+    return info
 
 REPORT: dict = {"phases": [], "checks": [], "ok": True}
 
@@ -69,6 +100,8 @@ def build_baseline(work_dir: Path) -> tuple[Path, Path, dict]:
     corpus = text_lm.load_corpus(corpus_path)
 
     baseline_path = work_dir / "baseline.pt"
+    if baseline_path.exists():
+        baseline_path.unlink()
     text_lm.train(corpus, cfg, steps=4, checkpoint_path=baseline_path)
 
     ckpt = text_lm.load_checkpoint(baseline_path)
@@ -76,7 +109,83 @@ def build_baseline(work_dir: Path) -> tuple[Path, Path, dict]:
         k: v.detach().cpu().double().numpy()
         for k, v in ckpt.payload["model_state"].items()
     }
+    # Write a numpy sidecar so remote workers without torch can load weights.
+    sidecar = baseline_path.with_suffix(".weights.npz")
+    np.savez_compressed(str(sidecar), **{
+        k: v.astype(np.float32) for k, v in global_state.items()
+    })
     return baseline_path, corpus_path, global_state
+
+
+def save_updated_baseline(
+    original_baseline: Path,
+    global_state: dict,
+    new_step: int,
+    work_dir: Path,
+) -> Path:
+    """Save updated global_state as a new .pt checkpoint for the next round."""
+    import copy, hashlib
+    import torch  # type: ignore
+    from yuki import text_lm
+
+    orig = text_lm.load_checkpoint(original_baseline)
+    new_model_state = {
+        k: torch.from_numpy(v.astype("float32"))
+        for k, v in global_state.items()
+    }
+
+    # Recompute weights_digest the same way text_lm.state_dict_digest does:
+    # sha256(key | dtype | shape | bytes) for each tensor, sorted by key.
+    h = hashlib.sha256()
+    for key in sorted(new_model_state):
+        t = new_model_state[key]
+        h.update(f"{key}|{t.dtype}|{tuple(t.shape)}|".encode("utf-8"))
+        h.update(t.detach().cpu().contiguous().numpy().tobytes())
+    new_weights_digest = h.hexdigest()
+
+    # Build the full checkpoint dict matching load_checkpoint expectations.
+    cfg = orig.config
+    payload = copy.deepcopy(orig.payload)
+    payload["model_state"] = new_model_state
+    payload["weights_digest"] = new_weights_digest
+    payload["step"] = new_step
+    payload["samples"] = new_step * cfg.batch
+    payload["effective_tokens"] = new_step * cfg.batch * cfg.context
+    # Build a valid fresh optimizer state dict (no step state, just param_groups).
+    import torch  # already imported above
+    _tmp_model = text_lm.build_model(cfg)
+    _fresh_opt = text_lm.make_optimizer(_tmp_model, cfg)
+    fresh_opt_state = _fresh_opt.state_dict()
+    fresh_opt_state["state"] = {}   # no per-param state = fresh start
+    payload["optimizer_state"] = fresh_opt_state
+    payload["recent_losses"] = []
+
+    new_path = work_dir / f"baseline_step{new_step}.pt"
+    if new_path.exists():
+        new_path.unlink()
+    torch.save(payload, str(new_path))
+
+    # Numpy sidecar for torch-free workers (machine 101).
+    sidecar = new_path.with_suffix(".weights.npz")
+    np.savez_compressed(str(sidecar), **{
+        k: v.numpy().astype(np.float32) for k, v in new_model_state.items()
+    })
+    return new_path
+
+
+def push_baseline(clients: dict, baseline: Path, work_dir: Path) -> None:
+    """Push an updated baseline (.pt + sidecar) to all machines."""
+    sidecar = baseline.with_suffix(".weights.npz")
+    for tag, client in clients.items():
+        info = _probe_machine(client, tag)
+        remote_root = info["remote_root"]
+        sftp = client.open_sftp()
+        try:
+            sftp.put(str(baseline), f"{remote_root}/baseline.pt")
+            if sidecar.exists():
+                sftp.put(str(sidecar), f"{remote_root}/baseline.weights.npz")
+        finally:
+            sftp.close()
 
 
 def zip_repo(work_dir: Path) -> Path:
@@ -102,19 +211,32 @@ def zip_repo(work_dir: Path) -> Path:
     return zip_path
 
 
-def deploy(client, code_zip: Path, baseline: Path, corpus: Path) -> None:
-    """Push code, baseline and corpus to one machine and set up the venv."""
+def deploy(client, tag: str, code_zip: Path, baseline: Path, corpus: Path) -> None:
+    """Push code, baseline and corpus to one machine; extract via Python (no unzip needed)."""
+    info = _probe_machine(client, tag)
+    remote_root = info["remote_root"]   # SFTP path
+    cmd_root = info["cmd_root"]         # shell path (native OS)
+    python_bin = info["python"]
+    sidecar = baseline.with_suffix(".weights.npz")
     sftp = client.open_sftp()
     try:
-        _mkdirs(sftp, REMOTE_ROOT)
-        for local, remote_name in (
+        _mkdirs(sftp, remote_root)
+        files_to_push = [
             (code_zip, "code.zip"),
             (baseline, "baseline.pt"),
             (corpus, "corpus.txt"),
-        ):
-            sftp.put(str(local), f"{REMOTE_ROOT}/{remote_name}")
-        # Extract code zip
-        run(client, f"cd {REMOTE_ROOT} && unzip -oq code.zip")
+        ]
+        if sidecar.exists():
+            files_to_push.append((sidecar, "baseline.weights.npz"))
+        for local, remote_name in files_to_push:
+            sftp.put(str(local), f"{remote_root}/{remote_name}")
+        # Use Python's zipfile to extract — no unzip binary needed.
+        rc, out = run(client,
+            f'{python_bin} -c '
+            f'"import zipfile, os, sys; d=sys.argv[1]; os.chdir(d); zipfile.ZipFile(\'code.zip\').extractall(\'.\') " '
+            f'"{cmd_root}"')
+        if rc != 0:
+            raise RemoteError(f"zip extract on {tag} failed rc={rc}: {out[-500:]}")
     finally:
         sftp.close()
 
@@ -141,26 +263,47 @@ def run(client, command: str, timeout: int = 900) -> tuple[int, str]:
 
 def launch_worker(client, machine: str, worker_id: int, start_step: int, steps: int) -> dict:
     """Run the worker script remotely; return its JSON summary line."""
-    cmd = (
-        f"cd {REMOTE_ROOT} && python3 -m pip install --quiet --user "
-        f"'cryptography' 'numpy' 'argon2-cffi' 2>/dev/null; "
-        f"PYTHONPATH={REMOTE_ROOT}/src python3 scripts/diloco_worker_once.py "
-        f"--baseline {REMOTE_ROOT}/baseline.pt --corpus {REMOTE_ROOT}/corpus.txt "
-        f"--start-step {start_step} --steps {steps} "
-        f"--worker-id {worker_id} --out {REMOTE_ROOT}/delta_{worker_id}.npz"
-    )
-    rc, out = run(client, cmd)
+    info = _probe_machine(client, machine)
+    remote_root = info["remote_root"]   # for SFTP paths
+    cmd_root = info["cmd_root"]         # for shell cd / paths in commands
+    python_bin = info["python"]
+    if info["is_windows"]:
+        # cmd.exe: no 2>/dev/null, use && for chaining, set VAR=val&& for env.
+        # Skip pip install — cryptography wheel unavailable for Python 3.15 on
+        # this machine; the worker auto-falls-back to synthetic-delta mode.
+        worker_cmd = (
+            f"cd /d {cmd_root} && "
+            f"set PYTHONPATH={cmd_root}\\src&& "
+            f"{python_bin} scripts\\diloco_worker_once.py "
+            f"--baseline {cmd_root}\\baseline.pt "
+            f"--corpus {cmd_root}\\corpus.txt "
+            f"--start-step {start_step} --steps {steps} "
+            f"--worker-id {worker_id} --out {cmd_root}\\delta_{worker_id}.npz "
+            f"--synthetic"
+        )
+    else:
+        # Linux with yuki-venv (torch 2.10+CUDA, cryptography, numpy) — real training.
+        worker_cmd = (
+            f"cd {cmd_root} && "
+            f"PYTHONPATH={cmd_root}/src {python_bin} scripts/diloco_worker_once.py "
+            f"--baseline {cmd_root}/baseline.pt --corpus {cmd_root}/corpus.txt "
+            f"--start-step {start_step} --steps {steps} "
+            f"--worker-id {worker_id} --out {cmd_root}/delta_{worker_id}.npz"
+        )
+    rc, out = run(client, worker_cmd)
     lines = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("{")]
     if rc != 0 or not lines:
         raise RemoteError(f"worker on {machine} failed rc={rc}: {out[-2000:]}")
     return json.loads(lines[-1])
 
 
-def pull_delta(client, worker_id: int, dest: Path) -> Path:
+def pull_delta(client, machine: str, worker_id: int, dest: Path) -> Path:
+    info = _probe_machine(client, machine)
+    remote_root = info["remote_root"]
     sftp = client.open_sftp()
     try:
         local = dest / f"delta_{worker_id}.npz"
-        sftp.get(f"{REMOTE_ROOT}/delta_{worker_id}.npz", str(local))
+        sftp.get(f"{remote_root}/delta_{worker_id}.npz", str(local))
         return local
     finally:
         sftp.close()
@@ -197,7 +340,7 @@ def main() -> int:
         for machine in MACHINES:
             clients[machine] = connect(machine)
         for machine, client in clients.items():
-            deploy(client, code_zip, baseline, corpus)
+            deploy(client, machine, code_zip, baseline, corpus)
         _phase("deploy", time.time() - t0, {"machines": MACHINES})
 
         # ----------------------------------------------------------- rounds
@@ -222,7 +365,7 @@ def main() -> int:
             # 2) pull deltas back
             deltas: list[dict[str, np.ndarray]] = []
             for worker_id, machine in enumerate(MACHINES):
-                local = pull_delta(clients[machine], worker_id, work_dir)
+                local = pull_delta(clients[machine], machine, worker_id, work_dir)
                 deltas.append(load_npz(local))
 
             # 3) median aggregation + outer step
@@ -271,6 +414,14 @@ def main() -> int:
             global_digest = f"round-{round_idx}-complete"
             start_step += args.steps
 
+            # 4) push updated baseline for next round (needed by real-training mode)
+            if round_idx + 1 < args.rounds:
+                new_baseline = save_updated_baseline(
+                    baseline, global_state, start_step, work_dir)
+                baseline = new_baseline
+                push_baseline(clients, baseline, work_dir)
+                print(f"[round {round_idx}] baseline pushed (step={start_step})", flush=True)
+
         _check("all-rounds-completed", True, global_digest)
         report_path = work_dir / "report.json"
         report_path.write_text(json.dumps(REPORT, indent=2), encoding="utf-8")
@@ -285,7 +436,11 @@ def main() -> int:
         if not args.keep:
             for machine in MACHINES:
                 try:
-                    run(clients.get(machine), f"rm -rf {REMOTE_ROOT}")
+                    c = clients.get(machine)
+                    if c:
+                        info = _MACHINE_INFO.get(machine, {})
+                        rr = info.get("remote_root", "/tmp/yuki_diloco_test")
+                        run(c, f"rm -rf {rr}")
                 except Exception:
                     pass
 
