@@ -161,7 +161,6 @@ class SharedState:
 # ── Console interceptor ───────────────────────────────────────────────────────
 
 _JOB_RE      = re.compile(r"\[job\]\s+(\w+)\s+targets=(\d+)")
-_ACCEPT_RE   = re.compile(r"\[accepted\]")
 _TASK_ID_RE  = re.compile(r"task[_\s]*id[=\s]+(\S+)")
 
 def make_console(state: SharedState):
@@ -181,12 +180,6 @@ def make_console(state: SharedState):
 
 
 # ── Rendering ─────────────────────────────────────────────────────────────────
-
-_YUKI_ART = (
-    f"{YELLOW}  ╔╗ ╦ ╦╦╔═╦\n"
-    f"  ╚╗╚╦╝╠╩╗║\n"
-    f"  ╚╝ ╩ ╩ ╩╩═╝{RESET}"
-)
 
 def _ansi_len(s: str) -> int:
     return len(re.sub(r"\033\[[^m]*m", "", s))
