@@ -64,6 +64,11 @@ DEFAULT_STATUS_INTERVAL = 30.0
 DEFAULT_RETRY_PAUSE = 5.0
 # Audit-all is the current default; explicit --threads still requests more.
 DEFAULT_THREADS = 1
+# Intensity gears: how many training steps to request per task (like XMRig --threads).
+# Level 1=eco(16), 2=normal(32), 3=heavy(64), 4=max(128). Default 2.
+DEFAULT_INTENSITY = 2
+INTENSITY_STEPS = {1: 16, 2: 32, 3: 64, 4: 128}
+INTENSITY_LABELS = {1: "eco", 2: "normal", 3: "heavy", 4: "max"}
 DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
 _URI_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
@@ -71,7 +76,7 @@ _URI_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 CONFIG_FIELDS = frozenset({
     "url", "wallet", "password_env", "user", "threads", "key_version",
     "allow_lan", "cafile", "lan_token_file", "max_seconds", "max_jobs",
-    "status_interval", "retry_pause", "workdir",
+    "status_interval", "retry_pause", "workdir", "intensity",
 })
 _SECRET_MARKERS = ("password", "passphrase", "secret", "seed", "private", "mnemonic", "credential")
 
@@ -173,6 +178,7 @@ class MinerConfig:
     status_interval: float
     retry_pause: float
     workdir: Path
+    intensity: int
 
 
 @dataclass(frozen=True)
@@ -226,7 +232,7 @@ def _check_config_types(data: dict) -> None:
         elif name == "lan_token_file":
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise MinerError("lan_token_file must be a path string or null")
-        elif name in {"threads", "key_version"}:
+        elif name in {"threads", "key_version", "intensity"}:
             if not _is_int(value):
                 raise MinerError(f"{name} must be an integer")
         elif name == "max_jobs":
@@ -281,6 +287,11 @@ def build_config(values: dict) -> MinerConfig:
         raise MinerError("threads must be between 1 and 1024")
     if not 1 <= key_version <= 1024:
         raise MinerError("key_version must be between 1 and 1024")
+    intensity = int(values.get("intensity", DEFAULT_INTENSITY))
+    if intensity not in INTENSITY_STEPS:
+        raise MinerError(f"intensity must be 1, 2, 3, or 4 "
+                         f"(eco={INTENSITY_STEPS[1]}, normal={INTENSITY_STEPS[2]}, "
+                         f"heavy={INTENSITY_STEPS[3]}, max={INTENSITY_STEPS[4]} steps)")
     max_seconds = values["max_seconds"]
     if max_seconds is not None and max_seconds <= 0:
         raise MinerError("max_seconds must be positive")
@@ -306,7 +317,7 @@ def build_config(values: dict) -> MinerConfig:
         lan_token_file=Path(values["lan_token_file"]) if values.get("lan_token_file") else None,
         max_seconds=max_seconds, max_jobs=max_jobs,
         status_interval=float(status_interval), retry_pause=float(retry_pause),
-        workdir=workdir,
+        workdir=workdir, intensity=intensity,
     )
 
 
@@ -316,7 +327,7 @@ _DEFAULT_VALUES = {
     "cafile": None, "lan_token_file": None,
     "max_seconds": None, "max_jobs": None,
     "status_interval": DEFAULT_STATUS_INTERVAL, "retry_pause": DEFAULT_RETRY_PAUSE,
-    "workdir": str(DEFAULT_WORKDIR),
+    "workdir": str(DEFAULT_WORKDIR), "intensity": DEFAULT_INTENSITY,
 }
 
 
@@ -331,6 +342,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("-u", "--user", help="expected wallet account address (64 hex)")
     parser.add_argument("--workdir", help="absolute local directory for durable jobs and receipts")
     parser.add_argument("-t", "--threads", type=int, help=f"CPU threads (default {DEFAULT_THREADS})")
+    parser.add_argument(
+        "--intensity", type=int, metavar="1-4",
+        help=f"task size gear: 1=eco({INTENSITY_STEPS[1]} steps) "
+             f"2=normal({INTENSITY_STEPS[2]}) "
+             f"3=heavy({INTENSITY_STEPS[3]}) "
+             f"4=max({INTENSITY_STEPS[4]}) (default {DEFAULT_INTENSITY})"
+    )
     parser.add_argument("--key-version", type=int, help="wallet signing key version (default 1)")
     parser.add_argument("--allow-lan", action="store_true", default=None,
                         help="allow an explicit RFC1918 IPv4 controller")
@@ -566,10 +584,11 @@ class JobClient:
     """Signed discovery call.  It only reads the public job descriptor."""
 
     def __init__(self, dispatcher, wallet, key_version: int, *, timeout: float = 15.0,
-                 now=time.time, opener=None, lan_token=None):
+                 now=time.time, opener=None, lan_token=None, intensity: int = DEFAULT_INTENSITY):
         self.dispatcher = dispatcher
         self.wallet = wallet
         self.key_version = key_version
+        self.intensity = intensity if intensity in INTENSITY_STEPS else DEFAULT_INTENSITY
         self.timeout = timeout
         self.now = now
         self.opener = opener
@@ -591,6 +610,7 @@ class JobClient:
             "X-Yuki-Account": account.hex(),
             "X-Yuki-Time": str(stamp),
             "X-Yuki-Signature": signature.to_bytes().hex(),
+            "X-Yuki-Intensity": str(self.intensity),
         }
         if self.lan_token is not None:
             token_header = getattr(self.dispatcher, "LAN_TOKEN_HEADER", None)
@@ -734,7 +754,8 @@ class MinerSession:
             except (AttributeError, Exception) as exc:
                 raise MinerError(f"cannot read lan_token_file: {exc}") from None
         self.job_client = job_client or JobClient(
-            dispatcher, wallet, config.key_version, lan_token=self._lan_token)
+            dispatcher, wallet, config.key_version, lan_token=self._lan_token,
+            intensity=config.intensity)
         if config.cafile is not None and getattr(self.job_client, "opener", None) is None:
             # The job request is the miner's own HTTP call, separate from
             # worker_once, so it needs the same explicit trust for https.
@@ -1006,7 +1027,9 @@ class MinerSession:
             f"key_version={self.config.key_version}")
         self.console(
             f"device={self.backend.device} torch={self.backend.torch_version} "
-            f"threads={self.backend.threads} interop={self.backend.interop_threads}")
+            f"threads={self.backend.threads} interop={self.backend.interop_threads} "
+            f"intensity={self.config.intensity}({INTENSITY_LABELS[self.config.intensity]}/"
+            f"{INTENSITY_STEPS[self.config.intensity]}steps)")
         self.console(
             f"workdir={self.config.workdir} allow_lan={str(self.config.allow_lan).lower()} "
             f"retry_pause={self.config.retry_pause:g}s status_interval={self.config.status_interval:g}s")

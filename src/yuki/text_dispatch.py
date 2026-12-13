@@ -61,6 +61,13 @@ MAX_CONCURRENT_RESULTS = 2
 RESULT_READ_DEADLINE = 180.0
 # Signed request timestamps must be within this many seconds of server time.
 MAX_CLOCK_SKEW = 120
+
+# Intensity gears: how many training steps to assign per task.
+# Miners declare their preferred gear via X-Yuki-Intensity header on job polls.
+# 1=eco, 2=normal (default), 3=heavy, 4=max.
+INTENSITY_STEPS: dict[int, int] = {1: 16, 2: 32, 3: 64, 4: 128}
+INTENSITY_LABELS: dict[int, str] = {1: "eco", 2: "normal", 3: "heavy", 4: "max"}
+DEFAULT_INTENSITY = 2
 # Header-only pre-authorization of a result upload, checked before any body
 # byte is read.  It binds the declared Content-Length, so a captured header
 # cannot be replayed with a larger body.
@@ -245,10 +252,6 @@ class RequestLimits:
 
 #: A challenge must be filed by accepted_height + this many blocks.  With the audit
 #: deadline at +3 and unlock at +4, B+2 is the last safe filing block.
-
-
-
-
 
 CLAIMABLE_TASK_SQL = (
     "SELECT d.* FROM text_dispatch_tasks d "
@@ -448,6 +451,11 @@ class TextCoordinator:
                 "WHERE status = 'locked' AND work_id LIKE 'challenge:%' AND NOT EXISTS ("
                 "SELECT 1 FROM challenges c WHERE c.work_id = substr(bonds.work_id, 11))",
                 (height,))
+            # Track each miner's declared intensity gear (updated on every job poll).
+            conn.execute("""CREATE TABLE IF NOT EXISTS miner_preferences(
+                account BLOB PRIMARY KEY,
+                intensity INTEGER NOT NULL DEFAULT 2,
+                updated_at INTEGER NOT NULL DEFAULT 0)""")
 
     @staticmethod
     def _load_promote_accounts(configured):
@@ -623,13 +631,50 @@ class TextCoordinator:
         verify(public, mining_message("/mining/job", account, stamp), signature, ctx=MINING_CONTEXT)
         if admit is not None:
             admit(account)
+        # Persist the miner's declared intensity gear (advisory; used at task-registration time).
+        raw_intensity = headers.get("X-Yuki-Intensity", "")
+        try:
+            declared_intensity = int(raw_intensity)
+            if declared_intensity not in INTENSITY_STEPS:
+                declared_intensity = DEFAULT_INTENSITY
+        except (ValueError, TypeError):
+            declared_intensity = DEFAULT_INTENSITY
+        with self.node.store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO miner_preferences(account, intensity, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(account) DO UPDATE SET intensity=excluded.intensity, "
+                "updated_at=excluded.updated_at",
+                (account, declared_intensity, int(time.time())))
         with self.node.store.read() as conn:
             row = claimable_task(conn, account)
         if row is not None:
             assignment = assignment_from_dict(json.loads(row["descriptor"]))
             return {"job": {"assignment_digest": row["assignment_digest"],
-                            "work_units": assignment.work_units, "task_id": assignment.task_id}}
+                            "work_units": assignment.work_units, "task_id": assignment.task_id,
+                            "intensity": declared_intensity,
+                            "intensity_label": INTENSITY_LABELS.get(declared_intensity, "normal")}}
         return {"job": None}
+
+    def miner_intensity(self, account: bytes) -> int:
+        """Return the most recently declared intensity gear for *account* (default 2)."""
+        with self.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT intensity FROM miner_preferences WHERE account=?", (account,)
+            ).fetchone()
+        if row is None:
+            return DEFAULT_INTENSITY
+        v = int(row["intensity"])
+        return v if v in INTENSITY_STEPS else DEFAULT_INTENSITY
+
+    def all_miner_intensities(self) -> dict[str, int]:
+        """Return {account_hex: intensity} for every miner that has polled at least once."""
+        with self.node.store.read() as conn:
+            rows = conn.execute(
+                "SELECT account, intensity FROM miner_preferences ORDER BY updated_at DESC"
+            ).fetchall()
+        return {row["account"].hex(): (int(row["intensity"]) if int(row["intensity"]) in INTENSITY_STEPS
+                                       else DEFAULT_INTENSITY)
+                for row in rows}
 
     def authorize_result(self, headers, content_length):
         """Header-only authentication of a result upload, before its body.
