@@ -167,7 +167,8 @@ def _torch_dtype(torch, precision: str):
 # ---------------------------------------------------------------------------
 
 
-_FLOAT_CONFIG_FIELDS = ("dropout", "lr", "weight_decay", "train_fraction", "val_fraction")
+_FLOAT_CONFIG_FIELDS = ("dropout", "lr", "weight_decay", "train_fraction", "val_fraction",
+                        "outer_lr", "outer_momentum")
 
 
 @dataclass(frozen=True)
@@ -198,6 +199,11 @@ class TrainingConfig:
     # the assignment identity, which is required because AMP changes numerics.
     grad_checkpoint: bool = False
     amp: bool = False
+    # DiLoCo outer-optimizer hyperparameters (Douillard et al. 2023 §5.1).
+    # Excluded from the digest at their default values so existing checkpoints
+    # remain compatible; non-default values change the digest intentionally.
+    outer_lr: float = 0.7
+    outer_momentum: float = 0.9
 
     def __post_init__(self) -> None:
         for name in ("context", "n_layer", "n_head", "d_model", "d_ff", "batch", "eval_batch"):
@@ -207,6 +213,10 @@ class TrainingConfig:
         for name in ("grad_checkpoint", "amp"):
             if not isinstance(getattr(self, name), bool):
                 raise TextLMError(f"{name} must be a JSON boolean")
+        if not math.isfinite(self.outer_lr) or not 0.0 < self.outer_lr <= 2.0:
+            raise TextLMError("outer_lr must be finite and in (0, 2.0]")
+        if not math.isfinite(self.outer_momentum) or not 0.0 <= self.outer_momentum < 1.0:
+            raise TextLMError("outer_momentum must be finite and in [0, 1)")
         if self.d_model % self.n_head:
             raise TextLMError("d_model must be divisible by n_head")
         if self.dropout != 0.0:
@@ -249,7 +259,8 @@ class TrainingConfig:
         if unknown:
             raise TextLMError(f"unknown config keys: {sorted(unknown)}")
         ints = {"context", "n_layer", "n_head", "d_model", "d_ff", "batch", "seed", "eval_batch"}
-        floats = {"dropout", "lr", "weight_decay", "train_fraction", "val_fraction"}
+        floats = {"dropout", "lr", "weight_decay", "train_fraction", "val_fraction",
+                  "outer_lr", "outer_momentum"}
         kwargs: dict[str, Any] = {}
         try:
             for name in allowed:
@@ -282,6 +293,12 @@ class TrainingConfig:
             data.pop("grad_checkpoint", None)
         if not data.get("amp"):
             data.pop("amp", None)
+        # outer_lr and outer_momentum are excluded at their defaults (0.7, 0.9)
+        # so existing checkpoints remain verifiable.
+        if data.get("outer_lr") == 0.7:
+            data.pop("outer_lr", None)
+        if data.get("outer_momentum") == 0.9:
+            data.pop("outer_momentum", None)
         return _digest("YUKI/v0.1/text-lm/config", _canonical_json(data))
 
 
