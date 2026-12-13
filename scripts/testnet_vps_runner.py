@@ -342,22 +342,12 @@ def cmd_serve(_args):
     if not CONFIG_PATH.exists():
         raise SystemExit("Run 'init' first.")
     print("Starting tYuki coordinator...", flush=True)
-    # Generate a lan.token if it doesn't exist yet
-    lan_token_path = DATA_DIR / "lan.token"
-    if not lan_token_path.exists():
-        import secrets as _secrets
-        lan_token_path.write_text(_secrets.token_urlsafe(48))
-        print(f"  Generated lan.token")
     env = _env({"YUKI_AUDIT_PARALLEL": "2", "YUKI_TRUST_CROSS_BACKEND": "0"})
     proc = subprocess.Popen(
         [sys.executable, "-B", "-m", "yuki.node_cli",
          "--data-dir", str(DATA_DIR), "serve",
          "--password-env", "YUKI_NODE_PASSWORD",
-         "--text-dispatch",
-         "--allow-lan",
-         "--lan-token-file", str(lan_token_path),
-         "--host", "0.0.0.0",
-         "--port", "38025"],
+         "--text-dispatch"],
         cwd=str(ROOT), env=env,
     )
     PID_PATH.write_text(str(proc.pid))
@@ -379,9 +369,9 @@ def cmd_serve(_args):
         raise SystemExit("Server did not start in 45s")
     _wait_server(port)
     (DATA_DIR / "server.port").write_text(str(port))
-    print(f"Coordinator running on 0.0.0.0:{port} (LAN mode)", flush=True)
-    print(f"API: http://117.55.237.77:{port}/health (requires lan-token)", flush=True)
-    print("Waiting for GPU workers to connect...", flush=True)
+    print(f"Coordinator running on 127.0.0.1:{port}", flush=True)
+    print(f"API: http://127.0.0.1:{port}/health", flush=True)
+    print("Workers connect via SSH relay (testnet_ssh_relay.py).", flush=True)
     try:
         proc.wait()
     except KeyboardInterrupt:
