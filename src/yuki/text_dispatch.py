@@ -388,6 +388,13 @@ class TextCoordinator:
         if not 0.0 < self.audit_rate <= 1.0:
             raise DispatchError("YUKI_AUDIT_RATE must be in (0, 1]")
         self._audit_gate = threading.BoundedSemaphore(self.audit_parallel)
+        # Duty-audit quota: ratio=0 disables.  Set YUKI_AUDIT_QUOTA_RATIO=0.3
+        # to require 1 peer-audit verdict for every 3 training submissions
+        # (after a grace period of YUKI_AUDIT_QUOTA_GRACE=2 free submissions).
+        from . import audit_quota as _audit_quota_mod
+        self._audit_quota_mod = _audit_quota_mod
+        self.audit_quota_ratio = _audit_quota_mod.parse_ratio()
+        self.audit_quota_grace = _audit_quota_mod.parse_grace()
         # /promote-pending triggers full pending replays.  It must not be
         # callable concurrently by many operators; one sweep at a time (on top
         # of the coordinator-account allowlist checked by the HTTP handler).
@@ -406,6 +413,7 @@ class TextCoordinator:
         self.result_slot_count = max(1, min(64, slots))
         self.result_slots = threading.BoundedSemaphore(self.result_slot_count)
         with node.store.transaction() as conn:
+            _audit_quota_mod.ensure_table(conn)
             conn.execute("""CREATE TABLE IF NOT EXISTS text_dispatch_tasks(
                 assignment_digest TEXT PRIMARY KEY, coordinate TEXT UNIQUE NOT NULL,
                 task_id TEXT UNIQUE NOT NULL, descriptor TEXT NOT NULL,
@@ -711,6 +719,96 @@ class TextCoordinator:
                 "ON CONFLICT(account, epoch) DO UPDATE SET seconds = seconds + excluded.seconds",
                 (bytes(account), epoch, float(seconds)))
 
+    def audit_job(self, headers):
+        """Return a work_id the caller should peer-audit.
+
+        A worker signs the same mining-job message so no new message type is
+        needed.  The coordinator picks a recently audited work from a *different*
+        account; a worker never receives their own work.
+        """
+        try:
+            account = bytes.fromhex(headers.get("X-Yuki-Account", ""))
+            stamp = int(headers.get("X-Yuki-Time", "0"))
+            signature = HybridSignature.from_bytes(bytes.fromhex(
+                headers.get("X-Yuki-Signature", "")))
+        except (ValueError, TypeError) as exc:
+            raise DispatchError("invalid audit-job authorization") from exc
+        if len(account) != 32 or abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
+            raise DispatchError("invalid or expired audit-job authorization")
+        from .crypto.hybrid import verify
+        with self.node.store.read() as conn:
+            _, registry = self.node._load(conn)
+            if registry.is_revoked(account):
+                raise DispatchError("worker account is revoked")
+            public = registry.account(account).public_key
+        verify(public, mining_message("/text-audit-job", account, stamp),
+               signature, ctx=MINING_CONTEXT)
+        with self.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT w.work_id, w.task_id, w.result_digest "
+                "FROM works w "
+                "WHERE w.status IN ('audited', 'pending_review') "
+                "  AND w.account != ? "
+                "  AND NOT EXISTS ( "
+                "      SELECT 1 FROM audit_quota_verdicts v "
+                "      WHERE v.work_id = w.work_id AND v.auditor = ?) "
+                "ORDER BY w.accepted_height DESC LIMIT 1",
+                (bytes(account), bytes(account))).fetchone()
+        if row is None:
+            return {"job": None, "reason": "no eligible work to audit"}
+        return {
+            "job": {
+                "work_id": str(row["work_id"]),
+                "task_id": str(row["task_id"]),
+                "result_digest": str(row["result_digest"]),
+            }
+        }
+
+    def credit_audit_verdict(self, auditor: bytes, work_id: str,
+                             claimed_pass: bool) -> dict:
+        """Record a peer-audit verdict and credit quota if it matches stored outcome.
+
+        The credit is only granted when:
+        1. The work exists and the auditor is not the original worker.
+        2. The auditor has not already submitted a verdict for this work.
+        3. The claimed verdict matches the stored audit outcome (passed/failed).
+        """
+        with self.node.store.transaction() as conn:
+            work_row = conn.execute(
+                "SELECT w.account, w.status, w.audit_mode "
+                "FROM works w WHERE w.work_id = ?",
+                (work_id,)).fetchone()
+            if work_row is None:
+                raise LookupError("unknown work")
+            if bytes(work_row["account"]) == bytes(auditor):
+                raise DispatchError("cannot self-audit: auditor is the original worker")
+            existing = conn.execute(
+                "SELECT 1 FROM audit_quota_verdicts WHERE work_id=? AND auditor=?",
+                (work_id, bytes(auditor))).fetchone()
+            if existing:
+                raise DispatchError("audit verdict already submitted for this work")
+
+            # Map stored status to expected audit outcome
+            status = str(work_row["status"])
+            stored_pass = status in ("audited",)
+            matches = (claimed_pass == stored_pass)
+
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS audit_quota_verdicts("
+                "  work_id TEXT NOT NULL, auditor BLOB NOT NULL,"
+                "  claimed_pass INTEGER NOT NULL, matches INTEGER NOT NULL,"
+                "  PRIMARY KEY (work_id, auditor))")
+            conn.execute(
+                "INSERT INTO audit_quota_verdicts VALUES(?,?,?,?)",
+                (work_id, bytes(auditor), int(claimed_pass), int(matches)))
+            if matches and self.audit_quota_ratio > 0:
+                self._audit_quota_mod.record_audit(conn, auditor)
+        return {
+            "credited": matches,
+            "matches": matches,
+            "work_id": work_id,
+        }
+
     def submit(self, payload):
         if not isinstance(payload, dict) or set(payload) != {"assignment_digest", "evidence", "checkpoint", "signature"}:
             raise DispatchError("result fields must be assignment_digest, evidence, checkpoint, signature")
@@ -765,6 +863,16 @@ class TextCoordinator:
                 signed.verify(public)
             except ValueError as exc:
                 raise DispatchAuthError("result signature does not match the registered worker key") from exc
+            # Duty-audit quota: check before expensive replay and before
+            # idempotent-resend path.  Quota is NOT checked for resends (they
+            # have already been counted) so this check runs in the branch
+            # before the deferred_share lookup.
+            if self.audit_quota_ratio > 0:
+                with self.node.store.read() as _qconn:
+                    self._audit_quota_mod.require_quota(
+                        _qconn, assignment.account,
+                        ratio=self.audit_quota_ratio,
+                        grace=self.audit_quota_grace)
             # A response can be lost after NativeNode commits. Derive the same
             # receipt from that durable work row, even after a window is sealed.
             deferred_share = None
@@ -890,6 +998,10 @@ class TextCoordinator:
                 status = ("pending_review"
                           if str(result["work"].get("status")) == "pending_review"
                           else "audited_pass")
+                # Count training submission for quota tracking
+                if self.audit_quota_ratio > 0:
+                    with self.node.store.transaction() as _qconn:
+                        self._audit_quota_mod.record_train(_qconn, assignment.account)
                 return self._receipt(result["work"], key, checkpoint_sha, status=status)
             finally:
                 if 'replay_started' in locals():
@@ -1257,6 +1369,13 @@ class TextDispatchHandler(NativeRequestHandler):
                 return self._too_many(exc.retry_after, str(exc))
             except (ValueError, LookupError, TypeError) as exc:
                 return self.reply({"error": str(exc)}, 400)
+        if self.path == "/text-audit-job":
+            try:
+                return self.reply(coordinator.audit_job(self.headers))
+            except RateLimited as exc:
+                return self._too_many(exc.retry_after, str(exc))
+            except (ValueError, LookupError, TypeError) as exc:
+                return self.reply({"error": str(exc)}, 400)
         parts = urlsplit(self.path).path.strip("/").split("/")
         if len(parts) != 2 or parts[0] not in ("text-task", "text-input"):
             if self._lan_token_ok():
@@ -1293,6 +1412,8 @@ class TextDispatchHandler(NativeRequestHandler):
             if not self._lan_token_ok():
                 return
             return self._post_promote()
+        if self.path == "/text-audit-verdict":
+            return self._post_audit_verdict()
         if self.path != "/text-result":
             if self._lan_token_ok():
                 if self.path == "/register" and not self._admit(limits.register, client):
@@ -1602,6 +1723,57 @@ class TextDispatchHandler(NativeRequestHandler):
             return self._promote_pending()
         finally:
             coordinator._promote_lock.release()
+
+    def _post_audit_verdict(self):
+        """POST /text-audit-verdict — submit a peer-audit verdict.
+
+        Body JSON: {"work_id": "wu-...", "pass": true/false}
+        Auth headers: X-Yuki-Account, X-Yuki-Time, X-Yuki-Signature
+        (mining_message("/text-audit-verdict", account, stamp))
+        """
+        if self.headers.get("Transfer-Encoding"):
+            return self._reject_unread(400, "transfer encoding not supported")
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if length <= 0 or length > 4096:
+            return self._reject_unread(400, "verdict body size is out of range")
+        try:
+            account = bytes.fromhex(self.headers.get("X-Yuki-Account", ""))
+            stamp = int(self.headers.get("X-Yuki-Time", ""))
+            signature = HybridSignature.from_bytes(
+                bytes.fromhex(self.headers.get("X-Yuki-Signature", "")))
+        except (TypeError, ValueError):
+            return self._reject_unread(401, "missing or invalid audit-verdict authorization")
+        if abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
+            return self._reject_unread(401, "expired audit-verdict authorization")
+        coordinator = self.server.coordinator
+        with coordinator.node.store.read() as conn:
+            _, registry = coordinator.node._load(conn)
+            if registry.is_revoked(account):
+                return self._reject_unread(403, "account is revoked")
+            public = registry.account(account).public_key
+        from .crypto.hybrid import verify
+        try:
+            verify(public, mining_message("/text-audit-verdict", account, stamp),
+                   signature, ctx=MINING_CONTEXT)
+        except ValueError:
+            return self._reject_unread(401, "audit-verdict signature does not match account key")
+        try:
+            raw = self._read_body(length)
+            body = json.loads(raw)
+            work_id = str(body["work_id"])
+            claimed_pass = bool(body["pass"])
+        except (ValueError, KeyError, TypeError) as exc:
+            return self.reply({"error": f"invalid verdict body: {exc}"}, 400)
+        try:
+            result = coordinator.credit_audit_verdict(account, work_id, claimed_pass)
+            return self.reply(result)
+        except DispatchError as exc:
+            return self.reply({"error": str(exc)}, 400)
+        except LookupError as exc:
+            return self.reply({"error": str(exc)}, 404)
 
     def _post_result(self):
         """Authenticate from headers, then bound, then (only then) read the body.
