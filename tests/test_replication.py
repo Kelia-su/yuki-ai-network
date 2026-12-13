@@ -149,8 +149,8 @@ def test_worst_abs_is_independent_of_worst_ratio(tmp_path):
     ratio_tensor, abs_tensor = names[0], names[1]
     base = {key: value.copy() for key, value in delta.items()}
     tampered = {key: value.copy() for key, value in delta.items()}
-    base[abs_tensor] = np.full_like(delta[abs_tensor], 100.0)
-    tampered[abs_tensor] = np.full_like(delta[abs_tensor], 100.005)
+    base[abs_tensor] = np.full_like(delta[abs_tensor], 100.001)
+    tampered[abs_tensor] = np.full_like(delta[abs_tensor], 100.006)
     tampered[ratio_tensor] = tampered[ratio_tensor] + 0.001
     verdict = compare_replicas(
         [_encode(assignment, header, base),
