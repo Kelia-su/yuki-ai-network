@@ -370,6 +370,18 @@ class TextCoordinator:
         new_limit = int(os.environ.get("YUKI_NEW_CHALLENGES_PER_DAY", "1") or 1)
         self.new_challenges_per_day = max(0, min(1000, new_limit))
         self.require_commitment = os.environ.get("YUKI_REQUIRE_COMMITMENT", "0") == "1"
+        # Commit-reveal: when enabled, /text-commit must also carry the delta
+        # digest, and the reveal (/text-result) is only accepted after the
+        # reveal delay has elapsed since the commitment height.
+        self.commit_reveal_required = os.environ.get("YUKI_COMMIT_REVEAL", "0") == "1"
+        try:
+            reveal_delay = int(os.environ.get("YUKI_REVEAL_DELAY_BLOCKS", "2"))
+        except (TypeError, ValueError) as exc:
+            raise DispatchError(
+                "YUKI_REVEAL_DELAY_BLOCKS must be an integer") from exc
+        if reveal_delay < 0:
+            raise DispatchError("YUKI_REVEAL_DELAY_BLOCKS must not be negative")
+        self.reveal_delay_blocks = reveal_delay
         budget = float(os.environ.get("YUKI_AUDIT_BUDGET_SECONDS", "3600") or 0)
         if budget < 0:
             raise DispatchError("YUKI_AUDIT_BUDGET_SECONDS must not be negative")
@@ -654,11 +666,22 @@ class TextCoordinator:
         return key, address, body_sha, signature
 
     def record_commitment(self, assignment_digest: str, account: bytes,
-                          checkpoint_sha256: str, evidence_sha256: str) -> dict:
+                          checkpoint_sha256: str, evidence_sha256: str,
+                          delta_commitment: str | None = None) -> dict:
+        """Record a checkpoint commitment, optionally including a delta_commitment.
+
+        ``delta_commitment`` is the hex SHA-256 of the serialised delta arrays
+        (``audit.delta_digest(parsed_delta)``).  When provided, ``submit()``
+        will verify that the revealed delta matches it and that the reveal delay
+        has elapsed (see ``YUKI_REVEAL_DELAY_BLOCKS``).  Legacy commitments
+        without a delta_commitment are accepted as before.
+        """
         with self.node.store.read() as conn:
             row = conn.execute(
                 "SELECT height FROM node_state WHERE id = 1").fetchone()
             height = 0 if row is None else int(row["height"])
+        if delta_commitment is not None:
+            delta_commitment = checked_digest(delta_commitment)
         values = (bytes(account), checked_digest(checkpoint_sha256),
                   checked_digest(evidence_sha256))
         with self.node.store.transaction() as conn:
@@ -672,8 +695,8 @@ class TextCoordinator:
                 return {"assignment_digest": assignment_digest, "idempotent": True}
             conn.execute(
                 "INSERT INTO text_commitments(assignment_digest, account, checkpoint_sha256, "
-                "evidence_sha256, committed_height) VALUES(?, ?, ?, ?, ?)",
-                (assignment_digest, *values, height))
+                "evidence_sha256, committed_height, delta_commitment) VALUES(?, ?, ?, ?, ?, ?)",
+                (assignment_digest, *values, height, delta_commitment))
             return {"assignment_digest": assignment_digest, "idempotent": False,
                     "checkpoint_sha256": values[1], "evidence_sha256": values[2]}
 
@@ -850,6 +873,27 @@ class TextCoordinator:
                         or str(commitment["evidence_sha256"]) != evidence_sha):
                     raise DispatchConflict(
                         "result does not match the checkpoint commitment")
+                # Commit-reveal: when delta_commitment was stored, verify the
+                # reveal delay has elapsed and that the evidence delta matches.
+                stored_dc = commitment["delta_commitment"] if commitment["delta_commitment"] else None
+                if stored_dc is not None:
+                    with self.node.store.read() as _hconn:
+                        _hrow = _hconn.execute(
+                            "SELECT height FROM node_state WHERE id = 1").fetchone()
+                        current_height = 0 if _hrow is None else int(_hrow["height"])
+                    committed_height = int(commitment["committed_height"])
+                    if current_height - committed_height < self.reveal_delay_blocks:
+                        raise DispatchConflict(
+                            f"reveal window has not opened yet "
+                            f"(committed at height {committed_height}, "
+                            f"current height {current_height}, "
+                            f"delay {self.reveal_delay_blocks} blocks)")
+                    _, submitted_delta = text_work.parse_evidence(evidence)
+                    from . import audit as _audit
+                    actual_dc = _audit.delta_digest(submitted_delta)
+                    if actual_dc != stored_dc:
+                        raise DispatchConflict(
+                            "evidence delta does not match the committed delta digest")
             elif self.require_commitment:
                 raise DispatchConflict("this coordinator requires a checkpoint commitment")
             elif self.trust_unsampled or self.trust_cross_backend:
@@ -1753,7 +1797,17 @@ class TextDispatchHandler(NativeRequestHandler):
             evidence_sha = checked_digest(data["evidence_sha256"])
         except (ValueError, KeyError, TypeError):
             return self.reply({"error": "commitment body must carry assignment and digests"}, 400)
+        # Commit-reveal: parse optional delta_commitment field.
+        # When YUKI_COMMIT_REVEAL=1, it is required.
         coordinator = self.server.coordinator
+        try:
+            delta_commitment = data.get("delta_commitment") or None
+            if delta_commitment is not None:
+                delta_commitment = checked_digest(delta_commitment)
+        except (ValueError, TypeError):
+            return self.reply({"error": "delta_commitment must be a valid hex digest"}, 400)
+        if coordinator.commit_reveal_required and delta_commitment is None:
+            return self.reply({"error": "delta_commitment is required (YUKI_COMMIT_REVEAL=1)"}, 400)
         with coordinator.node.store.read() as conn:
             row = conn.execute(
                 "SELECT descriptor FROM text_dispatch_tasks WHERE assignment_digest = ?",
@@ -1778,7 +1832,8 @@ class TextDispatchHandler(NativeRequestHandler):
             return self.reply({"error": "commitment signature does not match the account key"}, 401)
         try:
             receipt = coordinator.record_commitment(
-                assignment_digest, account, checkpoint_sha, evidence_sha)
+                assignment_digest, account, checkpoint_sha, evidence_sha,
+                delta_commitment=delta_commitment)
         except DispatchConflict as exc:
             return self.reply({"error": str(exc)}, 409)
         return self.reply(receipt)

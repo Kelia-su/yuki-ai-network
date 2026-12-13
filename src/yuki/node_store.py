@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -366,7 +366,8 @@ CREATE TABLE IF NOT EXISTS text_commitments (
     account BLOB NOT NULL,
     checkpoint_sha256 TEXT NOT NULL,
     evidence_sha256 TEXT NOT NULL,
-    committed_height INTEGER NOT NULL
+    committed_height INTEGER NOT NULL,
+    delta_commitment TEXT
 );
 
 CREATE TABLE IF NOT EXISTS audit_usage (
@@ -773,7 +774,7 @@ class NodeStore:
         conn.execute("""CREATE TABLE IF NOT EXISTS text_commitments (
             assignment_digest TEXT PRIMARY KEY, account BLOB NOT NULL,
             checkpoint_sha256 TEXT NOT NULL, evidence_sha256 TEXT NOT NULL,
-            committed_height INTEGER NOT NULL)""")
+            committed_height INTEGER NOT NULL, delta_commitment TEXT)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS audit_usage (
             account BLOB NOT NULL, epoch INTEGER NOT NULL,
             seconds REAL NOT NULL, PRIMARY KEY (account, epoch))""")
@@ -1181,6 +1182,13 @@ class NodeStore:
         if "step_leaf_digest" not in columns:
             conn.execute("ALTER TABLE works ADD COLUMN step_leaf_digest TEXT")
 
+    @staticmethod
+    def _migrate_to_39(conn: sqlite3.Connection) -> None:
+        """Version 39: delta_commitment on text_commitments for commit-reveal protocol."""
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(text_commitments)")}
+        if "delta_commitment" not in columns:
+            conn.execute("ALTER TABLE text_commitments ADD COLUMN delta_commitment TEXT")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -1200,7 +1208,8 @@ class NodeStore:
                  31: cls._migrate_to_31, 32: cls._migrate_to_32,
                  33: cls._migrate_to_33, 34: cls._migrate_to_34,
                  35: cls._migrate_to_35, 36: cls._migrate_to_36,
-                 37: cls._migrate_to_37, 38: cls._migrate_to_38}
+                 37: cls._migrate_to_37, 38: cls._migrate_to_38,
+                 39: cls._migrate_to_39}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -1279,6 +1288,7 @@ class NodeStore:
             self._migrate_to_36(conn)
             self._migrate_to_37(conn)
             self._migrate_to_38(conn)
+            self._migrate_to_39(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
