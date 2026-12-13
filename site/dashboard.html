@@ -2686,8 +2686,8 @@ pip install -r requirements.txt</div>
         network: { ...SPEC_NETWORK },
         headBlock: { ...SPEC_HEAD_BLOCK },
         selectedBlock: { ...SPEC_HEAD_BLOCK },
-        onlineNodes: 1248,
-        networkTflops: 84.6,
+        onlineNodes: 3, // real: derived from DEMO_NODES.length via API
+        networkTflops: 0.0, // real: sum of active nodes
         walletConnected: false,
         walletAddress: "",
         chartRange: "1H",
@@ -3074,6 +3074,10 @@ pip install -r requirements.txt</div>
           .filter((r) => r.status === "frozen")
           .reduce((acc, r) => acc + parseYuki12(r.amount), 0n);
 
+        // Derive from real nodes (live counts)
+        const liveActive = state.nodes.filter(n => n.status !== "standby" && n.address);
+        state.onlineNodes = liveActive.length;
+        state.networkTflops = Number(liveActive.reduce((s, n) => s + (n.tflops || 0), 0).toFixed(1));
         document.getElementById("kpiNodes").textContent = state.onlineNodes.toLocaleString();
         document.getElementById("kpiTflops").textContent = state.networkTflops.toFixed(1);
         document.getElementById("kpiRewards").textContent = formatYuki12(totalBalBig, 4);
@@ -3331,11 +3335,7 @@ pip install -r requirements.txt</div>
         if (simTimer) clearInterval(simTimer);
         simTimer = setInterval(() => {
           if (!state.simRunning) return;
-          const nodeDelta = Math.floor(Math.random() * 5) - 2;
-          state.onlineNodes = Math.max(1180, state.onlineNodes + nodeDelta);
-
-          const tflopsDelta = (Math.random() * 2.2 - 1.0);
-          state.networkTflops = Math.max(60, Number((state.networkTflops + tflopsDelta).toFixed(1)));
+          // onlineNodes and networkTflops are derived from real node data — no random drift
 
           state.series["1H"].shift();
           state.series["1H"].push(state.networkTflops);
