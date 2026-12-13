@@ -479,6 +479,9 @@ def encode_evidence(
     losses: list[float],
     actual_device: str | None = None,
     step_merkle_root: bytes | None = None,
+    delta_codec: str | None = None,
+    delta_topk_fraction: float = 0.05,
+    delta_quantise: bool = True,
 ) -> bytes:
     """Encode the auditor's evidence header.
 
@@ -493,6 +496,16 @@ def encode_evidence(
     evidence header as ``"step_merkle_root"`` (hex-encoded) so challengers can
     compare roots without replaying the full segment.  Absent in legacy
     evidence (older workers); auditors treat absence as "no root claim".
+
+    ``delta_codec``: when ``"topk"``, the delta body is encoded via
+    :func:`yuki.delta_codec.encode_delta_topk` and the codec parameters are
+    recorded in the header.  ``None`` (default) produces the original
+    byte-identical format.
+
+    ``delta_topk_fraction``: fraction of elements to retain per tensor when
+    ``delta_codec="topk"`` (default 0.05 = 5 %).
+
+    ``delta_quantise``: if True (default) retained values are int8-quantised.
     """
     effective_device = actual_device if actual_device is not None else assignment.device
     checkpoint_digest = _require_digest(result_checkpoint_sha256, "result_checkpoint_sha256")
@@ -529,6 +542,28 @@ def encode_evidence(
         if not isinstance(step_merkle_root, (bytes, bytearray)) or len(step_merkle_root) != 32:
             raise TextWorkError("step_merkle_root must be 32 bytes")
         header["step_merkle_root"] = bytes(step_merkle_root).hex()
+    # Optional top-k delta codec (opt-in; legacy format when None)
+    if delta_codec is not None:
+        if delta_codec != "topk":
+            raise TextWorkError(f"unsupported delta_codec: {delta_codec!r}")
+        from . import delta_codec as _dc
+        try:
+            blob = _dc.encode_delta_topk(
+                dict(delta), fraction=delta_topk_fraction, quantise=delta_quantise
+            )
+        except _dc.DeltaCodecError as exc:
+            raise TextWorkError(f"delta codec failed: {exc}") from exc
+        bound = _dc.codec_error_bound(dict(delta), delta_topk_fraction, delta_quantise)
+        header["delta_codec"] = "topk"
+        # Canonical JSON rejects floats, so numeric codec parameters are stored
+        # as decimal text (same convention as losses).
+        header["delta_topk_fraction"] = canonical.decimal_text(delta_topk_fraction)
+        header["delta_quantise"] = bool(delta_quantise)
+        header["delta_codec_error_bound"] = canonical.decimal_text(bound)
+        header_bytes = canonical.canonical_json(header)
+        if len(header_bytes) > 4 * 1024 * 1024:
+            raise TextWorkError("evidence header is unreasonably large")
+        return b"".join([EVIDENCE_MAGIC, len(header_bytes).to_bytes(4, "big"), header_bytes, blob])
     header_bytes = canonical.canonical_json(header)
     if len(header_bytes) > 4 * 1024 * 1024:
         raise TextWorkError("evidence header is unreasonably large")
@@ -586,7 +621,41 @@ def parse_evidence(raw: bytes) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     tensors = header.get("tensors")
     if not isinstance(tensors, list) or not tensors:
         raise TextWorkError("evidence has no tensors")
-    delta: dict[str, np.ndarray] = {}
+
+    # --- Top-k codec fast path ---
+    codec = header.get("delta_codec")
+    if codec is not None:
+        if codec != "topk":
+            raise TextWorkError(f"unsupported delta_codec: {codec!r}")
+        from . import delta_codec as _dc
+        blob = raw[offset:]
+        try:
+            decoded = _dc.decode_delta_topk(blob)
+        except _dc.DeltaCodecError as exc:
+            raise TextWorkError(f"delta codec decode failed: {exc}") from exc
+        # Reconstruct full float64 delta dict keyed by tensor metadata order,
+        # converting to <f8 and running the same guards as the raw path.
+        delta: dict[str, np.ndarray] = {}
+        for item in tensors:
+            name = str(item.get("name", ""))
+            if not name:
+                raise TextWorkError("tensor name must be non-empty")
+            if name not in decoded:
+                raise TextWorkError(f"decoded codec blob missing tensor: {name!r}")
+            shape_raw = item.get("shape")
+            shape = tuple(int(v) for v in shape_raw)
+            arr = np.asarray(decoded[name], dtype="<f8")
+            if arr.shape != shape:
+                raise TextWorkError(
+                    f"{name}: decoded shape {arr.shape} != declared {shape}")
+            if not np.all(np.isfinite(arr)):
+                raise TextWorkError(f"{name}: non-finite tensor in codec blob")
+            delta[name] = arr
+            _reject_fp16_quantised(name, arr)
+        return header, delta
+
+    # --- Legacy raw float64 path ---
+    delta = {}
     for item in tensors:
         if not isinstance(item, dict):
             raise TextWorkError("malformed tensor metadata")
@@ -1174,6 +1243,30 @@ def audit_worker_result(
     # not get the looser CUDA guard on a CPU audit — unless the caller is the
     # CPU referee, which supplies pre-calibrated cross-backend guards.
     delta_tolerance = delta_tolerance_for_backend({"device": recomputed["device"]})
+
+    # Codec error-bound guard: if the evidence header declares a codec error
+    # bound, it must not exceed the backend tolerance.  A worker cannot claim
+    # a large lossy compression while also claiming it was within the tight
+    # Delta-W guard that applies to their backend.
+    _codec_bound = header.get("delta_codec_error_bound")
+    if _codec_bound is not None:
+        try:
+            _codec_bound_f = float(_codec_bound)
+        except (TypeError, ValueError) as exc:
+            return _failed_audit(
+                assignment, evidence=evidence_bytes,
+                reason="invalid delta_codec_error_bound in evidence header",
+                worker_checkpoint_sha256=worker_checkpoint_sha, rtol=rtol, atol=atol)
+        _limit = (max_relative_l2_override
+                  if max_relative_l2_override is not None
+                  else delta_tolerance.max_relative_l2)
+        if _codec_bound_f > _limit:
+            return _failed_audit(
+                assignment, evidence=evidence_bytes,
+                reason=(
+                    f"claimed codec error bound {_codec_bound_f:.3e} exceeds "
+                    f"backend tolerance {_limit:.3e}"),
+                worker_checkpoint_sha256=worker_checkpoint_sha, rtol=rtol, atol=atol)
     if max_relative_l2_override is not None:
         if not math.isfinite(max_relative_l2_override) or max_relative_l2_override <= 0:
             raise TextWorkError("max_relative_l2_override must be a positive finite number")
