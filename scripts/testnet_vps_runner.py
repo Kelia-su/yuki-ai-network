@@ -371,7 +371,7 @@ def cmd_serve(_args):
     (DATA_DIR / "server.port").write_text(str(port))
     print(f"Coordinator running on 127.0.0.1:{port}", flush=True)
     print(f"API: http://127.0.0.1:{port}/health", flush=True)
-    print("Waiting for GPU workers to connect...", flush=True)
+    print("Workers connect via SSH relay (testnet_ssh_relay.py).", flush=True)
     try:
         proc.wait()
     except KeyboardInterrupt:

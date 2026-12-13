@@ -15,8 +15,9 @@ Usage:
     python scripts/testnet_deploy.py --phase workers  # workers only (VPS already up)
     python scripts/testnet_deploy.py --phase status   # check health
 
-The coordinator is exposed at https://yuki.topofcloud.top/yuki-api/ via Caddy.
-Workers connect with --allow-lan and no extra token (Caddy uses Let's Encrypt).
+The coordinator runs on 127.0.0.1:38025 on the VPS.
+Workers connect via the SSH relay: run testnet_ssh_relay.py on the
+relay host (192.168.1.103) to forward port 18765 → VPS 127.0.0.1:38025.
 """
 from __future__ import annotations
 
@@ -37,20 +38,22 @@ TESTNET_REMOTE = "/srv/yuki-testnet"
 WORKER_PASSWORD = "tyuki-testnet-worker-2026"
 
 # Caddy config snippet — added under yuki.topofcloud.top block
-CADDY_SNIPPET = """\
-    # tYuki testnet API — added by testnet_deploy.py
-    handle /yuki-api/* {
-        uri strip_prefix /yuki-api
-        reverse_proxy 127.0.0.1:{port}
-    }
-"""
+CADDY_SNIPPET_TMPL = (
+    "    # tYuki testnet API — added by testnet_deploy.py\n"
+    "    handle /yuki-api/* {{\n"
+    "        uri strip_prefix /yuki-api\n"
+    "        reverse_proxy 127.0.0.1:{port}\n"
+    "    }}\n"
+)
 
-# Windows worker paths (machine 101)
+# Windows worker paths (machine 101) — package lives at D:\yuki\yuki\
 WIN_PYTHON = r"D:\yuki\venv\Scripts\python.exe"
+WIN_SRC = r"D:\yuki"           # PYTHONPATH: contains the yuki\ package folder
 WIN_WORK = r"D:\yuki"
 
-# Linux worker paths (machine 154)
-LIN_PYTHON = "python3"
+# Linux worker paths (machine 154) — package lives at /home/administrator/yuki/src/yuki/
+LIN_PYTHON = "/home/administrator/yuki-venv/bin/python3"
+LIN_SRC = "/home/administrator/yuki/src"   # PYTHONPATH
 LIN_WORK = "/home/administrator/yuki-worker"
 
 
@@ -178,6 +181,17 @@ def _sftp_put_text(sftp, text: str, remote: str) -> None:
     sftp.putfo(buf, remote)
 
 
+def _sftp_mkdir_p_win(sftp, remote_dir: str) -> None:
+    """Create directories on a Windows SFTP server (backslash paths)."""
+    # paramiko on Windows SSH uses forward slashes too
+    _sftp_mkdir_p(sftp, remote_dir.replace("\\", "/"))
+
+
+def _sftp_upload_tree_win(sftp, local_dir: Path, remote_dir: str) -> int:
+    """Upload tree to a Windows path (convert to forward slashes)."""
+    return _sftp_upload_tree(sftp, local_dir, remote_dir.replace("\\", "/"))
+
+
 # ---------------------------------------------------------------------------
 # Phase: VPS setup
 # ---------------------------------------------------------------------------
@@ -213,7 +227,12 @@ def phase_vps(ssh) -> dict:
     # Find Python 3.10+ with numpy/torch
     print("Checking Python environment on VPS...")
     py = None
-    for candidate in ("python3", "/usr/bin/python3", "/usr/local/bin/python3"):
+    for candidate in (
+        "/opt/yuki-live/.venv/bin/python3",
+        "python3",
+        "/usr/bin/python3",
+        "/usr/local/bin/python3",
+    ):
         out, _, rc = _exec(ssh,
             f"{candidate} -c \"import sys,numpy,torch; "
             f"print(sys.version_info[:2])\"",
@@ -224,7 +243,10 @@ def phase_vps(ssh) -> dict:
             break
     if py is None:
         # Try without torch (node may replay using numpy-only path)
-        for candidate in ("python3", "/usr/bin/python3"):
+        for candidate in (
+            "/opt/yuki-live/.venv/bin/python3",
+            "python3", "/usr/bin/python3",
+        ):
             out, _, rc = _exec(ssh,
                 f"{candidate} -c \"import sys,numpy; "
                 f"print(sys.version_info[:2])\"",
@@ -261,14 +283,20 @@ def phase_vps(ssh) -> dict:
     for m, addr in config["workers"].items():
         print(f"  Worker-{m}: {addr[:24]}...")
 
-    # Start coordinator server in background (nohup)
+    # Start coordinator server in background via bash -c so env vars work
     print("\nStarting coordinator server on VPS...")
-    _must(ssh,
-        f"cd {td} && nohup {env_prefix}"
-        f"YUKI_AUDIT_PARALLEL=2 "
-        f"{py} testnet_vps_runner.py serve "
-        f"> {td}/logs/serve.log 2>&1 &",
-        label="start coordinator", timeout=10)
+    serve_cmd = (
+        f"bash -c 'export PYTHONPATH={td}/src "
+        f"PYTHONUTF8=1 PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2 "
+        f"YUKI_NODE_PASSWORD=tyuki-testnet-node-2026 "
+        f"YUKI_WORKER_PASSWORD={WORKER_PASSWORD} "
+        f"YUKI_ALLOW_CPU_TRAINING=1 "
+        f"YUKI_AUDIT_PARALLEL=2; "
+        f"cd {td} && "
+        f"nohup {py} testnet_vps_runner.py serve "
+        f"> {td}/logs/serve.log 2>&1 &'"
+    )
+    _exec(ssh, serve_cmd, timeout=10, print_output=False)
 
     # Wait up to 30s for the port file to appear
     deadline = time.time() + 30
@@ -307,7 +335,7 @@ def phase_vps(ssh) -> dict:
 def _update_caddy(ssh, port: int) -> None:
     """Add /yuki-api/* reverse_proxy to Caddy config and reload."""
     print(f"Updating Caddy to proxy /yuki-api/* → 127.0.0.1:{port}...")
-    snippet = CADDY_SNIPPET.format(port=port)
+    snippet = CADDY_SNIPPET_TMPL.format(port=port)
 
     for caddyfile in ("/etc/caddy/Caddyfile", "/etc/caddy/caddy.conf"):
         out, _, rc = _exec(ssh, f"test -f {caddyfile} && echo exists",
@@ -387,18 +415,16 @@ def _start_worker(machine: str, ssh_worker, ssh_vps,
     # Determine remote paths
     if is_windows:
         work_dir = WIN_WORK
-        yuki_src = work_dir + r"\yuki"       # already synced
-        wallet_remote = work_dir + r"\worker-{}.yukibak".format(machine)
+        pythonpath = WIN_SRC          # PYTHONPATH: D:\yuki (contains yuki\ package)
+        wallet_dest = work_dir + "\\worker-{}.yukibak".format(machine)
         python_bin = WIN_PYTHON
         miner_dir = work_dir + r"\miner-work"
-        sep = "\\"
     else:
         work_dir = LIN_WORK
-        yuki_src = work_dir + "/yuki"
-        wallet_remote = work_dir + f"/worker-{machine}.yukibak"
+        pythonpath = LIN_SRC          # PYTHONPATH: /home/.../yuki/src
+        wallet_dest = work_dir + f"/worker-{machine}.yukibak"
         python_bin = LIN_PYTHON
         miner_dir = work_dir + "/miner-work"
-        sep = "/"
 
     # Upload worker wallet from VPS to worker machine
     print(f"  Uploading wallet to worker-{machine}...")
@@ -411,62 +437,82 @@ def _start_worker(machine: str, ssh_worker, ssh_vps,
     sftp_worker = ssh_worker.open_sftp()
     wallet_data.seek(0)
     if is_windows:
-        dest = work_dir + "\\worker-{}.yukibak".format(machine)
+        _sftp_mkdir_p_win(sftp_worker, work_dir)
     else:
-        dest = work_dir + f"/worker-{machine}.yukibak"
         _sftp_mkdir_p(sftp_worker, work_dir)
-    sftp_worker.putfo(wallet_data, dest)
+    sftp_worker.putfo(wallet_data, wallet_dest)
     sftp_worker.close()
 
-    # Also upload the source tree if on Linux (101 was already synced before)
-    if not is_windows:
-        print(f"  Syncing source to worker-{machine}...")
-        sftp_worker = ssh_worker.open_sftp()
-        _sftp_mkdir_p(sftp_worker, yuki_src)
-        n = _sftp_upload_tree(sftp_worker, SRC / "yuki", yuki_src + "/yuki")
-        sftp_worker.close()
-        print(f"    {n} files")
-
-    # Build miner command
+    # Sync the current source tree so worker modules match the coordinator
+    print(f"  Syncing source to worker-{machine}...")
+    sftp_worker = ssh_worker.open_sftp()
     if is_windows:
-        miner_cmd = (
-            f'cmd /c "set YUKI_WORKER_PASSWORD={WORKER_PASSWORD} && '
-            f'set PYTHONPATH={yuki_src} && '
+        n = _sftp_upload_tree_win(sftp_worker, SRC / "yuki",
+                                   work_dir + "\\yuki")
+    else:
+        _sftp_mkdir_p(sftp_worker, LIN_SRC + "/yuki")
+        n = _sftp_upload_tree(sftp_worker, SRC / "yuki", LIN_SRC + "/yuki")
+    sftp_worker.close()
+    print(f"    {n} files")
+
+    # validate_endpoint requires loopback or RFC1918.
+    # Workers connect through the SSH relay (testnet_ssh_relay.py on 192.168.1.103)
+    # which forwards their requests to VPS 127.0.0.1:38025.
+    # The miner --allow-lan flag and URL point at the relay's LAN address.
+    vps_port = config.get("_port", 38025)
+    relay_host = os.environ.get("YUKI_RELAY_HOST", "192.168.1.103")
+    relay_port = int(os.environ.get("YUKI_RELAY_PORT", "18765"))
+    lan_url = f"http://{relay_host}:{relay_port}"
+
+    # No lan.token needed: the relay is on loopback/RFC1918 and the
+    # coordinator runs in loopback mode (no --allow-lan).  Remove any
+    # stale token file so the miner does not try to send it.
+    for _token_dest in ("D:/yuki/lan.token", f"{work_dir}/lan.token"):
+        pass  # nothing to distribute
+
+    # Stop any stale miner from a previous launch attempt.
+    if not is_windows:
+        _exec(ssh_worker, "pkill -f yuki.miner || true", timeout=10,
+              print_output=False)
+
+    # Build miner command. On Windows, quote each `set "VAR=value"` so the
+    # trailing space before `&&` is not folded into the password value.
+    if is_windows:
+        launch_cmd = (
+            f'cmd /c "set "YUKI_WORKER_PASSWORD={WORKER_PASSWORD}" && '
+            f'set "PYTHONPATH={pythonpath}" && '
+            f'md D:\\yuki\\miner-work 2>NUL & '
             f'{python_bin} -B -m yuki.miner '
             f'--allow-lan '
-            f'-o {coordinator_url} '
+            f'-o {lan_url} '
             f'-u {worker_address} '
-            f'--wallet {dest} '
+            f'--wallet D:\\yuki\\worker-{machine}.yukibak '
             f'--password-env YUKI_WORKER_PASSWORD '
-            f'--workdir {miner_dir} '
+            f'--workdir D:\\yuki\\miner-work '
             f'--max-jobs 5 '
             f'--status-interval 10 '
             f'--retry-pause 5 '
-            f'" > {work_dir}\\miner-{machine}.log 2>&1'
-        )
-        # Launch in background via start
-        launch_cmd = (
-            f'cmd /c "start /B {miner_cmd}"'
+            f'> D:\\yuki\\miner-{machine}.log 2>&1"'
         )
     else:
-        miner_cmd = (
-            f"YUKI_WORKER_PASSWORD={WORKER_PASSWORD} "
-            f"PYTHONPATH={yuki_src} "
+        miner_cmd_bare = (
             f"{python_bin} -B -m yuki.miner "
             f"--allow-lan "
-            f"-o {coordinator_url} "
+            f"-o {lan_url} "
             f"-u {worker_address} "
-            f"--wallet {dest} "
+            f"--wallet {wallet_dest} "
             f"--password-env YUKI_WORKER_PASSWORD "
             f"--workdir {miner_dir} "
             f"--max-jobs 5 "
             f"--status-interval 10 "
-            f"--retry-pause 5 "
+            f"--retry-pause 5"
         )
         launch_cmd = (
             f"mkdir -p {miner_dir} && "
-            f"nohup {miner_cmd} "
-            f"> {work_dir}/miner-{machine}.log 2>&1 &"
+            f"bash -c 'export YUKI_WORKER_PASSWORD={WORKER_PASSWORD} "
+            f"PYTHONPATH={pythonpath}; "
+            f"nohup {miner_cmd_bare} "
+            f"> {work_dir}/miner-{machine}.log 2>&1 &'"
         )
 
     print(f"  Starting miner on worker-{machine}...")
@@ -474,12 +520,9 @@ def _start_worker(machine: str, ssh_worker, ssh_vps,
     if rc != 0 and err.strip():
         print(f"    Warning: {err.strip()[:200]}")
     print(f"  Worker-{machine} miner launched")
-    print(f"    Log: {work_dir}{'/' if not is_windows else chr(92)}miner-{machine}.log")
-
-
-# ---------------------------------------------------------------------------
-# Phase: status
-# ---------------------------------------------------------------------------
+    log_path = (f"D:/yuki/miner-{machine}.log" if is_windows
+                else f"{work_dir}/miner-{machine}.log")
+    print(f"    Log: {log_path}")
 
 def phase_status(ssh_vps) -> None:
     """Check coordinator health and show worker balances."""

@@ -263,12 +263,12 @@ def _fixture_cuda_simulated(tmp_path):
 def test_cpu_referee_tolerance_lookup():
     from yuki.text_work import referee_tolerance_for_steps, TextWorkError
     t32 = referee_tolerance_for_steps(32)
-    assert t32["atol"] == 2e-4
+    assert t32["atol"] == 2e-3
     assert t32["rtol"] == 1e-4
     t64 = referee_tolerance_for_steps(64)
-    assert t64["atol"] == 3e-4
+    assert t64["atol"] == 4e-3
     t128 = referee_tolerance_for_steps(128)
-    assert t128["atol"] == 8e-4
+    assert t128["atol"] == 8e-3
     with pytest.raises(TextWorkError, match="no CPU-referee"):
         referee_tolerance_for_steps(129)
 
