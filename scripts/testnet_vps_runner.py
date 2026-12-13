@@ -34,8 +34,18 @@ FIXTURES_DIR = ROOT / "fixtures"
 CONFIG_PATH = ROOT / "config.json"
 PID_PATH = DATA_DIR / "server.pid"
 
-NODE_PASSWORD = "tyuki-testnet-node-2026"
-WORKER_PASSWORD = "tyuki-testnet-worker-2026"
+NODE_PASSWORD = os.environ.get("YUKI_NODE_PASSWORD", "")
+WORKER_PASSWORD = os.environ.get("YUKI_WORKER_PASSWORD", "")
+if not NODE_PASSWORD or not WORKER_PASSWORD:
+    _missing = [v for v, val in [
+        ("YUKI_NODE_PASSWORD", NODE_PASSWORD),
+        ("YUKI_WORKER_PASSWORD", WORKER_PASSWORD),
+    ] if not val]
+    raise SystemExit(
+        f"Required environment variables not set: {', '.join(_missing)}\n"
+        f"  export YUKI_NODE_PASSWORD=...\n"
+        f"  export YUKI_WORKER_PASSWORD=..."
+    )
 WINDOW_ID = "tyuki-window-1"
 WINDOW_CAP = "10000"
 ASSIGNMENT_STEPS = 32

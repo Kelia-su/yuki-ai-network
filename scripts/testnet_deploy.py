@@ -35,7 +35,27 @@ SRC = ROOT / "src"
 FIXTURES = ROOT / "tests" / "fixtures"
 
 TESTNET_REMOTE = "/srv/yuki-testnet"
-WORKER_PASSWORD = "tyuki-testnet-worker-2026"
+
+# Populated from env at startup — see _load_passwords() called in main()
+NODE_PASSWORD: str = ""
+WORKER_PASSWORD: str = ""
+
+
+def _load_passwords() -> None:
+    """Read YUKI_NODE_PASSWORD and YUKI_WORKER_PASSWORD from the environment."""
+    global NODE_PASSWORD, WORKER_PASSWORD
+    NODE_PASSWORD = os.environ.get("YUKI_NODE_PASSWORD", "")
+    WORKER_PASSWORD = os.environ.get("YUKI_WORKER_PASSWORD", "")
+    missing = [v for v, val in [
+        ("YUKI_NODE_PASSWORD", NODE_PASSWORD),
+        ("YUKI_WORKER_PASSWORD", WORKER_PASSWORD),
+    ] if not val]
+    if missing:
+        raise SystemExit(
+            f"Required environment variables not set: {', '.join(missing)}\n"
+            f"  export YUKI_NODE_PASSWORD=...\n"
+            f"  export YUKI_WORKER_PASSWORD=..."
+        )
 
 # Caddy config snippet — added under yuki.topofcloud.top block
 CADDY_SNIPPET_TMPL = (
@@ -264,7 +284,7 @@ def phase_vps(ssh) -> dict:
         f"PYTHONPATH={td}/src "
         f"PYTHONUTF8=1 PYTHONUNBUFFERED=1 "
         f"OMP_NUM_THREADS=2 "
-        f"YUKI_NODE_PASSWORD=tyuki-testnet-node-2026 "
+        f"YUKI_NODE_PASSWORD={NODE_PASSWORD} "
         f"YUKI_WORKER_PASSWORD={WORKER_PASSWORD} "
         f"YUKI_ALLOW_CPU_TRAINING=1 "
     )
@@ -288,7 +308,7 @@ def phase_vps(ssh) -> dict:
     serve_cmd = (
         f"bash -c 'export PYTHONPATH={td}/src "
         f"PYTHONUTF8=1 PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2 "
-        f"YUKI_NODE_PASSWORD=tyuki-testnet-node-2026 "
+        f"YUKI_NODE_PASSWORD={NODE_PASSWORD} "
         f"YUKI_WORKER_PASSWORD={WORKER_PASSWORD} "
         f"YUKI_ALLOW_CPU_TRAINING=1 "
         f"YUKI_AUDIT_PARALLEL=2; "
@@ -530,7 +550,7 @@ def phase_status(ssh_vps) -> None:
     td = TESTNET_REMOTE
     env = (
         f"PYTHONPATH={td}/src PYTHONUTF8=1 "
-        f"YUKI_NODE_PASSWORD=tyuki-testnet-node-2026 "
+        f"YUKI_NODE_PASSWORD={NODE_PASSWORD} "
         f"YUKI_WORKER_PASSWORD={WORKER_PASSWORD} "
     )
     out, _, _ = _exec(ssh_vps,
@@ -558,6 +578,8 @@ def main():
         "--skip-154", action="store_true", help="Skip worker machine 154"
     )
     args = parser.parse_args()
+
+    _load_passwords()
 
     print("=" * 60)
     print("tYuki Testnet Deployment")

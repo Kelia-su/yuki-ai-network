@@ -29,9 +29,28 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 TESTNET_REMOTE = "/srv/yuki-testnet"
-NODE_PASSWORD = "tyuki-testnet-node-2026"
-WORKER_PASSWORD = "tyuki-testnet-worker-2026"
 WINDOW_ID = "tyuki-window-1"
+
+# Populated from env at startup — see _load_passwords() called in main()
+NODE_PASSWORD: str = ""
+WORKER_PASSWORD: str = ""
+
+
+def _load_passwords() -> None:
+    """Read YUKI_NODE_PASSWORD and YUKI_WORKER_PASSWORD from the environment."""
+    global NODE_PASSWORD, WORKER_PASSWORD
+    NODE_PASSWORD = os.environ.get("YUKI_NODE_PASSWORD", "")
+    WORKER_PASSWORD = os.environ.get("YUKI_WORKER_PASSWORD", "")
+    missing = [v for v, val in [
+        ("YUKI_NODE_PASSWORD", NODE_PASSWORD),
+        ("YUKI_WORKER_PASSWORD", WORKER_PASSWORD),
+    ] if not val]
+    if missing:
+        raise SystemExit(
+            f"Required environment variables not set: {', '.join(missing)}\n"
+            f"  export YUKI_NODE_PASSWORD=...\n"
+            f"  export YUKI_WORKER_PASSWORD=..."
+        )
 APPEAL_DAYS = 7   # advance clock past this many days to clear the appeal window
 CONF_BLOCKS = 4   # required confirmation blocks for finality
 
@@ -109,6 +128,8 @@ def _node_cli(ssh, *args, label: str = "", timeout: int = 120) -> dict | str:
 
 
 def main():
+    _load_passwords()
+
     print("=" * 60)
     print("tYuki Testnet Settlement")
     print("=" * 60)
