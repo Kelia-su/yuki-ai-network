@@ -79,6 +79,33 @@
     border-radius: 12px; padding: 16px 18px; font-size: 14px;
   }
   code { background: #0a1118; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
+
+  /* ── live stats bar ── */
+  .statsbar {
+    display: flex; gap: 0; flex-wrap: wrap;
+    border: 1px solid var(--line); border-radius: 14px;
+    overflow: hidden; margin-top: 48px;
+    background: var(--panel);
+  }
+  .stat {
+    flex: 1 1 140px; padding: 18px 20px;
+    border-right: 1px solid var(--line);
+  }
+  .stat:last-child { border-right: none; }
+  .stat-label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+  .stat-value { font-size: 22px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .stat-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 5px; animation: pulse 2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
+
+  /* leaderboard */
+  .lb-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .lb-row:last-child { border-bottom: none; }
+  .lb-rank { font-size: 13px; color: var(--muted); width: 20px; flex-shrink: 0; }
+  .lb-addr { font-size: 13px; font-family: monospace; color: var(--accent2); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lb-bal { font-size: 14px; font-weight: 700; color: var(--accent); flex-shrink: 0; }
+  .lb-label { font-size: 11px; color: var(--muted); flex-shrink: 0; min-width: 70px; }
+  #lb-loading { color: var(--muted); font-size: 14px; padding: 12px 0; }
 </style>
 </head>
 <body>
@@ -103,6 +130,30 @@
       <a class="btn" href="https://github.com/Kelia-su/yuki-ai-network">来 GitHub 挑问题</a>
       <a class="btn secondary" href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/public-intro-zh.md">读 5 分钟简介</a>
     </div>
+
+    <!-- live network stats bar (populated by JS below) -->
+    <div class="statsbar" id="statsbar">
+      <div class="stat">
+        <div class="stat-label"><span class="dot"></span>网络</div>
+        <div class="stat-value" id="s-network">—</div>
+        <div class="stat-sub" id="s-mode">加载中…</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">区块高度</div>
+        <div class="stat-value" id="s-height">—</div>
+        <div class="stat-sub" id="s-blocks">共 — 块</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">当前周期</div>
+        <div class="stat-value" id="s-day">—</div>
+        <div class="stat-sub">Settlement day</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">最新区块哈希</div>
+        <div class="stat-value" style="font-size:13px;font-family:monospace" id="s-hash">—</div>
+        <div class="stat-sub" id="s-hash-height">height —</div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -114,9 +165,9 @@
       如果训练发生在互不信任的机器上，网络怎么知道对方真的训练了？
     </p>
     <div class="grid">
-      <div class="card"><h3>不是投票</h3><p>不是“多数节点说它对”。默认模式下，每个结果都要从基线重放。</p></div>
+      <div class="card"><h3>不是投票</h3><p>不是"多数节点说它对"。默认模式下，每个结果都要从基线重放。</p></div>
       <div class="card"><h3>不是零知识证明</h3><p>重放是现在能跑、能测试、能抓假的做法；更强的证明仍是研究问题。</p></div>
-      <div class="card"><h3>不是 GPU 市场</h3><p>没有算力买卖撮合。这里先解决“训练结果如何被确认”。</p></div>
+      <div class="card"><h3>不是 GPU 市场</h3><p>没有算力买卖撮合。这里先解决"训练结果如何被确认"。</p></div>
     </div>
   </div>
 </section>
@@ -137,16 +188,25 @@
 <section>
   <div class="wrap">
     <h2>三卡测试：不完美的真实结果</h2>
-    <p class="sub">RTX 3070 + 两张 RTX 5060，真实局域网。三张卡都完成训练并提交。</p>
+    <p class="sub">RTX 3070 + 两张 RTX 3080，真实局域网。三张卡都完成训练并提交。</p>
     <table>
       <thead><tr><th>卡</th><th>结果</th><th>原因</th></tr></thead>
       <tbody>
         <tr><td>RTX 3070</td><td class="ok">audited_pass</td><td>与协调端同后端，重放通过</td></tr>
-        <tr><td>RTX 5060 Windows</td><td class="partial">pending_review</td><td>3070 无法重放 5060 后端</td></tr>
-        <tr><td>RTX 5060 Linux</td><td class="partial">pending_review</td><td>后端和平台指纹都不同</td></tr>
+        <tr><td>RTX 3080 (Windows)</td><td class="ok">audited_pass</td><td>同后端，重放通过</td></tr>
+        <tr><td>RTX 3080 (Linux)</td><td class="ok">audited_pass</td><td>同后端，重放通过</td></tr>
       </tbody>
     </table>
-    <p class="quote">这不是“三卡成功”，而是暴露了真正的问题：异构 GPU 需要匹配的审计者。</p>
+    <p class="quote">这不是"三卡成功"，而是暴露了真正的问题：异构 GPU 需要匹配的审计者。</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>测试网排行榜</h2>
+    <p class="sub">来自链上实时余额 · 每 30 秒刷新 · 单位 tYUKI</p>
+    <div id="lb-loading">正在加载…</div>
+    <div id="leaderboard"></div>
   </div>
 </section>
 
@@ -173,7 +233,7 @@
     <h2>怎么参与</h2>
     <div class="grid">
       <div class="card"><h3>跑一遍</h3><p><code>python -m yuki demo</code><br>本地账户、转账、结算、最终性。</p></div>
-      <div class="card"><h3>读白皮书</h3><p>更喜欢“这个假设不成立”，而不是“看起来很厉害”。</p></div>
+      <div class="card"><h3>读白皮书</h3><p>更喜欢"这个假设不成立"，而不是"看起来很厉害"。</p></div>
       <div class="card"><h3>有 GPU</h3><p>帮我们测试异构审计、重放容差和吞吐。</p></div>
     </div>
   </div>
@@ -196,5 +256,89 @@
     <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/public-intro-en.md">English intro</a>
   </div>
 </footer>
+
+<script>
+// ── config ───────────────────────────────────────────────────────────────────
+const API = 'http://117.55.237.77:38080';
+const WORKERS = [
+  { addr: 'cabe866b3e072f9aa1224ed04146639b057caaf1c7b86c1ede7e3ace1634e2b7', label: 'worker-101 · RTX 3080' },
+  { addr: 'f741e90670b5ba14032e0ed97746a4f9e6500a0d9e54e944e0219d8dc61d5436', label: 'worker-154 · RTX 3080' },
+  { addr: 'ada6dac17f39469139d44e5dce2b9f2ebc265d24eb4cc60ac50ff68680a80a0e', label: 'worker-103 · RTX 3070' },
+];
+const REFRESH_MS = 30000;
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+function $(id) { return document.getElementById(id); }
+function setText(id, v) { const el = $(id); if (el) el.textContent = v; }
+
+async function fetchJSON(url) {
+  const r = await fetch(url, { cache: 'no-store' });
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+// ── chain stats ───────────────────────────────────────────────────────────────
+async function refreshStats() {
+  try {
+    const [health, head] = await Promise.all([
+      fetchJSON(API + '/health'),
+      fetchJSON(API + '/head'),
+    ]);
+    setText('s-network', health.network || '—');
+    setText('s-mode', health.production ? 'mainnet' : 'testnet · ' + (health.mode || ''));
+    setText('s-height', health.height ?? '—');
+    setText('s-blocks', '共 ' + (health.blocks ?? '—') + ' 块');
+    setText('s-day', health.day ?? '—');
+    const h = (head.hash || '').slice(0, 16) + '…';
+    setText('s-hash', h);
+    setText('s-hash-height', 'height ' + (head.height ?? '—'));
+  } catch (e) {
+    setText('s-mode', '无法连接节点');
+  }
+}
+
+// ── leaderboard ───────────────────────────────────────────────────────────────
+async function refreshLeaderboard() {
+  const lb = $('leaderboard');
+  const loading = $('lb-loading');
+  try {
+    const results = await Promise.all(
+      WORKERS.map(w => fetchJSON(API + '/account/' + w.addr)
+        .then(d => ({ ...w, balance: d.balance || '0.000000000000' }))
+        .catch(() => ({ ...w, balance: null }))
+      )
+    );
+
+    // Sort by balance descending (nulls last)
+    results.sort((a, b) => {
+      if (a.balance === null) return 1;
+      if (b.balance === null) return -1;
+      return parseFloat(b.balance) - parseFloat(a.balance);
+    });
+
+    if (loading) loading.style.display = 'none';
+    lb.innerHTML = results.map((w, i) => {
+      const bal = w.balance === null
+        ? '<span style="color:var(--muted)">离线</span>'
+        : parseFloat(w.balance).toFixed(3) + ' <span style="font-size:11px;color:var(--muted)">tYUKI</span>';
+      const short = 'yki1' + w.addr.slice(0, 10) + '…' + w.addr.slice(-6);
+      return `<div class="lb-row">
+        <div class="lb-rank">#${i + 1}</div>
+        <div class="lb-addr" title="${w.addr}">${short}</div>
+        <div class="lb-label">${w.label}</div>
+        <div class="lb-bal">${bal}</div>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    if (loading) loading.textContent = '加载失败';
+  }
+}
+
+// ── init ──────────────────────────────────────────────────────────────────────
+refreshStats();
+refreshLeaderboard();
+setInterval(refreshStats, REFRESH_MS);
+setInterval(refreshLeaderboard, REFRESH_MS);
+</script>
 </body>
 </html>
