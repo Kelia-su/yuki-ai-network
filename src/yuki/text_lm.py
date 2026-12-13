@@ -192,12 +192,21 @@ class TrainingConfig:
     train_fraction: float = 0.8
     val_fraction: float = 0.1
     eval_batch: int = 16
+    # Execution-mode flags (8GB-card path).  Both stay out of the config digest
+    # while at their default False value so checkpoints written before these
+    # fields existed still verify; enabling them changes the digest and with it
+    # the assignment identity, which is required because AMP changes numerics.
+    grad_checkpoint: bool = False
+    amp: bool = False
 
     def __post_init__(self) -> None:
         for name in ("context", "n_layer", "n_head", "d_model", "d_ff", "batch", "eval_batch"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise TextLMError(f"{name} must be a positive integer")
+        for name in ("grad_checkpoint", "amp"):
+            if not isinstance(getattr(self, name), bool):
+                raise TextLMError(f"{name} must be a JSON boolean")
         if self.d_model % self.n_head:
             raise TextLMError("d_model must be divisible by n_head")
         if self.dropout != 0.0:
@@ -253,6 +262,10 @@ class TrainingConfig:
                     kwargs[name] = float(raw)
                 elif name == "precision":
                     kwargs[name] = str(raw)
+                elif name in ("grad_checkpoint", "amp"):
+                    if not isinstance(raw, bool):
+                        raise ValueError(f"{name} must be a JSON boolean (true/false), got {type(raw).__name__}")
+                    kwargs[name] = raw
                 else:  # pragma: no cover - all fields are covered above
                     kwargs[name] = raw
             return cls(**kwargs)
@@ -260,7 +273,16 @@ class TrainingConfig:
             raise TextLMError(f"invalid config: {exc}") from exc
 
     def digest(self) -> str:
-        return _digest("YUKI/v0.1/text-lm/config", _canonical_json(self.to_dict()))
+        # grad_checkpoint and amp are excluded from the digest when at their
+        # default (False) so that checkpoints written before these fields existed
+        # still verify.  Enabling either flag changes the digest intentionally,
+        # because AMP changes the numeric trajectory of training.
+        data = self.to_dict()
+        if not data.get("grad_checkpoint"):
+            data.pop("grad_checkpoint", None)
+        if not data.get("amp"):
+            data.pop("amp", None)
+        return _digest("YUKI/v0.1/text-lm/config", _canonical_json(data))
 
 
 # ---------------------------------------------------------------------------
@@ -363,6 +385,39 @@ def sample_starts(rng: random.Random, length: int, context: int, count: int) -> 
 # ---------------------------------------------------------------------------
 
 _MODEL_CLASS: Any = None
+
+
+def _enable_gradient_checkpointing(model) -> None:
+    """Patch the TransformerEncoder to replay each layer with torch.utils.checkpoint.
+
+    Called once per training run when cfg.grad_checkpoint=True.  Safe to call
+    multiple times (second call is a no-op because the patched forward already
+    uses checkpointing).  Applies only to ByteTransformer; other model classes
+    are silently skipped.
+    """
+    torch = _torch()
+    from torch.utils.checkpoint import checkpoint as _ckpt
+
+    encoder = getattr(model, "encoder", None)
+    if encoder is None or not hasattr(encoder, "layers"):
+        return
+    if getattr(encoder, "_grad_checkpoint_patched", False):
+        return
+
+    def ckpt_forward(src, mask=None, src_key_padding_mask=None, is_causal=None):
+        output = src
+        for layer in encoder.layers:
+            def _make_fn(l):
+                def _fn(x):
+                    return l(x, src_mask=mask, is_causal=False)
+                return _fn
+            output = _ckpt(_make_fn(layer), output, use_reentrant=False)
+        if encoder.norm is not None:
+            output = encoder.norm(output)
+        return output
+
+    encoder.forward = ckpt_forward
+    encoder._grad_checkpoint_patched = True
 
 
 def _model_class():
@@ -614,12 +669,28 @@ def _step_rng(seed: int, step: int) -> random.Random:
 
 
 def run_steps(model, optimizer, tokens, cfg: TrainingConfig, *, start_step: int, steps: int, device):
-    """Run ``steps`` deterministic optimizer updates; return per-step mean loss."""
+    """Run ``steps`` deterministic optimizer updates; return per-step mean loss.
+
+    When ``cfg.grad_checkpoint`` is True, gradient checkpointing is applied to
+    each TransformerEncoderLayer to trade recomputation for VRAM savings (~40%).
+    When ``cfg.amp`` is True, autocast + GradScaler are used (fp16 activations,
+    fp32 master weights); only valid on CUDA with precision='float32'.
+    AMP is silently skipped on CPU (autocast with fp16 is unsupported there).
+    """
     if start_step < 0 or steps < 0:
         raise TextLMError("start_step and steps must be non-negative")
     if steps == 0:
         return []
     torch = _torch()
+    if cfg.amp and str(device) != "cpu" and cfg.precision != "float32":
+        raise TextLMError("amp requires precision='float32'")
+    use_amp = cfg.amp and str(device) != "cpu"
+    if cfg.grad_checkpoint:
+        _enable_gradient_checkpointing(model)
+    try:
+        scaler = torch.amp.GradScaler("cuda") if use_amp else None
+    except TypeError:  # older torch without device arg
+        scaler = torch.cuda.amp.GradScaler() if use_amp else None  # type: ignore[attr-defined]
     mask = causal_mask(cfg.context, device)
     losses: list[float] = []
     model.train()
@@ -629,14 +700,30 @@ def run_steps(model, optimizer, tokens, cfg: TrainingConfig, *, start_step: int,
         starts = sample_starts(rng, len(tokens), cfg.context, cfg.batch)
         inputs, targets = make_batch(tokens, starts, cfg.context, device)
         optimizer.zero_grad(set_to_none=True)
-        logits = model(inputs, mask=mask)
-        loss = torch.nn.functional.cross_entropy(
-            logits.reshape(-1, VOCAB_SIZE), targets.reshape(-1)
-        )
+        if use_amp:
+            try:
+                _autocast = torch.amp.autocast("cuda")
+            except TypeError:  # older torch
+                _autocast = torch.cuda.amp.autocast()  # type: ignore[attr-defined]
+            with _autocast:
+                logits = model(inputs, mask=mask)
+                loss = torch.nn.functional.cross_entropy(
+                    logits.reshape(-1, VOCAB_SIZE), targets.reshape(-1)
+                )
+        else:
+            logits = model(inputs, mask=mask)
+            loss = torch.nn.functional.cross_entropy(
+                logits.reshape(-1, VOCAB_SIZE), targets.reshape(-1)
+            )
         if not bool(torch.isfinite(loss)):
             raise TextLMError(f"non-finite loss at step {step}; lower the learning rate")
-        loss.backward()
-        optimizer.step()
+        if scaler is not None:
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            optimizer.step()
         losses.append(float(loss.detach().cpu()))
     return losses
 
@@ -1383,6 +1470,8 @@ def _cmd_train(args: argparse.Namespace) -> int:
         lr=args.lr,
         seed=args.seed,
         eval_batch=args.eval_batch,
+        grad_checkpoint=bool(getattr(args, "grad_checkpoint", False)),
+        amp=bool(getattr(args, "amp", False)),
     )
     report = train(
         corpus,
@@ -1454,6 +1543,10 @@ def _build_parser() -> argparse.ArgumentParser:
     train_parser.add_argument("--lr", type=float, default=3e-4)
     train_parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     train_parser.add_argument("--eval-batch", type=int, default=16)
+    train_parser.add_argument("--grad-checkpoint", action="store_true",
+                              help="enable gradient checkpointing (saves ~40%% VRAM, slower)")
+    train_parser.add_argument("--amp", action="store_true",
+                              help="enable mixed-precision (fp16 activations, CUDA only)")
     train_parser.add_argument("--overwrite", action="store_true")
     train_parser.set_defaults(func=_cmd_train)
 
