@@ -1973,7 +1973,7 @@
               <div class="kpi-value font-mono">
                 <span id="kpiRewards">18.8000</span><span class="kpi-unit">tYUKI</span>
               </div>
-              <div class="kpi-sub">待结算窗口：<span id="pendingRewardsVal">9.399999999999</span> tYUKI</div>
+              <div class="kpi-sub">待结算窗口：<span id="pendingRewardsVal">0.000000000000</span> tYUKI</div>
             </div>
           </div>
 
@@ -2091,9 +2091,9 @@
             <div class="paper-sticky" style="padding:20px; margin-bottom:20px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px; position:relative;">
               <span class="tape tape-tr"></span>
               <div>
-                <div style="font-weight:900; font-size:1.08rem;">当前结算窗口：<span class="font-mono">window-03</span> (演示窗口 · 接入代理后实时同步)</div>
+                <div style="font-weight:900; font-size:1.08rem;">当前链状态：<span class="font-mono" id="settlementWindowText">待连接</span></div>
                 <div style="font-size:0.84rem; color:var(--ink-soft);">
-                  池子：<code class="font-mono">training</code> · 上限 <strong class="font-mono">10.000000000000 tYUKI</strong> · 12 位小数精度结算
+                  结算窗口由 coordinator 依链上日历确定，如需窗口详情请联系运营方。池子：<code class="font-mono">training</code> · 上限 <strong class="font-mono">10.000000000000 tYUKI</strong> · 12 位小数精度结算
                 </div>
               </div>
               <button class="btn-doodle btn-pink btn-sm" id="claimRewardBtn">模拟领取 confirmed 奖励</button>
@@ -2102,7 +2102,7 @@
             <div class="paper-cream" style="padding:20px;">
               <div class="card-head">
                 <h3 class="card-title">奖励分发流水 (对齐 DB 代理结构)</h3>
-                <span class="font-mono" style="font-size:0.78rem; color:var(--ink-soft);">status: confirmed (可领) / frozen (待终局)</span>
+                <span class="font-mono" style="font-size:0.78rem; color:var(--ink-soft);">status: confirmed (可领) / frozen (待终局) · 展示最近已确认奖励，数据每 30s 刷新</span>
               </div>
               <div class="scrap-table-wrap">
                 <table class="scrap-table">
@@ -2133,7 +2133,7 @@
           <span class="tape tape-tr"></span>
           <div class="card-head">
             <div>
-              <h2 style="font-size:1.45rem; font-weight:900;">区块浏览器 (Block Explorer)</h2>
+              <h2 style="font-size:1.45rem; font-weight:900;">区块浏览器 (Block Explorer) <a href="/explorer.html" style="font-size:0.82rem; font-weight:700; margin-left:8px;">[ 打开独立浏览器 ↗ ]</a></h2>
               <p style="font-size:0.84rem; color:var(--ink-soft);">支持 <code class="font-mono">GET /head</code> 与 <code class="font-mono">GET /block/{height}</code> 按高度检索</p>
             </div>
             <div style="display:flex; gap:6px;">
@@ -2175,7 +2175,7 @@
             <p style="font-size:0.82rem; color:var(--ink-soft); margin-bottom:10px;">查看交易状态 (<code class="font-mono">included / accepted / reverted</code>) 与确认数</p>
 
             <div class="lookup-row">
-              <input class="form-input font-mono" id="txLookupInput" type="text" value="tx_demo_05_abc123" placeholder="输入交易 txid..." />
+              <input class="form-input font-mono" id="txLookupInput" type="text" value="" placeholder="输入交易 txid..." />
               <button class="btn-doodle btn-pink btn-sm" id="queryTxBtn">查回执</button>
             </div>
 

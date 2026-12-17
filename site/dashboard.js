@@ -482,6 +482,12 @@
         document.getElementById("barDay").textContent = "Day " + state.network.day;
         document.getElementById("barChainId").textContent = state.network.chain_id;
         document.getElementById("barHeadHash").textContent = (state.headBlock.hash || "").slice(0, 10) + "...";
+        const swText = document.getElementById("settlementWindowText");
+        if (swText) {
+          swText.textContent = state.apiLive
+            ? `Day ${state.network.day} · Height #${state.network.height}`
+            : "待连接";
+        }
 
         document.getElementById("homeHeightVal").textContent = `#${state.network.height} / ${state.network.blocks} 块`;
         document.getElementById("homeDayVal").textContent = `Day ${state.network.day} · 10 tYUKI`;
@@ -1085,7 +1091,6 @@
       renderLedger();
       renderBlockExplorer();
       document.getElementById("accountLookupResult").innerHTML = '<div style="color:var(--ink-soft);">输入任意 <code class="font-mono">yki1...</code> 或 64 位小写 Hex 地址并点击查询（配置实时 HTTPS 反代后将请求 <code class="font-mono">GET /account/{addr}</code>）。</div>';
-      lookupTransaction("tx_demo_05_abc123");
       updateCalculator();
       startSimulation();
       syncLiveNetworkAndHead(true);

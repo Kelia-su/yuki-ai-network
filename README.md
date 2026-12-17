@@ -153,3 +153,139 @@ yuki-miner-v0.8/
     launch-kit-zh.md     — project overview (Chinese)
     low_vram_pouw.md     — 8GB GPU feasibility report
 ```
+
+---
+
+## Node Operator Guide
+
+This section is for coordinators running a full native node.
+
+### Initialize a node
+
+```bash
+export YUKI_NODE_PASSWORD=your_strong_node_password
+
+python -m yuki.node_cli --data-dir /srv/yuki-node init \
+  --network yuki-testnet \
+  --genesis-utc 2026-01-01T00:00:00+00:00 \
+  --auto-block-interval 10 \
+  --password-env YUKI_NODE_PASSWORD
+```
+
+`--genesis-utc` enables wall-clock mode — settlement days advance automatically from real time. Omit it for manual test-clock mode.
+
+### Serve the node
+
+```bash
+python -m yuki.node_cli --data-dir /srv/yuki-node serve \
+  --text-dispatch \
+  --allow-lan \
+  --lan-token-file lan_token.txt \
+  --password-env YUKI_NODE_PASSWORD
+```
+
+### Admin operations
+
+Use `scripts/testnet_admin.py` for day-to-day node management:
+
+```bash
+python scripts/testnet_admin.py status
+python scripts/testnet_admin.py produce-blocks --count 1
+python scripts/testnet_admin.py seal-window --day 3 --window-id tyuki-window-4
+python scripts/testnet_admin.py resolve-disputes --day 3
+```
+
+Credentials and node paths are read from environment variables — see `scripts/README.md` for the full reference.
+
+### Block Explorer
+
+Live block and account data: **[https://yuki.topofcloud.top/explorer.html](https://yuki.topofcloud.top/explorer.html)**
+
+Dashboard: **[https://yuki.topofcloud.top/](https://yuki.topofcloud.top/)**
+
+---
+
+## 节点运营指南（中文）
+
+本节适用于运营完整 native 节点的协调者。
+
+### 初始化节点
+
+```bash
+export YUKI_NODE_PASSWORD=你的节点密码
+
+python -m yuki.node_cli --data-dir /srv/yuki-node init \
+  --network yuki-testnet \
+  --genesis-utc 2026-01-01T00:00:00+00:00 \
+  --auto-block-interval 10 \
+  --password-env YUKI_NODE_PASSWORD
+```
+
+`--genesis-utc` 启用真实时钟模式，结算日随系统时间自动推进。省略则使用手动测试时钟。
+
+### 启动节点服务
+
+```bash
+python -m yuki.node_cli --data-dir /srv/yuki-node serve \
+  --text-dispatch \
+  --allow-lan \
+  --lan-token-file lan_token.txt \
+  --password-env YUKI_NODE_PASSWORD
+```
+
+### 日常管理
+
+使用 `scripts/testnet_admin.py` 进行节点日常操作：
+
+```bash
+python scripts/testnet_admin.py status
+python scripts/testnet_admin.py produce-blocks --count 1
+python scripts/testnet_admin.py seal-window --day 3 --window-id tyuki-window-4
+python scripts/testnet_admin.py resolve-disputes --day 3
+```
+
+凭据和节点路径均通过环境变量读取，详见 `scripts/README.md`。
+
+### 区块浏览器
+
+实时区块与账户查询：**[https://yuki.topofcloud.top/explorer.html](https://yuki.topofcloud.top/explorer.html)**
+
+监控台：**[https://yuki.topofcloud.top/](https://yuki.topofcloud.top/)**
+
+---
+
+## 矿工快速上手（中文）
+
+**第一步 — 安装依赖**
+```bash
+pip install -r requirements.txt
+# GPU 训练（可选）
+pip install torch --index-url https://download.pytorch.org/whl/cu121
+```
+
+**第二步 — 创建钱包**
+```bash
+# Windows
+set YUKI_WALLET_PASSWORD=你的钱包密码
+python scripts/init_wallet.py --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
+
+# Linux / macOS
+export YUKI_WALLET_PASSWORD=你的钱包密码
+python scripts/init_wallet.py --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
+```
+保存打印的地址，注册时需要用到。
+
+**第三步 — 启动挖矿**
+```bash
+python scripts/start_miner.py \
+  --url http://COORDINATOR_IP:PORT \
+  --wallet wallet.yukibak \
+  --password-env YUKI_WALLET_PASSWORD \
+  --workdir ./work \
+  --allow-lan \
+  --lan-token-file lan_token.txt
+```
+
+更多参数说明请运行 `python scripts/start_miner.py --help`。
+
+钱包文件和密码请妥善保管，丢失后无法找回。

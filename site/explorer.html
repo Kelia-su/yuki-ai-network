@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Yuki Testnet — Block Explorer</title>
+<style>
+  :root {
+    --bg: #f7f3ea; --ink: #2d2a26; --ink-soft: #7a736a;
+    --green: #3a7d44; --pink: #d46a9e; --cream: #fffaf0;
+    --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Segoe UI", "PingFang SC", sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; padding:18px 22px; border-bottom:2px dashed #d8cfc0; }
+  header h1 { font-size:1.3rem; margin:0; }
+  .lang-btn { background:none; border:1.5px solid var(--ink); border-radius:10px; padding:4px 12px; font-weight:800; cursor:pointer; }
+  main { max-width:1080px; margin:0 auto; padding:20px 18px 60px; }
+  .card { background:var(--cream); border:1.5px solid #e2d8c6; border-radius:14px; padding:18px; margin-bottom:20px; box-shadow:2px 3px 0 rgba(0,0,0,0.05); }
+  .card h2 { font-size:1.05rem; margin:0 0 10px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px; }
+  input[type=text], input[type=number] { flex:1; min-width:240px; padding:9px 12px; border:1.5px solid #cfc4b2; border-radius:10px; font-family:var(--mono); font-size:0.86rem; background:#fff; }
+  button.act { background:var(--pink); color:#fff; border:none; border-radius:10px; padding:9px 16px; font-weight:800; cursor:pointer; }
+  button.act.alt { background:#efe6d6; color:var(--ink); }
+  .kv { display:grid; grid-template-columns: max(140px, 30%) 1fr; gap:6px 12px; font-size:0.84rem; }
+  .kv .k { color:var(--ink-soft); font-weight:700; word-break:break-all; }
+  .kv .v { font-family:var(--mono); word-break:break-all; }
+  table { width:100%; border-collapse:collapse; font-size:0.82rem; }
+  th, td { text-align:left; padding:8px 8px; border-bottom:1px dashed #e2d8c6; vertical-align:top; }
+  th { color:var(--ink-soft); font-size:0.76rem; text-transform:uppercase; letter-spacing:0.04em; }
+  td.mono, th.mono { font-family:var(--mono); }
+  .hashchip { cursor:pointer; color:#4a6fa5; text-decoration:underline dotted; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:8px; font-size:0.72rem; font-weight:800; }
+  .badge.live { background:#e2f2e4; color:var(--green); }
+  .badge.off { background:#f6e2e8; color:#a33; }
+  .note { color:var(--ink-soft); font-size:0.8rem; }
+  .backlink { color:#4a6fa5; text-decoration:none; font-weight:700; }
+  #status-line { font-size:0.82rem; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <a class="backlink" href="/index.html">← Dashboard</a>
+    <h1><span data-en="Yuki Testnet — Block Explorer" data-zh="Yuki 测试网 — 区块浏览器">Yuki Testnet — Block Explorer</span></h1>
+  </div>
+  <div class="row" style="margin:0;">
+    <span id="headInfo" class="badge off">…</span>
+    <button class="lang-btn" id="langBtn">中/EN</button>
+  </div>
+</header>
+<main>
+  <div class="card">
+    <h2 data-en="Chain Head" data-zh="链头状态">Chain Head</h2>
+    <div class="kv">
+      <div class="k" data-en="Height" data-zh="高度">Height</div><div class="v" id="headHeight">—</div>
+      <div class="k" data-en="Head Hash" data-zh="最新哈希">Head Hash</div><div class="v" id="headHash">—</div>
+      <div class="k" data-en="Network" data-zh="网络">Network</div><div class="v" id="headNetwork">—</div>
+      <div class="k" data-en="Day" data-zh="结算日">Day</div><div class="v" id="headDay">—</div>
+      <div class="k" data-en="API Base" data-zh="API 地址">API Base</div><div class="v" id="headApi">—</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 data-en="Recent Blocks (latest 20)" data-zh="最新区块（最近 20 块）">Recent Blocks (latest 20)</h2>
+    <p class="note" data-en="Hash is truncated; click to copy the full hash." data-zh="哈希已截断显示，点击可复制完整哈希。">Hash is truncated; click to copy the full hash.</p>
+    <div style="overflow-x:auto;">
+    <table>
+      <thead><tr>
+        <th data-en="Height" data-zh="高度">Height</th>
+        <th data-en="Hash" data-zh="哈希">Hash</th>
+        <th data-en="Txs" data-zh="交易数">Txs</th>
+        <th data-en="Rewards" data-zh="奖励数">Rewards</th>
+        <th data-en="Version" data-zh="版本">Version</th>
+      </tr></thead>
+      <tbody id="blocksBody"><tr><td colspan="5" class="note" data-en="Loading…" data-zh="加载中…">Loading…</td></tr></tbody>
+    </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 data-en="Block Lookup" data-zh="区块查询">Block Lookup</h2>
+    <div class="row">
+      <input id="blockInput" type="number" min="0" placeholder="e.g. 24" />
+      <button class="act" id="blockBtn" data-en="Query Block" data-zh="查询区块">Query Block</button>
+    </div>
+    <div class="kv" id="blockResult"><div class="k">—</div><div class="v note" data-en="Enter a height above." data-zh="请在上方输入区块高度。">Enter a height above.</div></div>
+  </div>
+
+  <div class="card">
+    <h2 data-en="Account Lookup" data-zh="账户查询">Account Lookup</h2>
+    <div class="row">
+      <input id="acctInput" type="text" placeholder="yki1… or 64-char lowercase hex" />
+      <button class="act alt" id="acctBtn" data-en="Query Account" data-zh="查询账户">Query Account</button>
+    </div>
+    <div class="kv" id="acctResult"><div class="k">—</div><div class="v note" data-en="Enter an address above." data-zh="请在上方输入地址。">Enter an address above.</div></div>
+  </div>
+
+  <p id="status-line" class="note" data-en="Auto-refreshes every 15 s." data-zh="每 15 秒自动刷新。">Auto-refreshes every 15 s.</p>
+</main>
+<script src="explorer.js"></script>
+</body>
+</html>
