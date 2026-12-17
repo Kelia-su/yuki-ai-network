@@ -143,8 +143,10 @@ class ConsensusNode:
             if set(self.validator_public_keys) != set(self.chain.params.validators):
                 raise NodeError("validator_public_keys do not match validator set")
         if self.store_path is not None:
-            self._vote_journal = SqliteVoteJournal(
-                str(self.store_path) + ".votes.sqlite")
+            # Same SQLite file as ConsensusStore: a crash can no longer leave
+            # the vote journal and the committed-block store disagreeing across
+            # two separate database files (split-brain on recovery).
+            self._vote_journal = SqliteVoteJournal(str(self.store_path))
         self._engine = BFTEngine(
             chain_id=self.chain.params.chain_id,
             validators=self.chain.params.validators,
@@ -526,11 +528,22 @@ class ConsensusNode:
             sender, "0" * 64)
 
     async def _timeout_loop(self) -> None:
+        last_round: tuple[int, int] | None = None
         while not self._stopping:
             await asyncio.sleep(float(self.round_timeout))
             if self._stopping:
                 return
             async with self._lock:
+                current = (self._engine.height, self._engine.round)
+                if current != last_round:
+                    # The round changed since the previous tick (commit,
+                    # quorum round-change or a peer's ROUND_CHANGE we
+                    # followed).  Restart the timer for the new round instead
+                    # of firing an immediate stale ROUND_CHANGE: without this
+                    # reset, elapsed time is counted across round boundaries
+                    # and the timeout fires early for rounds that just began.
+                    last_round = current
+                    continue
                 if self.chain.head.header.height >= self._engine.height:
                     continue
                 if self._engine.committed:
@@ -541,9 +554,17 @@ class ConsensusNode:
                         round=self._engine.round + 1)
                 except BFTError:
                     continue
+                # A commit or a quorum round-change can jump many rounds at
+                # once.  Drop vote buckets for the rounds we skipped so stale
+                # votes can never satisfy a future round's threshold.
+                advanced = self._engine.round
+                self._round_change_votes = {
+                    r: bucket for r, bucket in self._round_change_votes.items()
+                    if r >= advanced}
                 self._persist_state()
                 height = self._engine.height
                 round_no = self._engine.round
+                last_round = (height, round_no)
             await self._broadcast({
                 "type": "ROUND_CHANGE", "height": height, "round": round_no,
                 "sender": self.node_id,
@@ -563,6 +584,9 @@ class ConsensusNode:
             # H4 fix: bucket by exact round so only votes for the same round
             # count toward the threshold.  The old flat dict[str,int] with
             # `value >= round_no` mixed votes from different rounds.
+            # Large-jump fix: a quorum for round N > current+1 is valid; drop
+            # buckets for all skipped rounds after the jump to prevent stale
+            # vote counts from leaking into future rounds.
             bucket = self._round_change_votes.setdefault(round_no, set())
             bucket.add(sender)
             if len(bucket) < threshold:
@@ -571,7 +595,9 @@ class ConsensusNode:
                 self._engine.start_round(height=height, round=round_no)
             except BFTError:
                 return
-            self._round_change_votes.clear()
+            # Drop buckets for rounds we skipped, keep only round_no and above.
+            self._round_change_votes = {
+                r: b for r, b in self._round_change_votes.items() if r >= round_no}
             self._persist_state()
         if self._engine.proposer() == self.node_id:
             await self._propose_current()

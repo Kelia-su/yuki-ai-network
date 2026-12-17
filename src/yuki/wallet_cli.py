@@ -133,7 +133,13 @@ def cmd_send(args: argparse.Namespace) -> int:
 
 
 def cmd_restore(args: argparse.Namespace) -> int:
-    seed = parse_recovery_code(args.code)
+    # Read the recovery code from stdin when --code is omitted or is the
+    # sentinel "-", so it never appears in ps aux / /proc/<pid>/cmdline.
+    if not args.code or args.code == "-":
+        code_str = getpass.getpass("recovery code: ")
+    else:
+        code_str = args.code
+    seed = parse_recovery_code(code_str)
     wallet = save_keystore(
         Path(args.keystore), seed, _password(args), account=args.name, params=_fast_params(args)
     )
@@ -398,7 +404,8 @@ def register(subparsers) -> None:
 
     restore = wallet_sub.add_parser("restore", help="rebuild a keystore from a recovery code")
     common(restore)
-    restore.add_argument("--code", required=True)
+    restore.add_argument("--code", default=None,
+                         help="recovery code (omit or pass '-' to read from stdin via getpass)")
     restore.add_argument("--name", default="default")
     restore.set_defaults(func=cmd_restore)
 

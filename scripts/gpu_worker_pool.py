@@ -960,6 +960,15 @@ def _run_real_job(job: Mapping[str, Any], *,
         # The artifact copy is authoritative; a leftover scratch file is
         # harmless and must not fail an otherwise valid job.
         pass
+    # Remove the work_dir scratch tree (checkpoints, intermediate tensors)
+    # produced by run_worker_segment.  Without this cleanup the work/ subtree
+    # accumulates one result.pt-sized directory per job, filling disk on
+    # long-running pools.
+    try:
+        import shutil as _shutil
+        _shutil.rmtree(work_dir, ignore_errors=True)
+    except Exception:  # pragma: no cover - defensive, never raised by rmtree
+        pass
 
     losses = [float(loss) for loss in segment.losses]
     if not all(math.isfinite(loss) for loss in losses):
@@ -1934,6 +1943,9 @@ def run_pool(args: argparse.Namespace) -> dict[str, Any]:
             if process.is_alive():
                 process.terminate()
                 process.join(timeout=5.0)
+                if process.is_alive():
+                    process.kill()  # SIGKILL: SIGTERM alone may not stop a GPU-locked worker
+                    process.join(timeout=2.0)
                 raise PoolRunError(
                     f"worker process {process.name} did not exit after "
                     "reporting its shard")
@@ -1953,6 +1965,9 @@ def run_pool(args: argparse.Namespace) -> dict[str, Any]:
             if process.is_alive():
                 process.terminate()
                 process.join(timeout=5.0)
+                if process.is_alive():
+                    process.kill()  # SIGKILL escalation for GPU-locked processes
+                    process.join(timeout=2.0)
         for job_queue in job_queues:
             try:
                 job_queue.cancel_join_thread()

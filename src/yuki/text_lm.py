@@ -603,7 +603,11 @@ def backend_fingerprint(device: str | None = "cpu") -> dict:
         "capability": None,
     }
     if name.startswith("cuda"):
-        props = torch.cuda.get_device_properties(0)
+        # Use the device index from the resolved device object, not a
+        # hardcoded 0 — on a multi-GPU host this would fingerprint the
+        # wrong card when the worker is assigned a device other than cuda:0.
+        device_index = resolved.index if resolved.index is not None else 0
+        props = torch.cuda.get_device_properties(device_index)
         info.update(
             device_name=str(props.name),
             capability=f"{props.major}.{props.minor}",

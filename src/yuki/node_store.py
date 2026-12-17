@@ -488,7 +488,13 @@ class NodeStore:
                 "could not disable WAL; the node refuses network/WAL operation"
             )
         self._conn.execute("PRAGMA synchronous = FULL")
-        self._conn.executescript(SCHEMA)
+        # executescript() issues an implicit COMMIT before running, which
+        # would break the caller's transaction boundary; run each schema
+        # statement individually so they participate in one transaction.
+        for stmt in [s.strip() for s in SCHEMA.split(";") if s.strip()]:
+            if stmt.startswith("SCHEMA"):
+                continue
+            self._conn.execute(stmt)
         # Migrations may rebuild a parent table, which SQLite refuses with foreign
         # keys enforced even when the check is deferred - the dropped parent leaves a
         # violation that cannot be re-evaluated.  Enforcement is off for the schema
@@ -873,8 +879,10 @@ class NodeStore:
             conn.execute("DROP TABLE works")
             conn.execute("ALTER TABLE works_rebuild RENAME TO works")
             conn.execute("CREATE INDEX IF NOT EXISTS ix_works_task ON works(task_id)")
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS replica_groups (
+        # executescript() implicitly commits the surrounding transaction;
+        # run each statement individually to keep migrations atomic.
+        for stmt in [
+            """CREATE TABLE IF NOT EXISTS replica_groups (
                 coordinate_digest TEXT PRIMARY KEY,
                 steps INTEGER NOT NULL,
                 slot_count INTEGER NOT NULL,
@@ -883,8 +891,8 @@ class NodeStore:
                 created_height INTEGER NOT NULL,
                 settlement_day INTEGER NOT NULL,
                 window_id TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS replica_slots (
+            )""",
+            """CREATE TABLE IF NOT EXISTS replica_slots (
                 coordinate_digest TEXT NOT NULL REFERENCES replica_groups(coordinate_digest),
                 slot INTEGER NOT NULL,
                 account BLOB NOT NULL,
@@ -896,8 +904,9 @@ class NodeStore:
                 status TEXT NOT NULL CHECK (status IN ('committed', 'revealed', 'accepted', 'outlier', 'missed')),
                 PRIMARY KEY (coordinate_digest, slot),
                 UNIQUE (coordinate_digest, account)
-            );
-        """)
+            )""",
+        ]:
+            conn.execute(stmt)
 
     @staticmethod
     def _migrate_to_17(conn: sqlite3.Connection) -> None:
@@ -940,17 +949,15 @@ class NodeStore:
     @staticmethod
     def _migrate_to_19(conn: sqlite3.Connection) -> None:
         """Version 19: group-level challenge records."""
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS replica_challenges (
-                coordinate_digest TEXT NOT NULL REFERENCES replica_groups(coordinate_digest),
-                challenger BLOB NOT NULL,
-                reason TEXT NOT NULL,
-                status TEXT NOT NULL CHECK (status IN ('pending', 'rejected', 'upheld')),
-                created_height INTEGER NOT NULL,
-                resolved_height INTEGER,
-                PRIMARY KEY (coordinate_digest, challenger)
-            );
-        """)
+        conn.execute("""CREATE TABLE IF NOT EXISTS replica_challenges (
+            coordinate_digest TEXT NOT NULL REFERENCES replica_groups(coordinate_digest),
+            challenger BLOB NOT NULL,
+            reason TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'rejected', 'upheld')),
+            created_height INTEGER NOT NULL,
+            resolved_height INTEGER,
+            PRIMARY KEY (coordinate_digest, challenger)
+        )""")
 
     @staticmethod
     def _migrate_to_20(conn: sqlite3.Connection) -> None:
@@ -1007,55 +1014,49 @@ class NodeStore:
     @staticmethod
     def _migrate_to_25(conn: sqlite3.Connection) -> None:
         """Version 25: persistent replica worker enrollment."""
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS replica_workers (
-                account BLOB PRIMARY KEY,
-                worker_public_key BLOB NOT NULL,
-                backend_hash TEXT NOT NULL,
-                enrolled_height INTEGER NOT NULL,
-                active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
-            );
-        """)
+        conn.execute("""CREATE TABLE IF NOT EXISTS replica_workers (
+            account BLOB PRIMARY KEY,
+            worker_public_key BLOB NOT NULL,
+            backend_hash TEXT NOT NULL,
+            enrolled_height INTEGER NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+        )""")
 
     @staticmethod
     def _migrate_to_26(conn: sqlite3.Connection) -> None:
         """Version 26: bind an assignment digest to one coordinate."""
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS replica_assignments (
-                assignment_digest TEXT PRIMARY KEY,
-                coordinate_digest TEXT NOT NULL UNIQUE,
-                account BLOB NOT NULL,
-                steps INTEGER NOT NULL,
-                work_units TEXT NOT NULL,
-                bound_height INTEGER NOT NULL
-            );
-        """)
+        conn.execute("""CREATE TABLE IF NOT EXISTS replica_assignments (
+            assignment_digest TEXT PRIMARY KEY,
+            coordinate_digest TEXT NOT NULL UNIQUE,
+            account BLOB NOT NULL,
+            steps INTEGER NOT NULL,
+            work_units TEXT NOT NULL,
+            bound_height INTEGER NOT NULL
+        )""")
 
     @staticmethod
     def _migrate_to_27(conn: sqlite3.Connection) -> None:
         """Version 27: signed replica assignment envelopes."""
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS replica_assignment_envelopes (
-                assignment_id TEXT PRIMARY KEY,
-                work_key TEXT NOT NULL UNIQUE,
-                coordinate_digest TEXT NOT NULL UNIQUE,
-                requester BLOB NOT NULL,
-                account BLOB NOT NULL,
-                steps INTEGER NOT NULL,
-                work_units TEXT NOT NULL,
-                config_digest TEXT NOT NULL,
-                corpus_sha256 TEXT NOT NULL,
-                baseline_digest TEXT NOT NULL,
-                layout_digest TEXT NOT NULL,
-                expires_height INTEGER NOT NULL,
-                nonce INTEGER NOT NULL,
-                signature BLOB NOT NULL,
-                status TEXT NOT NULL DEFAULT 'issued'
-                    CHECK (status IN ('issued', 'active', 'settled', 'expired')),
-                created_height INTEGER NOT NULL,
-                settled_height INTEGER
-            );
-        """)
+        conn.execute("""CREATE TABLE IF NOT EXISTS replica_assignment_envelopes (
+            assignment_id TEXT PRIMARY KEY,
+            work_key TEXT NOT NULL UNIQUE,
+            coordinate_digest TEXT NOT NULL UNIQUE,
+            requester BLOB NOT NULL,
+            account BLOB NOT NULL,
+            steps INTEGER NOT NULL,
+            work_units TEXT NOT NULL,
+            config_digest TEXT NOT NULL,
+            corpus_sha256 TEXT NOT NULL,
+            baseline_digest TEXT NOT NULL,
+            layout_digest TEXT NOT NULL,
+            expires_height INTEGER NOT NULL,
+            nonce INTEGER NOT NULL,
+            signature BLOB NOT NULL,
+            status TEXT NOT NULL DEFAULT 'issued'
+                CHECK (status IN ('issued', 'active', 'settled', 'expired')),
+            created_height INTEGER NOT NULL,
+            settled_height INTEGER
+        )""")
 
     @staticmethod
     def _migrate_to_28(conn: sqlite3.Connection) -> None:
@@ -1071,34 +1072,30 @@ class NodeStore:
     @staticmethod
     def _migrate_to_29(conn: sqlite3.Connection) -> None:
         """Version 29: content-addressed replica evidence blobs."""
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS replica_evidence (
-                evidence_digest TEXT PRIMARY KEY,
-                body BLOB NOT NULL,
-                stored_height INTEGER NOT NULL
-            );
-        """)
+        conn.execute("""CREATE TABLE IF NOT EXISTS replica_evidence (
+            evidence_digest TEXT PRIMARY KEY,
+            body BLOB NOT NULL,
+            stored_height INTEGER NOT NULL
+        )""")
 
     @staticmethod
     def _migrate_to_30(conn: sqlite3.Connection) -> None:
         """Version 30: signed referee attestations."""
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS replica_referee_attestations (
-                attestation_id TEXT PRIMARY KEY,
-                coordinate_digest TEXT NOT NULL,
-                slot INTEGER NOT NULL,
-                evidence_digest TEXT NOT NULL,
-                checkpoint_sha256 TEXT NOT NULL,
-                result_digest TEXT NOT NULL,
-                passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
-                replay_digest TEXT NOT NULL,
-                referee BLOB NOT NULL,
-                referee_public_key BLOB NOT NULL,
-                signature BLOB NOT NULL,
-                created_height INTEGER NOT NULL,
-                UNIQUE (coordinate_digest, slot, referee)
-            );
-        """)
+        conn.execute("""CREATE TABLE IF NOT EXISTS replica_referee_attestations (
+            attestation_id TEXT PRIMARY KEY,
+            coordinate_digest TEXT NOT NULL,
+            slot INTEGER NOT NULL,
+            evidence_digest TEXT NOT NULL,
+            checkpoint_sha256 TEXT NOT NULL,
+            result_digest TEXT NOT NULL,
+            passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
+            replay_digest TEXT NOT NULL,
+            referee BLOB NOT NULL,
+            referee_public_key BLOB NOT NULL,
+            signature BLOB NOT NULL,
+            created_height INTEGER NOT NULL,
+            UNIQUE (coordinate_digest, slot, referee)
+        )""")
 
     @staticmethod
     def _migrate_to_31(conn: sqlite3.Connection) -> None:
@@ -1148,15 +1145,13 @@ class NodeStore:
     @staticmethod
     def _migrate_to_35(conn: sqlite3.Connection) -> None:
         """Version 35: signed external spot-check beacons."""
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS replica_beacons (
-                height INTEGER PRIMARY KEY,
-                value BLOB NOT NULL,
-                public_key BLOB NOT NULL,
-                signature BLOB NOT NULL,
-                created_height INTEGER NOT NULL
-            );
-        """)
+        conn.execute("""CREATE TABLE IF NOT EXISTS replica_beacons (
+            height INTEGER PRIMARY KEY,
+            value BLOB NOT NULL,
+            public_key BLOB NOT NULL,
+            signature BLOB NOT NULL,
+            created_height INTEGER NOT NULL
+        )""")
 
     @staticmethod
     def _migrate_to_36(conn: sqlite3.Connection) -> None:

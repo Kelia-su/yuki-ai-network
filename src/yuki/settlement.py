@@ -516,6 +516,10 @@ class SettlementEngine:
 
         work_total = user_total + surcharge_total
         base_share = Decimal("1") - self.fee_rate - self.audit_rate
+        # founder_rate defaults to zero (units.ZERO) when no founder account
+        # is configured — this is intentional, not a bug.  The SettlementEngine
+        # constructor requires founder_rate <= fee_rate so the treasury still
+        # gets the full fee share and the total issuance is never incorrect.
         treasury_rate = self.fee_rate - self.founder_rate
         if work_total > units.ZERO:
             treasury = units.floor8(work_total * treasury_rate / base_share)

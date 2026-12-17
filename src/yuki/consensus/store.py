@@ -21,25 +21,25 @@ class ConsensusStore:
         self._conn = sqlite3.connect(str(self.path))
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.executescript("""
-            CREATE TABLE IF NOT EXISTS consensus_blocks(
+        for stmt in [
+            """CREATE TABLE IF NOT EXISTS consensus_blocks(
                 height INTEGER PRIMARY KEY,
                 hash TEXT NOT NULL,
                 block_json TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS consensus_certificates(
+            )""",
+            """CREATE TABLE IF NOT EXISTS consensus_certificates(
                 height INTEGER PRIMARY KEY,
                 certificate_json TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS consensus_state(
+            )""",
+            """CREATE TABLE IF NOT EXISTS consensus_state(
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 height INTEGER NOT NULL,
                 round INTEGER NOT NULL,
                 committed INTEGER NOT NULL,
                 proposal_hash TEXT,
                 engine_json TEXT
-            );
-            CREATE TABLE IF NOT EXISTS consensus_votes(
+            )""",
+            """CREATE TABLE IF NOT EXISTS consensus_votes(
                 height INTEGER NOT NULL,
                 round INTEGER NOT NULL,
                 phase TEXT NOT NULL,
@@ -47,8 +47,9 @@ class ConsensusStore:
                 block_hash TEXT NOT NULL,
                 signature TEXT NOT NULL,
                 PRIMARY KEY (height, round, phase, validator)
-            );
-        """)
+            )""",
+        ]:
+            self._conn.execute(stmt)
         columns = {row[1] for row in self._conn.execute(
             "PRAGMA table_info(consensus_state)").fetchall()}
         if "engine_json" not in columns:

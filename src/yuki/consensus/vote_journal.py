@@ -11,11 +11,17 @@ class VoteJournalError(RuntimeError):
 
 
 class SqliteVoteJournal:
-    """Durable unique vote record keyed by (height, round, phase, validator)."""
+    """Durable unique vote record keyed by (height, round, phase, validator).
+
+    The journal is expected to share the operator's chosen SQLite file with
+    :class:`yuki.consensus.store.ConsensusStore`, so a single crash cannot
+    diverge votes from committed blocks across two database files.
+    """
 
     def __init__(self, path: str | Path) -> None:
         self.path = str(path)
         self._conn = sqlite3.connect(self.path, isolation_level=None)
+        self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=FULL")
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS bft_votes("

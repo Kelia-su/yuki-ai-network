@@ -2478,8 +2478,10 @@ class NativeNode:
             stored_rate = group["spot_check_rate"]
             if production and stored_rate is not None:
                 effective_rate = float(stored_rate)
-                if (effective_rate == 0.0
-                        or effective_rate < replica_protocol.MIN_REPLICA_SPOT_CHECK_RATE):
+                # Enforce protocol minimum: a stored zero or sub-minimum rate
+                # (which IS NULL passes through as None and is handled above)
+                # would bypass spot-checking for the group.
+                if effective_rate < replica_protocol.MIN_REPLICA_SPOT_CHECK_RATE:
                     raise NativeNodeError(
                         "stored spot-check rate is below the production minimum")
             else:
@@ -3648,7 +3650,7 @@ class NativeNode:
             "shard": 0,
             "step_start": assignment.start_step,
             "step_end": assignment.end_step - 1,
-            "base_digest": base_digest,
+            "base_digest": base_digest.hex(),  # TEXT column, not BLOB
             "units_per_step": assignment.targets_per_step,
             "assignment_key": assignment_key,
             "work_id": f"wu-{assignment_key}",
@@ -4889,7 +4891,7 @@ class NativeNode:
                 "height": int(state["height"]),
                 "day": int(state["current_day"]),
                 "clock_mode": self.clock_mode,
-                "manual_clock": True,
+                "manual_clock": self.clock_is_manual,
                 "producer": self.producer_public,
                 "state_commitment": self.state_commitment(),
                 **counts,
@@ -4921,7 +4923,7 @@ class NativeNode:
                 "height": height,
                 "day": int(state["current_day"]),
                 "clock_mode": self.clock_mode,
-                "manual_clock": True,
+                "manual_clock": self.clock_is_manual,
                 "producer": self.producer_public,
                 "blocks": height + 1,
             }
