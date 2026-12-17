@@ -828,7 +828,8 @@ def cmd_serve(args) -> int:
                 text_dispatch_module = _text_dispatch_module()
 
                 coordinator = text_dispatch_module.TextCoordinator(
-                    node, cfg.data_dir / "text-dispatch"
+                    node, cfg.data_dir / "text-dispatch",
+                    object_store_url=getattr(args, "object_store_url", None),
                 )
                 server = text_dispatch_module.make_server(
                     coordinator, host=host, port=port, allow_lan=args.allow_lan,
@@ -1117,6 +1118,16 @@ def build_parser() -> argparse.ArgumentParser:
                        help="PEM private key for --tls-cert")
     serve.add_argument("--host", default=None)
     serve.add_argument("--port", type=int, default=None)
+    serve.add_argument(
+        "--object-store-url",
+        default=None,
+        help=(
+            "optional external object store base URL (e.g. an S3/R2 bucket or "
+            "plain HTTP file server). When set, task payloads are uploaded "
+            "there by content hash and /text-input redirects miners to it, "
+            "offloading bulk download bandwidth from this coordinator"
+        ),
+    )
     serve.add_argument(
         "--text-dispatch",
         action="store_true",

@@ -62,6 +62,14 @@ import numpy as np
 MAGIC = b"YUKIDLTA"
 CODEC_VERSION = 1
 
+# Outer zlib compression prefix (2 magic bytes that cannot appear at the
+# start of an uncompressed delta blob, since YUKIDLTA starts with 0x59).
+# When encode_delta_topk produces a blob that is smaller after zlib level-6
+# compression, the compressed form is stored with this prefix prepended.
+# decode_delta_topk detects the prefix and decompresses before parsing,
+# remaining fully backward compatible with uncompressed blobs.
+_ZLIB_PREFIX = b"\x1f\x9c"
+
 _DTYPE_FP32 = 0
 _DTYPE_INT8_SCALED = 1
 
@@ -221,14 +229,25 @@ def encode_delta_topk(
 
     body = b"".join(parts)
     crc = zlib.crc32(body) & 0xFFFFFFFF
-    return body + struct.pack("<I", crc)
+    raw = body + struct.pack("<I", crc)
+    # Apply outer zlib compression when it reduces size (sparse integer data
+    # typically compresses 3-5× at level 6; dense fp32 blobs may not).
+    compressed = _ZLIB_PREFIX + zlib.compress(raw, level=6)
+    return compressed if len(compressed) < len(raw) else raw
 
 
 def decode_delta_topk(blob: bytes) -> dict[str, np.ndarray]:
     """Decode a top-k codec blob back to a full (sparse) delta dict.
 
-    Dropped elements are zero.  Raises ``DeltaCodecError`` on any malformed input.
+    Accepts both uncompressed blobs (starting with MAGIC) and zlib-compressed
+    blobs (starting with _ZLIB_PREFIX).  Dropped elements are zero.
+    Raises ``DeltaCodecError`` on any malformed input.
     """
+    if blob[:2] == _ZLIB_PREFIX:
+        try:
+            blob = zlib.decompress(blob[2:])
+        except zlib.error as exc:
+            raise DeltaCodecError(f"zlib decompression failed: {exc}") from exc
     if len(blob) < len(MAGIC) + 12:
         raise DeltaCodecError("blob too short to be a valid codec blob")
     if not blob.startswith(MAGIC):

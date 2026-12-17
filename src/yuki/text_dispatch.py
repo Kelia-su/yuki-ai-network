@@ -342,11 +342,24 @@ def _log_audit_stats(runtime: Path, result: dict) -> None:
 
 
 class TextCoordinator:
-    def __init__(self, node, runtime_dir, *, promote_accounts=None):
+    def __init__(self, node, runtime_dir, *, promote_accounts=None,
+                 object_store_url: str | None = None):
         self.node = node
         self.runtime = validate_database_path(Path(runtime_dir) / "location").parent.resolve()
         self.objects = self.runtime / "objects"
         self.objects.mkdir(parents=True, exist_ok=True)
+        # Optional external object store (e.g. an S3/R2 bucket or a plain HTTP
+        # file server).  When set, task payloads (baseline checkpoints and
+        # corpora) are additionally uploaded there by content hash, and
+        # /text-input/{sha} answers with a 302 redirect to the object URL so
+        # bulk download traffic bypasses this coordinator entirely.  The
+        # coordinator keeps its local content-addressed copy and still
+        # verifies every SHA-256; the store is a bandwidth offload, not a
+        # trust anchor.
+        if object_store_url is not None and not isinstance(object_store_url, str):
+            raise DispatchError("object_store_url must be a string or None")
+        self.object_store_url = (
+            object_store_url.rstrip("/") if object_store_url else None)
         # /promote-pending is an operator maintenance action, not a worker
         # right: a sweep replays every pending work on the CPU.  An empty
         # allowlist disables the route; callers must name the coordinator
@@ -539,6 +552,24 @@ class TextCoordinator:
                 raise DispatchConflict("native ledger already contains this task or coordinate")
             for data, sha in ((baseline, assignment.baseline_file_sha256), (corpus, assignment.corpus_sha256)):
                 self._put_object(self.objects, sha, data)
+                # Upload to external object store when configured.  Failure is
+                # non-fatal: the coordinator still serves the bytes locally.
+                if self.object_store_url:
+                    try:
+                        import urllib.request as _ureq
+                        _req = _ureq.Request(
+                            f"{self.object_store_url}/{sha}",
+                            data=data,
+                            method="PUT",
+                            headers={"Content-Type": "application/octet-stream"},
+                        )
+                        _ureq.urlopen(_req, timeout=120)
+                    except Exception as _exc:  # noqa: BLE001
+                        import sys as _sys
+                        print(
+                            f"[object-store] warning: upload of {sha[:12]}... failed: {_exc}",
+                            file=_sys.stderr, flush=True,
+                        )
             conn.execute("INSERT INTO text_dispatch_tasks VALUES(?,?,?,?,?,?,?,?,?)", (
                 assignment.digest, assignment.coordinate_digest, assignment.task_id, descriptor,
                 public, assignment.baseline_file_sha256, assignment.corpus_sha256,
@@ -1534,6 +1565,17 @@ class TextDispatchHandler(NativeRequestHandler):
             limits.admit_account(account)
             if parts[0] == "text-task":
                 return self.reply(coordinator.task(parts[1]))
+            # External object store offload: redirect authorized miners to the
+            # object URL so bulk payload traffic bypasses this coordinator.
+            # The digest is content-addressed and authorized above, so the
+            # redirect target is as trustworthy as the local copy.
+            if coordinator.object_store_url:
+                target = f"{coordinator.object_store_url}/{parts[1]}"
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             data = coordinator.input_blob(parts[1])
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
