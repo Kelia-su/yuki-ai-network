@@ -11,8 +11,13 @@ Usage:
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+# UTF-8 output: set PYTHONUTF8=1 (Windows) or use python -X utf8 to avoid
+# GBK encoding errors in log output on Chinese-locale Windows systems.
+os.environ.setdefault("PYTHONUTF8", "1")
 
 # Add src/ to path so the package is importable without installation.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
