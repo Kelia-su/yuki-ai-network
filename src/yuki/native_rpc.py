@@ -11,9 +11,19 @@ number of simultaneously executing handlers and answers excess connections with
 a retryable 503 before a thread or a request body is allocated.  The bounding
 implementation lives in :mod:`yuki.http_limits` so the operator and dashboard
 servers share it; the names below are re-exported for existing callers.
+
+Authentication
+--------------
+When the server is bound to a non-loopback address (opt-in via
+``allow_non_loopback=True``), write endpoints (/register, /transfer) require
+the caller to present a shared token in the ``X-Yuki-Lan-Token`` header.  The
+token is compared with :func:`hmac.compare_digest` to prevent timing attacks.
+Loopback binds carry no token requirement so existing test/relay paths on
+127.0.0.1 are unaffected.
 """
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,10 +46,12 @@ from .http_limits import (
 from . import units
 
 MAX_BODY = 128 * 1024
+LAN_TOKEN_HEADER = "X-Yuki-Lan-Token"
 
 __all__ = [
     "DEFAULT_MAX_CONCURRENT_REQUESTS",
     "DEFAULT_REQUEST_QUEUE_SIZE",
+    "LAN_TOKEN_HEADER",
     "MAX_BODY",
     "MAX_CONCURRENT_REQUESTS_CEILING",
     "MAX_CONCURRENT_REQUESTS_ENV",
@@ -134,9 +146,33 @@ class NativeRequestHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self.reply({"error": str(exc)}, 400)
 
+    def _write_token_ok(self) -> bool:
+        """Require the LAN token on write endpoints when bound beyond loopback.
+
+        Returns True if the request may proceed, False if a 401 was already
+        sent (caller must return immediately).  Loopback binds always pass so
+        existing test/relay paths on 127.0.0.1 are unaffected.
+        """
+        lan_token = getattr(self.server, "lan_token", None)
+        if lan_token is None:
+            return True
+        supplied = self.headers.get(LAN_TOKEN_HEADER, "")
+        if hmac.compare_digest(
+            supplied.encode("utf-8", "replace"),
+            lan_token.encode("ascii"),
+        ):
+            return True
+        self.close_connection = True
+        self.reply({"error": "missing or invalid LAN token"}, 401)
+        return False
+
     def do_POST(self):
         if self.path not in ("/register", "/transfer"):
             self.reply({"error": "not found"}, 404)
+            return
+        # Write endpoints require the shared token when the server is bound
+        # beyond loopback.  Reject before reading the request body.
+        if not self._write_token_ok():
             return
         try:
             if self.headers.get("Transfer-Encoding"):
@@ -162,14 +198,40 @@ class NativeRequestHandler(BaseHTTPRequestHandler):
             self.reply({"error": str(exc)}, 400)
 
 
-def make_server(node, host="127.0.0.1", port=0, *, max_concurrent=None):
-    """Bind only a literal loopback address; callers own server/node lifetime."""
-    if not ipaddress.ip_address(host).is_loopback or ":" in host:
+def make_server(node, host="127.0.0.1", port=0, *, max_concurrent=None,
+                allow_non_loopback=False, lan_token=None):
+    """Create a bound HTTP server for the native node RPC.
+
+    By default only an IPv4 loopback address is accepted (existing behavior).
+    Pass ``allow_non_loopback=True`` to bind a non-loopback interface; in that
+    case ``lan_token`` (printable ASCII, >= 32 chars) is required and write
+    endpoints (/register, /transfer) enforce it via the X-Yuki-Lan-Token
+    header.  Read endpoints stay open so dashboards can poll them.
+    """
+    addr = ipaddress.ip_address(host)
+    if ":" in host:
+        raise ValueError("IPv6 is not supported")
+    if not allow_non_loopback and not addr.is_loopback:
         raise ValueError("test RPC requires an IPv4 loopback address")
+    if allow_non_loopback and not addr.is_loopback:
+        if lan_token is None:
+            raise ValueError(
+                "lan_token is required when binding beyond loopback; pass a "
+                "shared secret of >= 32 printable ASCII characters")
+        server = ThreadingHTTPServer((host, port), NativeRequestHandler)
+        try:
+            server.daemon_threads = True
+            server.node = node
+            server.lan_token = lan_token
+            return limit_http_server(server, max_concurrent=max_concurrent)
+        except BaseException:
+            server.server_close()
+            raise
     server = ThreadingHTTPServer((host, port), NativeRequestHandler)
     try:
         server.daemon_threads = True
         server.node = node
+        server.lan_token = None
         return limit_http_server(server, max_concurrent=max_concurrent)
     except BaseException:
         server.server_close()

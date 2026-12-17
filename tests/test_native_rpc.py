@@ -57,7 +57,7 @@ def test_rpc_signed_transfer_inclusion_restart_and_reorg(tmp_path):
         node.testnet_faucet(alice, Decimal("10"))
         node.produce_block()  # target rollback snapshot contains accounts/funding
         envelope = TransferEnvelope(sender=alice, recipient=bob, amount=Decimal("2"),
-                                    fee=Decimal("0"), nonce=0, expiry_height=100, key_version=1)
+                                    fee=Decimal("0.000001"), nonce=0, expiry_height=100, key_version=1)
         signed = {"envelope": envelope.to_bytes().hex(), "signature": alice_key.sign(
                   envelope.signing_message(), ctx=envelope.signing_ctx()).to_bytes().hex()}
         sandbox = ExchangeSandbox(tmp_path / "exchange.db", base, confirmations=2)
@@ -131,7 +131,7 @@ def test_sandbox_withdrawal_lifecycle_reorg_resend_and_identity_pin(tmp_path):
         node.testnet_faucet(hot, Decimal("10"))
         node.produce_block()  # height 1 snapshot: accounts and hot-wallet funding
         envelope = TransferEnvelope(sender=hot, recipient=user, amount=Decimal("4"),
-                                    fee=Decimal("0"), nonce=0, expiry_height=100, key_version=1)
+                                    fee=Decimal("0.000001"), nonce=0, expiry_height=100, key_version=1)
         signature = hot_key.sign(envelope.signing_message(), ctx=envelope.signing_ctx())
         sandbox = ExchangeSandbox(tmp_path / "exchange.db", base, confirmations=2)
         txid = sandbox.enqueue_withdrawal("w-1", envelope.to_bytes().hex(), signature.to_bytes().hex())
