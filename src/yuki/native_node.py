@@ -85,12 +85,15 @@ NATIVE_BLOCK_VERSION = 4
 NATIVE_BLOCK_VERSION_V3 = 3
 SNAPSHOT_RETENTION = 256
 NATIVE_BLOCK_VERSION_V2 = 2
+NATIVE_BLOCK_VERSION_V5 = 5
 DOMAIN_NATIVE_BLOCK_V2 = b"YUKI/native/v2/block"
 DOMAIN_NATIVE_BLOCK_SIGN_V2 = b"YUKI/native/v2/block-sign"
 DOMAIN_NATIVE_BLOCK_V3 = b"YUKI/native/v3/block"
 DOMAIN_NATIVE_BLOCK_SIGN_V3 = b"YUKI/native/v3/block-sign"
 DOMAIN_NATIVE_BLOCK = b"YUKI/native/v4/block"
 DOMAIN_NATIVE_BLOCK_SIGN = b"YUKI/native/v4/block-sign"
+DOMAIN_NATIVE_BLOCK_V5 = b"YUKI/native/v5/block"
+DOMAIN_NATIVE_BLOCK_SIGN_V5 = b"YUKI/native/v5/block-sign"
 DOMAIN_REWARD_REF = b"YUKI/native/v4/reward-ref"
 DOMAIN_NATIVE_TX = b"YUKI/native/v2/transfer"
 
@@ -278,18 +281,21 @@ class NativeBlock:
     params_hash: str = ""
     app_hash: str = ""
     reward_refs: tuple[str, ...] = ()
+    commit_cert_json: str = ""
 
     def __post_init__(self) -> None:
         if self.height < 0:
             raise BlockValidationError("block height must not be negative")
-        if self.version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION_V3, NATIVE_BLOCK_VERSION):
+        if self.version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION_V3,
+                                NATIVE_BLOCK_VERSION, NATIVE_BLOCK_VERSION_V5):
             raise BlockValidationError(f"unsupported native block version: {self.version}")
         for name in ("previous_hash", "state_root", "tx_root"):
             if not isinstance(getattr(self, name), str) or not _HEX64.fullmatch(
                     getattr(self, name)):
                 raise BlockValidationError(
                     f"{name} must be 64 lowercase hex characters")
-        if self.version in (NATIVE_BLOCK_VERSION_V3, NATIVE_BLOCK_VERSION):
+        if self.version in (NATIVE_BLOCK_VERSION_V3, NATIVE_BLOCK_VERSION,
+                            NATIVE_BLOCK_VERSION_V5):
             for name in ("ledger_root", "model_root", "params_hash", "app_hash"):
                 value = getattr(self, name)
                 if not isinstance(value, str) or not _HEX64.fullmatch(value):
@@ -306,10 +312,18 @@ class NativeBlock:
                         "v4 reward_refs must be 64 lowercase hex")
                 if len(set(self.reward_refs)) != len(self.reward_refs):
                     raise BlockValidationError("v4 reward_refs contain duplicates")
-            elif self.reward_refs:
+            if self.version == NATIVE_BLOCK_VERSION_V5:
+                if not isinstance(self.commit_cert_json, str) or not self.commit_cert_json:
+                    raise BlockValidationError(
+                        "v5 block must carry a commit certificate")
+            elif self.commit_cert_json:
+                raise BlockValidationError(
+                    "pre-v5 block must not carry a commit certificate")
+            if self.version < NATIVE_BLOCK_VERSION and self.reward_refs:
                 raise BlockValidationError("pre-v4 block must not carry reward_refs")
         elif any((self.ledger_root, self.model_root,
-                  self.params_hash, self.app_hash, self.reward_refs)):
+                  self.params_hash, self.app_hash, self.reward_refs,
+                  self.commit_cert_json)):
             raise BlockValidationError("v2 block must not carry v3 commitments")
         if len(set(self.txids)) != len(self.txids):
             raise BlockValidationError("block contains duplicate transaction ids")
@@ -348,6 +362,24 @@ class NativeBlock:
                 "reward_ids": list(self.reward_ids),
                 "producer": self.producer,
             }
+        if self.version == NATIVE_BLOCK_VERSION_V5:
+            return {
+                "domain": "yuki-native-block/v5",
+                "version": NATIVE_BLOCK_VERSION_V5,
+                "height": self.height,
+                "previous_hash": self.previous_hash,
+                "state_root": self.state_root,
+                "ledger_root": self.ledger_root,
+                "model_root": self.model_root,
+                "params_hash": self.params_hash,
+                "app_hash": self.app_hash,
+                "tx_root": self.tx_root,
+                "txids": list(self.txids),
+                "reward_ids": list(self.reward_ids),
+                "reward_refs": list(self.reward_refs),
+                "commit_cert_json": self.commit_cert_json,
+                "producer": self.producer,
+            }
         return {
             "domain": "yuki-native-block/v4",
             "version": NATIVE_BLOCK_VERSION,
@@ -370,6 +402,8 @@ class NativeBlock:
                   if self.version == NATIVE_BLOCK_VERSION_V2
                   else DOMAIN_NATIVE_BLOCK_V3
                   if self.version == NATIVE_BLOCK_VERSION_V3
+                  else DOMAIN_NATIVE_BLOCK_V5
+                  if self.version == NATIVE_BLOCK_VERSION_V5
                   else DOMAIN_NATIVE_BLOCK)
         return hashlib.sha256(
             canonical.tagged(
@@ -383,6 +417,8 @@ class NativeBlock:
                   if self.version == NATIVE_BLOCK_VERSION_V2
                   else DOMAIN_NATIVE_BLOCK_SIGN_V3
                   if self.version == NATIVE_BLOCK_VERSION_V3
+                  else DOMAIN_NATIVE_BLOCK_SIGN_V5
+                  if self.version == NATIVE_BLOCK_VERSION_V5
                   else DOMAIN_NATIVE_BLOCK_SIGN)
         return canonical.tagged(domain, self.hash.encode())
 
@@ -399,12 +435,15 @@ class NativeBlock:
         version = data.get("version")
         if isinstance(version, bool) or not isinstance(version, int):
             raise BlockValidationError("native block version must be an integer")
-        if version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION_V3, NATIVE_BLOCK_VERSION):
+        if version not in (NATIVE_BLOCK_VERSION_V2, NATIVE_BLOCK_VERSION_V3,
+                            NATIVE_BLOCK_VERSION, NATIVE_BLOCK_VERSION_V5):
             raise BlockValidationError("unsupported native block version")
         expected_domain = ("yuki-native-block/v2"
                            if version == NATIVE_BLOCK_VERSION_V2
                            else "yuki-native-block/v3"
                            if version == NATIVE_BLOCK_VERSION_V3
+                           else "yuki-native-block/v5"
+                           if version == NATIVE_BLOCK_VERSION_V5
                            else "yuki-native-block/v4")
         if data.get("domain") != expected_domain:
             raise BlockValidationError("native block domain/version mismatch")
@@ -455,6 +494,8 @@ class NativeBlock:
                     commitments[name] = value
                 if version >= NATIVE_BLOCK_VERSION:
                     commitments["reward_refs"] = tuple(reward_refs)
+                if version == NATIVE_BLOCK_VERSION_V5:
+                    commitments["commit_cert_json"] = data.get("commit_cert_json", "")
             block = cls(
                 height=height,
                 previous_hash=data["previous_hash"],
@@ -511,7 +552,7 @@ class NativeNode:
         db_path,
         *,
         network: str,
-        producer_key: HybridKeyPair,
+        producer_key: HybridKeyPair | None = None,
         clock_day: int = 0,
         window_cap: Decimal | None = None,
         treasury_account: bytes | None = None,
@@ -524,16 +565,34 @@ class NativeNode:
         operator_bond_amount: Decimal | None = None,
         spot_beacon_public_key: bytes | None = None,
         genesis_utc: datetime | None = None,
+        validators: list[str] | None = None,
     ) -> None:
-        if not isinstance(producer_key, HybridKeyPair):
-            raise NativeNodeError("producer_key must be a HybridKeyPair")
+        if producer_key is not None and not isinstance(producer_key, HybridKeyPair):
+            raise NativeNodeError("producer_key must be a HybridKeyPair or None")
+        if producer_key is None and not (validators or []):
+            raise NativeNodeError(
+                "producer_key or a non-empty validators list is required")
         if clock_day < 0:
             raise NativeNodeError("clock_day must not be negative")
         self.store = NodeStore(db_path, network=network)
         self.network = network
         self.chain_id = CHAIN_ID
         self.producer_key = producer_key
-        self.producer_public = producer_key.public_key.to_bytes().hex()
+        self.producer_public = (
+            producer_key.public_key.to_bytes().hex()
+            if producer_key is not None else "")
+        if validators is not None:
+            if (not isinstance(validators, list) or not validators
+                    or any(not isinstance(item, str) or not item
+                           for item in validators)):
+                raise NativeNodeError("validators must be a non-empty list of hex keys")
+            if len(set(validators)) != len(validators):
+                raise NativeNodeError("validators must be unique")
+            self.validators: list[str] = list(validators)
+            self.validator_set_hash = native_state.validator_set_hash(self.validators)
+        else:
+            self.validators = []
+            self.validator_set_hash = None
         self.treasury_account = (
             None if treasury_account is None else canonical.fixed(
                 bytes(treasury_account), 32, field="treasury_account"
@@ -630,7 +689,13 @@ class NativeNode:
 
     def _bootstrap(self, conn: sqlite3.Connection, clock_day: int) -> None:
         self._check_or_set(conn, "chain_id", str(self.chain_id))
-        self._check_or_set(conn, "producer_public", self.producer_public)
+        if self.producer_public:
+            self._check_or_set(conn, "producer_public", self.producer_public)
+        if self.validators:
+            self._check_or_set(conn, "validator_set_hash", self.validator_set_hash)
+            conn.execute(
+                "INSERT OR IGNORE INTO meta(key, value) VALUES('validator_set_json', ?)",
+                (canonical.canonical_json(self.validators).decode("utf-8"),))
         stored_window = conn.execute(
             "SELECT value FROM meta WHERE key = 'window_cap'"
         ).fetchone()
@@ -754,6 +819,47 @@ class NativeNode:
             )
 
     def _verify_block(self, block: NativeBlock) -> None:
+        # v5 multi-producer path
+        if block.version == NATIVE_BLOCK_VERSION_V5:
+            if not self.validators:
+                raise BlockValidationError("v5 block requires a configured validators list")
+            expected_proposer = self.validators[block.height % len(self.validators)]
+            if block.producer != expected_proposer:
+                raise BlockValidationError(
+                    f"v5 block {block.height} proposer mismatch: "
+                    f"expected {expected_proposer[:16]}… got {block.producer[:16]}…")
+            try:
+                public_key = HybridPublicKey.from_bytes(bytes.fromhex(block.producer))
+                signature = HybridSignature.from_bytes(bytes.fromhex(block.signature))
+                verify(public_key, block.signing_message(), signature,
+                       ctx=DOMAIN_NATIVE_BLOCK_SIGN_V5)
+            except (HybridCryptoError, ValueError) as exc:
+                raise BlockValidationError(
+                    f"v5 block {block.height} proposer signature rejected: {exc}") from exc
+            try:
+                cert_data = json.loads(block.commit_cert_json)
+                from .consensus.types import CommitCertificate, Vote
+                votes = tuple(
+                    Vote.from_dict(v) for v in cert_data.get("votes", [])
+                )
+                cert = CommitCertificate(
+                    chain_id=cert_data["chain_id"],
+                    height=cert_data["height"],
+                    round=cert_data["round"],
+                    block_hash=cert_data["block_hash"],
+                    votes=votes,
+                )
+                if not cert.has_threshold(len(self.validators), self.validators):
+                    raise BlockValidationError(
+                        f"v5 block {block.height} commit certificate lacks 2/3 quorum")
+                if cert.block_hash != block.hash:
+                    raise BlockValidationError(
+                        f"v5 block {block.height} certificate block_hash mismatch")
+            except (KeyError, TypeError, ValueError) as exc:
+                raise BlockValidationError(
+                    f"v5 block {block.height} commit_cert_json invalid: {exc}") from exc
+            return
+        # single-producer path (v2/v3/v4)
         if block.producer != self.producer_public:
             raise BlockValidationError(
                 f"block {block.height} producer does not match the configured producer key"
@@ -919,64 +1025,118 @@ class NativeNode:
         txids: list[str],
         reward_ids: list[int],
         reward_refs: list[str] | None = None,
+        commit_cert: dict | None = None,
     ) -> NativeBlock:
         registry_json = canonical.canonical_json(registry.export_state()).decode("utf-8")
         ledger_root = native_state.ledger_root_hex(conn)
         model_root = EMPTY_MODEL_ROOT.hex()
-        params_root = native_state.params_hash(
-            self.chain_id, self.network, self.producer_public)
+        if commit_cert is not None:
+            # v5 multi-producer block
+            params_root = native_state.params_hash(
+                self.chain_id, self.network,
+                validator_set_hash=self.validator_set_hash)
+        else:
+            params_root = native_state.params_hash(
+                self.chain_id, self.network, self.producer_public)
         app_hash = native_state.app_commitment(
             ledger_root, model_root, params_root)
         snapshot_json = canonical.canonical_json(
             native_state.export_snapshot(conn)).decode("utf-8")
         reward_refs_tuple = tuple(reward_refs or ())
-        if len(reward_refs_tuple) != len(reward_ids):
-            raise BlockValidationError(
-                "v4 block reward_refs count must match reward_ids count"
+        if commit_cert is not None:
+            # v5 path
+            if not self.validators:
+                raise BlockValidationError(
+                    "commit_cert requires a configured validators list")
+            if self.producer_key is None:
+                raise BlockValidationError(
+                    "commit_cert requires a local producer_key to sign as proposer")
+            proposer = self.validators[height % len(self.validators)]
+            if proposer != self.producer_public:
+                raise BlockValidationError(
+                    f"local key is not the proposer for height {height}")
+            cert_json = json.dumps(commit_cert, sort_keys=True)
+            unsigned = NativeBlock(
+                height=height,
+                previous_hash=previous_hash,
+                state_root=_state_root(registry_json),
+                tx_root=_tx_root(txids),
+                txids=tuple(txids),
+                reward_ids=tuple(reward_ids),
+                producer=proposer,
+                version=NATIVE_BLOCK_VERSION_V5,
+                reward_refs=reward_refs_tuple,
+                ledger_root=ledger_root,
+                model_root=model_root,
+                params_hash=params_root,
+                app_hash=app_hash,
+                commit_cert_json=cert_json,
             )
-        unsigned = NativeBlock(
-            height=height,
-            previous_hash=previous_hash,
-            state_root=_state_root(registry_json),
-            tx_root=_tx_root(txids),
-            txids=tuple(txids),
-            reward_ids=tuple(reward_ids),
-            producer=self.producer_public,
-            version=NATIVE_BLOCK_VERSION,
-            reward_refs=reward_refs_tuple,
-            ledger_root=ledger_root,
-            model_root=model_root,
-            params_hash=params_root,
-            app_hash=app_hash,
-        )
-        signature = self.producer_key.sign(
-            unsigned.signing_message(), ctx=DOMAIN_NATIVE_BLOCK_SIGN
-        )
-        block = replace(unsigned, signature=signature.to_bytes().hex())
-        conn.execute(
-            "INSERT INTO blocks(height, hash, previous_hash, state_root, tx_root, "
-            "txids_json, reward_ids_json, producer, signature, state_json, canonical, "
-            "version, ledger_root, model_root, params_hash, app_hash, reward_refs_json) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
-            (
-                block.height,
-                block.hash,
-                block.previous_hash,
-                block.state_root,
-                block.tx_root,
-                canonical.canonical_json(list(block.txids)).decode("utf-8"),
-                canonical.canonical_json(list(block.reward_ids)).decode("utf-8"),
-                block.producer,
-                block.signature,
-                registry_json,
-                block.version,
-                block.ledger_root,
-                block.model_root,
-                block.params_hash,
-                block.app_hash,
-                canonical.canonical_json(list(block.reward_refs)).decode("utf-8"),
-            ),
-        )
+            signature = self.producer_key.sign(
+                unsigned.signing_message(), ctx=DOMAIN_NATIVE_BLOCK_SIGN_V5
+            )
+            block = replace(unsigned, signature=signature.to_bytes().hex())
+            conn.execute(
+                "INSERT INTO blocks(height, hash, previous_hash, state_root, tx_root, "
+                "txids_json, reward_ids_json, producer, signature, state_json, canonical, "
+                "version, ledger_root, model_root, params_hash, app_hash, reward_refs_json, "
+                "commit_cert_json) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    block.height, block.hash, block.previous_hash,
+                    block.state_root, block.tx_root,
+                    canonical.canonical_json(list(block.txids)).decode("utf-8"),
+                    canonical.canonical_json(list(block.reward_ids)).decode("utf-8"),
+                    block.producer, block.signature,
+                    registry_json, block.version,
+                    block.ledger_root, block.model_root,
+                    block.params_hash, block.app_hash,
+                    canonical.canonical_json(list(block.reward_refs)).decode("utf-8"),
+                    block.commit_cert_json,
+                ),
+            )
+        else:
+            # v4 single-producer path (unchanged)
+            if len(reward_refs_tuple) != len(reward_ids):
+                raise BlockValidationError(
+                    "v4 block reward_refs count must match reward_ids count"
+                )
+            unsigned = NativeBlock(
+                height=height,
+                previous_hash=previous_hash,
+                state_root=_state_root(registry_json),
+                tx_root=_tx_root(txids),
+                txids=tuple(txids),
+                reward_ids=tuple(reward_ids),
+                producer=self.producer_public,
+                version=NATIVE_BLOCK_VERSION,
+                reward_refs=reward_refs_tuple,
+                ledger_root=ledger_root,
+                model_root=model_root,
+                params_hash=params_root,
+                app_hash=app_hash,
+            )
+            signature = self.producer_key.sign(
+                unsigned.signing_message(), ctx=DOMAIN_NATIVE_BLOCK_SIGN
+            )
+            block = replace(unsigned, signature=signature.to_bytes().hex())
+            conn.execute(
+                "INSERT INTO blocks(height, hash, previous_hash, state_root, tx_root, "
+                "txids_json, reward_ids_json, producer, signature, state_json, canonical, "
+                "version, ledger_root, model_root, params_hash, app_hash, reward_refs_json) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
+                (
+                    block.height, block.hash, block.previous_hash,
+                    block.state_root, block.tx_root,
+                    canonical.canonical_json(list(block.txids)).decode("utf-8"),
+                    canonical.canonical_json(list(block.reward_ids)).decode("utf-8"),
+                    block.producer, block.signature,
+                    registry_json, block.version,
+                    block.ledger_root, block.model_root,
+                    block.params_hash, block.app_hash,
+                    canonical.canonical_json(list(block.reward_refs)).decode("utf-8"),
+                ),
+            )
         conn.execute(
             "INSERT OR REPLACE INTO app_snapshots(height, ledger_root, app_hash, snapshot_json) "
             "VALUES(?, ?, ?, ?)",
@@ -1035,6 +1195,8 @@ class NativeNode:
             reward_refs=(tuple(json.loads(row["reward_refs_json"]))
                          if "reward_refs_json" in keys
                          and row["reward_refs_json"] else ()),
+            commit_cert_json=(str(row["commit_cert_json"] or "")
+                              if "commit_cert_json" in keys else ""),
         )
 
     # -- registration and testnet funding ---------------------------------
@@ -4607,8 +4769,22 @@ class NativeNode:
 
     # -- blocks and rollback ----------------------------------------------
 
-    def produce_block(self) -> dict:
-        """Confirm eligible rewards and append one signed native v3 block."""
+    def produce_block(self, *, commit_cert: dict | None = None) -> dict:
+        """Confirm eligible rewards and append one signed native block.
+
+        Without ``commit_cert`` a v4 single-producer block is written.  With a
+        ``commit_cert`` (a serialized commit certificate carrying precommit
+        votes) a v5 multi-producer block is written: the local key must be the
+        round-robin proposer for the new height and the certificate is stored
+        on the block for independent verification.
+        """
+        if commit_cert is not None:
+            if self.producer_key is None:
+                raise NativeNodeError(
+                    "commit_cert requires a local producer_key to sign as proposer")
+            if not self.validators:
+                raise NativeNodeError(
+                    "commit_cert requires a configured validators list")
         with self.store.transaction() as conn:
             state, registry = self._load(conn)
             height = int(state["height"]) + 1
@@ -4700,6 +4876,7 @@ class NativeNode:
                 txids=txids,
                 reward_ids=reward_ids,
                 reward_refs=reward_refs,
+                commit_cert=commit_cert,
             )
             return block.to_dict()
 
@@ -4885,6 +5062,16 @@ class NativeNode:
         with self.store.read() as conn:
             return native_state.ledger_root_hex(conn)
 
+    def current_proposer(self, height: int | None = None) -> str | None:
+        """Expected proposer public key for the next height, or None in single-producer mode."""
+        if not self.validators:
+            return None
+        with self.store.read() as conn:
+            state = conn.execute(
+                "SELECT height FROM node_state WHERE id = 1").fetchone()
+            h = height if height is not None else int(state["height"]) + 1
+        return self.validators[h % len(self.validators)]
+
     def status(self) -> dict:
         with self.store.read() as conn:
             state = conn.execute("SELECT * FROM node_state WHERE id = 1").fetchone()
@@ -4908,6 +5095,9 @@ class NativeNode:
                 "clock_mode": self.clock_mode,
                 "manual_clock": self.clock_is_manual,
                 "producer": self.producer_public,
+                "validators": list(self.validators),
+                "validator_set_hash": self.validator_set_hash,
+                "current_proposer": self.current_proposer(),
                 "state_commitment": self.state_commitment(),
                 **counts,
             }
@@ -4940,6 +5130,8 @@ class NativeNode:
                 "clock_mode": self.clock_mode,
                 "manual_clock": self.clock_is_manual,
                 "producer": self.producer_public,
+                "validators": list(self.validators),
+                "current_proposer": self.current_proposer(),
                 "blocks": height + 1,
             }
 

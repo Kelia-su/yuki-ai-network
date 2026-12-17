@@ -204,6 +204,35 @@ def _parse_rpc(host, port, *, allow_lan=False) -> tuple[str, int]:
     return str(address), port
 
 
+def _parse_validators(value) -> list[str]:
+    """Parse an optional list of validator public keys from config or CLI.
+
+    Accepts a JSON list of hex strings (from config file) or a comma-separated
+    string of hex public keys (from --validators CLI argument).  Returns an
+    empty list when no validators are configured (single-producer mode).
+    """
+    if value is None or value == "" or value == []:
+        return []
+    if isinstance(value, str):
+        # CLI: comma-separated hex keys
+        value = [v.strip() for v in value.split(",") if v.strip()]
+    if not isinstance(value, list):
+        raise NodeCliError("validators must be a list of hex public keys")
+    result = []
+    for item in value:
+        if not isinstance(item, str) or not item:
+            raise NodeCliError("each validator must be a non-empty hex string")
+        item = item.strip()
+        try:
+            bytes.fromhex(item)
+        except ValueError as exc:
+            raise NodeCliError(f"validator key is not valid hex: {item[:32]}…") from exc
+        result.append(item)
+    if len(set(result)) != len(result):
+        raise NodeCliError("validators list contains duplicate entries")
+    return result
+
+
 class NodeConfig:
     __slots__ = (
         "path",
@@ -219,6 +248,7 @@ class NodeConfig:
         "window_cap_text",
         "auto_block_interval",
         "genesis_utc",
+        "validators",
         "host",
         "port",
         "backup_sha256",
@@ -261,6 +291,7 @@ def _load_config(data_dir) -> NodeConfig:
     window_cap, window_cap_text = _parse_window_cap(raw.get("window_cap"))
     interval = _parse_interval(raw.get("auto_block_interval"))
     genesis_utc = _parse_genesis_utc(raw.get("genesis_utc"))
+    validators = _parse_validators(raw.get("validators", []))
     rpc = raw.get("rpc")
     if not isinstance(rpc, dict):
         raise NodeCliError("config is missing the RPC section")
@@ -289,6 +320,7 @@ def _load_config(data_dir) -> NodeConfig:
         window_cap_text=window_cap_text,
         auto_block_interval=interval,
         genesis_utc=genesis_utc,
+        validators=validators,
         host=host,
         port=port,
         backup_sha256=digest,

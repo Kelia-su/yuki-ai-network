@@ -19,6 +19,8 @@ from . import canonical, merkle
 DOMAIN_TABLE = b"YUKI/native/state-table/v1"
 DOMAIN_STATE = b"YUKI/native/state-root/v1"
 DOMAIN_PARAMS = b"YUKI/native/params/v1"
+DOMAIN_PARAMS_V2 = b"YUKI/native/params/v2"
+DOMAIN_VALIDATOR_SET = b"YUKI/native/validator-set/v1"
 
 # Proxy AUTOINCREMENT ids are local allocation artifacts: SQLite does not
 # rewind sqlite_sequence on DELETE/rollback, so two nodes with identical logical
@@ -136,11 +138,39 @@ def ledger_root_hex(conn: sqlite3.Connection) -> str:
     return ledger_root(conn).hex()
 
 
-def params_hash(chain_id: int, network: str, producer: str) -> str:
+def validator_set_hash(validators: list[str]) -> str:
+    """SHA-256 of canonical JSON of sorted validator public keys."""
+    if not isinstance(validators, list) or not validators:
+        raise NativeStateError("validators must be a non-empty list")
+    if any(not isinstance(item, str) or not _HEX_PRODUCER.fullmatch(item)
+           for item in validators):
+        raise NativeStateError("validators must be lowercase hex public keys")
+    if len(set(validators)) != len(validators):
+        raise NativeStateError("validators must be unique")
+    return hashlib.sha256(canonical.tagged(
+        DOMAIN_VALIDATOR_SET, canonical.canonical_json(sorted(validators))
+    )).hexdigest()
+
+
+def params_hash(chain_id: int, network: str, producer: str | None = None,
+                *, validator_set_hash: str | None = None) -> str:
     if not isinstance(chain_id, int) or isinstance(chain_id, bool) or chain_id < 0:
         raise NativeStateError("chain_id must be a non-negative integer")
     if not isinstance(network, str) or not network:
         raise NativeStateError("network must be a non-empty string")
+    if producer is None and validator_set_hash is None:
+        raise NativeStateError("either producer or validator_set_hash is required")
+    if producer is not None and validator_set_hash is not None:
+        raise NativeStateError("producer and validator_set_hash are mutually exclusive")
+    if validator_set_hash is not None:
+        if not isinstance(validator_set_hash, str) or not _HEX64.fullmatch(validator_set_hash):
+            raise NativeStateError("validator_set_hash must be 64 lowercase hex characters")
+        return hashlib.sha256(canonical.tagged(
+            DOMAIN_PARAMS_V2, canonical.canonical_json({
+                "chain_id": chain_id,
+                "network": network,
+                "validator_set_hash": validator_set_hash,
+            }))).hexdigest()
     if (not isinstance(producer, str) or len(producer) < 128
             or len(producer) % 2 or not _HEX_PRODUCER.fullmatch(producer)):
         raise NativeStateError(

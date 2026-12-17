@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -1184,6 +1184,13 @@ class NodeStore:
         if "delta_commitment" not in columns:
             conn.execute("ALTER TABLE text_commitments ADD COLUMN delta_commitment TEXT")
 
+    @staticmethod
+    def _migrate_to_40(conn: sqlite3.Connection) -> None:
+        """Version 40: commit_cert_json column for multi-producer v5 blocks."""
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(blocks)")}
+        if "commit_cert_json" not in columns:
+            conn.execute("ALTER TABLE blocks ADD COLUMN commit_cert_json TEXT")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -1204,7 +1211,7 @@ class NodeStore:
                  33: cls._migrate_to_33, 34: cls._migrate_to_34,
                  35: cls._migrate_to_35, 36: cls._migrate_to_36,
                  37: cls._migrate_to_37, 38: cls._migrate_to_38,
-                 39: cls._migrate_to_39}
+                 39: cls._migrate_to_39, 40: cls._migrate_to_40}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -1284,6 +1291,7 @@ class NodeStore:
             self._migrate_to_37(conn)
             self._migrate_to_38(conn)
             self._migrate_to_39(conn)
+            self._migrate_to_40(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
