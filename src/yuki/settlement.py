@@ -516,10 +516,12 @@ class SettlementEngine:
 
         work_total = user_total + surcharge_total
         base_share = Decimal("1") - self.fee_rate - self.audit_rate
-        # founder_rate defaults to zero (units.ZERO) when no founder account
-        # is configured — this is intentional, not a bug.  The SettlementEngine
-        # constructor requires founder_rate <= fee_rate so the treasury still
-        # gets the full fee share and the total issuance is never incorrect.
+        # founder_rate is 0 when no founder account is configured (NativeNode
+        # passes FOUNDER_FEE_RATE=0.001 only when self.founder_account is not
+        # None).  The protocol fee is 1% total: 0.1% founder + 0.9% treasury
+        # when a founder account is registered, or 0% + 1% otherwise.
+        # SettlementEngine.founder_rate defaults to zero so standalone callers
+        # without a founder account never accidentally generate founder payouts.
         treasury_rate = self.fee_rate - self.founder_rate
         if work_total > units.ZERO:
             treasury = units.floor8(work_total * treasury_rate / base_share)
