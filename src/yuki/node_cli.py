@@ -169,6 +169,26 @@ def _parse_interval(value) -> float:
     return interval
 
 
+def _parse_genesis_utc(value) -> "datetime | None":
+    """Parse an optional ISO-8601 genesis timestamp from the config file.
+
+    Returns a timezone-aware datetime, or None if the field is absent (manual
+    test-clock mode).  The node runs in utc-clock mode only when this is set.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise NodeCliError("genesis_utc must be an ISO-8601 string or null")
+    try:
+        from datetime import timezone as _tz
+        dt = datetime.fromisoformat(value)
+        if dt.tzinfo is None:
+            raise NodeCliError("genesis_utc must include a timezone offset (e.g. +00:00)")
+        return dt.astimezone(_tz.utc)
+    except ValueError as exc:
+        raise NodeCliError(f"genesis_utc is not a valid ISO-8601 timestamp: {exc}") from exc
+
+
 def _parse_rpc(host, port, *, allow_lan=False) -> tuple[str, int]:
     try:
         address = ipaddress.IPv4Address(str(host))
@@ -198,6 +218,7 @@ class NodeConfig:
         "window_cap",
         "window_cap_text",
         "auto_block_interval",
+        "genesis_utc",
         "host",
         "port",
         "backup_sha256",
@@ -239,6 +260,7 @@ def _load_config(data_dir) -> NodeConfig:
     founder = _parse_treasury(raw.get("founder_account"))
     window_cap, window_cap_text = _parse_window_cap(raw.get("window_cap"))
     interval = _parse_interval(raw.get("auto_block_interval"))
+    genesis_utc = _parse_genesis_utc(raw.get("genesis_utc"))
     rpc = raw.get("rpc")
     if not isinstance(rpc, dict):
         raise NodeCliError("config is missing the RPC section")
@@ -266,6 +288,7 @@ def _load_config(data_dir) -> NodeConfig:
         window_cap=window_cap,
         window_cap_text=window_cap_text,
         auto_block_interval=interval,
+        genesis_utc=genesis_utc,
         host=host,
         port=port,
         backup_sha256=digest,
@@ -288,6 +311,7 @@ def _summary(cfg: NodeConfig) -> dict:
         ),
         "window_cap": cfg.window_cap_text,
         "auto_block_interval": cfg.auto_block_interval,
+        "genesis_utc": cfg.genesis_utc.isoformat() if cfg.genesis_utc is not None else None,
         "rpc": {"host": cfg.host, "port": cfg.port},
         "backup_sha256": cfg.backup_sha256,
         "backup_present": cfg.backup.exists(),
@@ -404,8 +428,8 @@ def _db_status(cfg: NodeConfig) -> dict:
         "chain_id": int(meta["chain_id"]),
         "height": height,
         "day": day,
-        "clock_mode": "manual-test-clock",
-        "manual_clock": True,
+        "clock_mode": "utc-clock" if cfg.genesis_utc is not None else "manual-test-clock",
+        "manual_clock": cfg.genesis_utc is None,
         "producer": meta["producer_public"],
         "window_cap": meta.get("window_cap"),
         "treasury_account": meta.get("treasury_account") or None,
@@ -509,6 +533,7 @@ def _open_node(cfg: NodeConfig, password: str) -> NativeNode:
         window_cap=cfg.window_cap,
         treasury_account=cfg.treasury_account,
         founder_account=cfg.founder_account,
+        genesis_utc=cfg.genesis_utc,
     )
 
 
@@ -597,6 +622,10 @@ def _restore_handlers(previous: dict) -> None:
 def _auto_block_loop(node: NativeNode, interval: float, stop: threading.Event) -> None:
     while not stop.wait(interval):
         try:
+            # Advance the settlement day from wall time before each block so
+            # the node never needs manual clock advancement in production.
+            if not node.clock_is_manual:
+                node.sync_clock_to_utc()
             block = node.produce_block()
             print(
                 json.dumps(
@@ -627,6 +656,7 @@ def cmd_init(args) -> int:
     founder = _parse_treasury(args.founder)
     window_cap, window_cap_text = _parse_window_cap(args.window_cap)
     interval = _parse_interval(args.auto_block_interval)
+    genesis_utc = _parse_genesis_utc(args.genesis_utc)
     host, port = _parse_rpc(args.host, args.port)
     database = data_dir / f"{network.split('-', 1)[1]}.db"
     backup = data_dir / "producer.yukibak"
@@ -667,6 +697,7 @@ def cmd_init(args) -> int:
                 window_cap=window_cap,
                 treasury_account=treasury,
                 founder_account=founder,
+                genesis_utc=genesis_utc,
             )
             node.store.close()
             config = {
@@ -687,6 +718,7 @@ def cmd_init(args) -> int:
                 ),
                 "window_cap": window_cap_text,
                 "auto_block_interval": interval,
+                "genesis_utc": genesis_utc.isoformat() if genesis_utc is not None else None,
                 "rpc": {"host": host, "port": port},
             }
             _write_json_atomic(config_path, config)
@@ -908,7 +940,7 @@ def cmd_resolve_disputes(args) -> int:
         return {
             "resolved": True,
             "day": day,
-            "clock_mode": "manual-test-clock",
+            "clock_mode": node.clock_mode,
         }
 
     return _management(args, action)
@@ -1027,6 +1059,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="'auto' (default) or a positive window budget cap",
     )
     init.add_argument("--auto-block-interval", type=float, default=0.0)
+    init.add_argument(
+        "--genesis-utc",
+        default=None,
+        help=(
+            "ISO-8601 timestamp of the genesis block in UTC (e.g. 2026-01-01T00:00:00+00:00). "
+            "When set, the node uses wall-clock time to advance settlement days automatically "
+            "instead of the manual test clock."
+        ),
+    )
     init.add_argument("--host", default="127.0.0.1")
     init.add_argument("--port", type=int, default=0)
     _add_password_option(init)
