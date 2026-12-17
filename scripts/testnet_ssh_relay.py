@@ -33,10 +33,23 @@ def _connect_vps(timeout: int = 20) -> paramiko.SSHClient:
     if not password and not key_file:
         raise SystemExit("set YUKI_VPS_PASSWORD or YUKI_VPS_KEY")
     client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect(host, username=user, password=password,
-                   key_filename=key_file, timeout=timeout,
-                   allow_agent=False, look_for_keys=False)
+    # Known hosts only: an unknown host key is a hard failure, never a prompt.
+    client.load_system_host_keys()
+    try:
+        client.load_host_keys(os.path.expanduser("~/.ssh/known_hosts"))
+    except OSError:
+        pass
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    try:
+        client.connect(host, username=user, password=password,
+                       key_filename=key_file, timeout=timeout,
+                       allow_agent=False, look_for_keys=False)
+    except paramiko.SSHException as exc:
+        raise SystemExit(
+            f"Host key verification failed for VPS ({host}): {exc}. "
+            f"Add the host to known_hosts first: "
+            f"ssh-keyscan -H {host} >> ~/.ssh/known_hosts"
+        ) from exc
     return client
 
 
