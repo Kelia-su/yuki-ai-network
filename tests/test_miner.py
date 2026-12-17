@@ -162,7 +162,7 @@ def write_pending(workdir, digest, assignment_digest=None):
 
 def config(tmp_path, **overrides):
     values = dict(
-        url="http://127.0.0.1:18333", wallet=tmp_path / "wallet.yukibak",
+        url="http://127.0.0.1:18333", wallet=tmp_path / "wallet.yukibak", intensity=2,
         password_env="YUKI_MINER_TEST_PASSWORD", user=None, threads=1,
         key_version=1, allow_lan=False, cafile=None, lan_token_file=None,
         max_seconds=10.0, max_jobs=None,
