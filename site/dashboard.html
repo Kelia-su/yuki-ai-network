@@ -2851,7 +2851,7 @@ pip install -r requirements.txt</div>
           return;
         }
         if (state.apiLive) {
-          box.innerHTML = `<div class="font-mono">正在向实时节点查询 /account/${hex.slice(0, 10)}...</div>`;
+          box.innerHTML = `<div class="font-mono">正在向实时节点查询 /account/${escapeHtml(hex.slice(0, 10))}...</div>`;
           const res = await apiGet("/account/" + hex);
           if (res.status === 404) {
             box.innerHTML = `<div style="color:#b8324a; font-weight:800;">404 — 该地址尚未在链上注册。</div>`;
@@ -2870,7 +2870,7 @@ pip install -r requirements.txt</div>
             balance_scope: "accepted-state",
             key_version: matched.key_version || 1,
             next_nonce: matched.next_nonce || 0
-          }, `测试网快照 · ${matched.name} (${matched.gpu})`);
+          }, `测试网快照 · ${escapeHtml(matched.name)} (${escapeHtml(matched.gpu)})`);
         } else {
           box.innerHTML = `<div style="color:#b8324a; font-weight:800;">404 — 测试网快照中未找到该地址（尚未注册或未配置实时 API）。</div>`;
         }
@@ -2880,18 +2880,18 @@ pip install -r requirements.txt</div>
         const box = document.getElementById("accountLookupResult");
         box.innerHTML = `
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-            <span class="highlight-yellow" style="font-size:0.78rem; font-weight:800;">${sourceTag}</span>
-            <span class="font-mono" style="font-size:0.76rem; color:var(--ink-soft);">scope: ${acc.balance_scope}</span>
+            <span class="highlight-yellow" style="font-size:0.78rem; font-weight:800;">${escapeHtml(sourceTag)}</span>
+            <span class="font-mono" style="font-size:0.76rem; color:var(--ink-soft);">scope: ${escapeHtml(acc.balance_scope)}</span>
           </div>
           <div style="font-size:0.78rem; color:var(--ink-soft); font-weight:800;">展示地址 (yki1 + hex)</div>
-          <div class="font-mono" style="font-size:0.76rem; word-break:break-all; margin-bottom:8px;">${formatDisplayAddress(acc.address)}</div>
+          <div class="font-mono" style="font-size:0.76rem; word-break:break-all; margin-bottom:8px;">${escapeHtml(formatDisplayAddress(acc.address))}</div>
           <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; align-items:baseline;">
             <div>
               <div style="font-size:0.76rem; color:var(--ink-soft); font-weight:800;">tYUKI 余额 (12 位小数精度)</div>
-              <div class="font-mono" style="font-size:1.35rem; font-weight:900; color:var(--green);">${acc.balance} tYUKI</div>
+              <div class="font-mono" style="font-size:1.35rem; font-weight:900; color:var(--green);">${escapeHtml(acc.balance)} tYUKI</div>
             </div>
             <div class="font-mono" style="font-size:0.78rem; color:var(--ink-soft);">
-              key_version: ${acc.key_version} · next_nonce: ${acc.next_nonce}
+              key_version: ${escapeHtml(acc.key_version)} · next_nonce: ${escapeHtml(acc.next_nonce)}
             </div>
           </div>
         `;
@@ -2905,7 +2905,7 @@ pip install -r requirements.txt</div>
           return;
         }
         if (state.apiLive) {
-          box.innerHTML = `<div class="font-mono">正在查询 /transaction/${id}...</div>`;
+          box.innerHTML = `<div class="font-mono">正在查询 /transaction/${escapeHtml(id)}...</div>`;
           const res = await apiGet("/transaction/" + encodeURIComponent(id));
           if (res.ok && res.data) {
             renderTxCard(id, res.data, "实时节点回执");
@@ -2916,13 +2916,9 @@ pip install -r requirements.txt</div>
             return;
           }
         }
-        // Snapshot demo receipt matching spec shape
-        renderTxCard(id, {
-          status: "included",
-          block_height: 5,
-          block_hash: "abc1234f8e9d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b",
-          confirmations: Math.max(0, state.network.height - 5)
-        }, "规范示例回执 (快照)");
+        // API offline or a non-404 error: show an honest failure notice
+        // instead of a fabricated demo receipt.
+        box.innerHTML = `<div style="color:#b8324a; font-weight:800;">节点离线或查询失败 — 请稍后重试。</div>`;
       }
 
       function renderTxCard(txid, tx, tag) {
@@ -2930,18 +2926,22 @@ pip install -r requirements.txt</div>
         const badgeCls = tx.status === "reverted" ? "frozen" : "online";
         box.innerHTML = `
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <span class="font-mono" style="font-size:0.78rem; font-weight:800;">${tag}</span>
-            <span class="node-badge ${badgeCls}">${tx.status}</span>
+            <span class="font-mono" style="font-size:0.78rem; font-weight:800;">${escapeHtml(tag)}</span>
+            <span class="node-badge ${badgeCls}">${escapeHtml(tx.status)}</span>
           </div>
           <div class="kv-grid" style="margin-top:4px;">
-            <div class="kv-k">交易 ID</div><div class="kv-v">${txid}</div>
-            <div class="kv-k">所在区块</div><div class="kv-v">#${tx.block_height} (${tx.confirmations} 确认)</div>
-            <div class="kv-k">区块哈希</div><div class="kv-v">${tx.block_hash}</div>
+            <div class="kv-k">交易 ID</div><div class="kv-v">${escapeHtml(txid)}</div>
+            <div class="kv-k">所在区块</div><div class="kv-v">#${escapeHtml(tx.block_height)} (${escapeHtml(tx.confirmations)} 确认)</div>
+            <div class="kv-k">区块哈希</div><div class="kv-v">${escapeHtml(tx.block_hash)}</div>
           </div>
         `;
       }
 
       // ================= HELPERS =================
+      function escapeHtml(s) {
+        return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      }
+
       function showToast(msg) {
         const box = document.getElementById("toastBox");
         box.textContent = msg;
@@ -3163,17 +3163,17 @@ pip install -r requirements.txt</div>
         `).join("");
 
         document.getElementById("blockDetailGrid").innerHTML = `
-          <div class="kv-k">区块高度</div><div class="kv-v">#${b.height} (version ${b.version} · ${b.domain})</div>
-          <div class="kv-k">区块哈希</div><div class="kv-v">${b.hash}</div>
-          <div class="kv-k">父块哈希</div><div class="kv-v">${b.previous_hash}</div>
-          <div class="kv-k">出块节点</div><div class="kv-v">${b.producer}</div>
-          <div class="kv-k">Ledger Root</div><div class="kv-v">${b.ledger_root}</div>
-          <div class="kv-k">Model Root</div><div class="kv-v">${b.model_root}</div>
-          <div class="kv-k">App Hash</div><div class="kv-v">${b.app_hash}</div>
-          <div class="kv-k">Params Hash</div><div class="kv-v">${b.params_hash}</div>
-          <div class="kv-k">Tx Root / 数量</div><div class="kv-v">${b.tx_root} (${(b.txids || []).length} txids)</div>
-          <div class="kv-k">Reward IDs</div><div class="kv-v">${(b.reward_ids && b.reward_ids.length) ? b.reward_ids.join(", ") : "[]"}</div>
-          <div class="kv-k">签名 Signature</div><div class="kv-v">${b.signature}</div>
+          <div class="kv-k">区块高度</div><div class="kv-v">#${escapeHtml(b.height)} (version ${escapeHtml(b.version)} · ${escapeHtml(b.domain)})</div>
+          <div class="kv-k">区块哈希</div><div class="kv-v">${escapeHtml(b.hash)}</div>
+          <div class="kv-k">父块哈希</div><div class="kv-v">${escapeHtml(b.previous_hash)}</div>
+          <div class="kv-k">出块节点</div><div class="kv-v">${escapeHtml(b.producer)}</div>
+          <div class="kv-k">Ledger Root</div><div class="kv-v">${escapeHtml(b.ledger_root)}</div>
+          <div class="kv-k">Model Root</div><div class="kv-v">${escapeHtml(b.model_root)}</div>
+          <div class="kv-k">App Hash</div><div class="kv-v">${escapeHtml(b.app_hash)}</div>
+          <div class="kv-k">Params Hash</div><div class="kv-v">${escapeHtml(b.params_hash)}</div>
+          <div class="kv-k">Tx Root / 数量</div><div class="kv-v">${escapeHtml(b.tx_root)} (${escapeHtml((b.txids || []).length)} txids)</div>
+          <div class="kv-k">Reward IDs</div><div class="kv-v">${escapeHtml((b.reward_ids && b.reward_ids.length) ? b.reward_ids.join(", ") : "[]")}</div>
+          <div class="kv-k">签名 Signature</div><div class="kv-v">${escapeHtml(b.signature)}</div>
         `;
       }
 

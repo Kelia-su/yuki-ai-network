@@ -16,6 +16,12 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
+# Stale site backups and scratch files — keep site/dashboard.html itself
+*_orig.html
+*.bak
+site/dashboard_*.html
+site/_*.txt
+
 # Generated model weights and experiment runs are reproducible artifacts.
 *.pt
 runs/

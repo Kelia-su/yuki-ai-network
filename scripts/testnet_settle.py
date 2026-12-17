@@ -7,7 +7,7 @@ produce four confirmation blocks that issue tYuki to worker accounts.
 
 Usage:
     # Set VPS credentials
-    export YUKI_VPS_HOST=117.55.237.77
+    export YUKI_VPS_HOST=<VPS_IP>
     export YUKI_VPS_USER=root
     export YUKI_VPS_PASSWORD=...
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -67,6 +68,8 @@ def _connect(machine: str = "VPS", *, timeout: int = 20):
     if not password and not key_file:
         raise SystemExit(f"Set {prefix}PASSWORD or {prefix}KEY")
     client = paramiko.SSHClient()
+    # NOTE: AutoAddPolicy accepts any host key. Fine for the throwaway testnet
+    # VPS; production should use load_system_host_keys() + RejectPolicy().
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     client.connect(host, username=user, password=password,
                    key_filename=key_file, timeout=timeout,
@@ -100,10 +103,12 @@ def _must(ssh, cmd: str, label: str = "", *, timeout: int = 120) -> dict | str:
     if label:
         print(f"  → {label}")
     td = TESTNET_REMOTE
+    # shlex-quote the password values so a stray quote/space/$ in a password
+    # cannot truncate the remote command or inject shell syntax.
     env = (
         f"PYTHONPATH={td}/src PYTHONUTF8=1 PYTHONUNBUFFERED=1 "
-        f"YUKI_NODE_PASSWORD={NODE_PASSWORD} "
-        f"YUKI_WORKER_PASSWORD={WORKER_PASSWORD} "
+        f"YUKI_NODE_PASSWORD={shlex.quote(NODE_PASSWORD)} "
+        f"YUKI_WORKER_PASSWORD={shlex.quote(WORKER_PASSWORD)} "
     )
     full_cmd = f"cd {td} && {env} {cmd}"
     out, rc = _exec(ssh, full_cmd, timeout=timeout)

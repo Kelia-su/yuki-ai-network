@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 import tarfile
 import time
@@ -94,6 +95,8 @@ def _connect(machine: str, *, timeout: int = 20):
     if not password and not key_file:
         raise SystemExit(f"Set {prefix}PASSWORD or {prefix}KEY")
     client = paramiko.SSHClient()
+    # NOTE: AutoAddPolicy accepts any host key. Fine for the throwaway testnet
+    # VPS; production should use load_system_host_keys() + RejectPolicy().
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     client.connect(host, username=user, password=password,
                    key_filename=key_file, timeout=timeout,
@@ -280,12 +283,14 @@ def phase_vps(ssh) -> dict:
 
     # Run init (idempotent — skips if config.json exists)
     print("\nInitializing tYuki testnet on VPS...")
+    # shlex-quote password values so a stray quote/space/$ cannot truncate the
+    # remote command or inject shell syntax.
     env_prefix = (
         f"PYTHONPATH={td}/src "
         f"PYTHONUTF8=1 PYTHONUNBUFFERED=1 "
         f"OMP_NUM_THREADS=2 "
-        f"YUKI_NODE_PASSWORD={NODE_PASSWORD} "
-        f"YUKI_WORKER_PASSWORD={WORKER_PASSWORD} "
+        f"YUKI_NODE_PASSWORD={shlex.quote(NODE_PASSWORD)} "
+        f"YUKI_WORKER_PASSWORD={shlex.quote(WORKER_PASSWORD)} "
         f"YUKI_ALLOW_CPU_TRAINING=1 "
     )
     out = _must(ssh,
@@ -303,19 +308,22 @@ def phase_vps(ssh) -> dict:
     for m, addr in config["workers"].items():
         print(f"  Worker-{m}: {addr[:24]}...")
 
-    # Start coordinator server in background via bash -c so env vars work
-    print("\nStarting coordinator server on VPS...")
-    serve_cmd = (
-        f"bash -c 'export PYTHONPATH={td}/src "
+    # Start coordinator server in background via bash -c so env vars work.
+    # The inner bash string carries shlex-quoted password assignments; the
+    # whole string is then shlex-quoted once more for the outer login shell,
+    # so quotes inside passwords cannot break out of either layer.
+    inner = (
+        f"export PYTHONPATH={td}/src "
         f"PYTHONUTF8=1 PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2 "
-        f"YUKI_NODE_PASSWORD={NODE_PASSWORD} "
-        f"YUKI_WORKER_PASSWORD={WORKER_PASSWORD} "
+        f"YUKI_NODE_PASSWORD={shlex.quote(NODE_PASSWORD)} "
+        f"YUKI_WORKER_PASSWORD={shlex.quote(WORKER_PASSWORD)} "
         f"YUKI_ALLOW_CPU_TRAINING=1 "
         f"YUKI_AUDIT_PARALLEL=2; "
         f"cd {td} && "
         f"nohup {py} testnet_vps_runner.py serve "
-        f"> {td}/logs/serve.log 2>&1 &'"
+        f"> {td}/logs/serve.log 2>&1 &"
     )
+    serve_cmd = f"bash -c {shlex.quote(inner)}"
     _exec(ssh, serve_cmd, timeout=10, print_output=False)
 
     # Wait up to 30s for the port file to appear
@@ -497,7 +505,15 @@ def _start_worker(machine: str, ssh_worker, ssh_vps,
 
     # Build miner command. On Windows, quote each `set "VAR=value"` so the
     # trailing space before `&&` is not folded into the password value.
+    # cmd.exe has no analogue of shlex quoting: an embedded double quote or
+    # percent sign cannot be escaped reliably inside `cmd /c "..."`, so such
+    # passwords are rejected outright rather than spliced into the command.
     if is_windows:
+        bad = [c for c in ('"', '%', '&', '|', '^') if c in WORKER_PASSWORD]
+        if bad:
+            raise SystemExit(
+                "YUKI_WORKER_PASSWORD contains characters that cannot be "
+                f"safely passed through the Windows cmd launcher: {bad!r}")
         launch_cmd = (
             f'cmd /c "set "YUKI_WORKER_PASSWORD={WORKER_PASSWORD}" && '
             f'set "PYTHONPATH={pythonpath}" && '
@@ -527,12 +543,15 @@ def _start_worker(machine: str, ssh_worker, ssh_vps,
             f"--status-interval 10 "
             f"--retry-pause 5"
         )
-        launch_cmd = (
-            f"mkdir -p {miner_dir} && "
-            f"bash -c 'export YUKI_WORKER_PASSWORD={WORKER_PASSWORD} "
-            f"PYTHONPATH={pythonpath}; "
+        inner = (
+            f"export YUKI_WORKER_PASSWORD={shlex.quote(WORKER_PASSWORD)} "
+            f"PYTHONPATH={shlex.quote(pythonpath)}; "
             f"nohup {miner_cmd_bare} "
-            f"> {work_dir}/miner-{machine}.log 2>&1 &'"
+            f"> {shlex.quote(work_dir)}/miner-{machine}.log 2>&1 &"
+        )
+        launch_cmd = (
+            f"mkdir -p {shlex.quote(miner_dir)} && "
+            f"bash -c {shlex.quote(inner)}"
         )
 
     print(f"  Starting miner on worker-{machine}...")
@@ -550,8 +569,8 @@ def phase_status(ssh_vps) -> None:
     td = TESTNET_REMOTE
     env = (
         f"PYTHONPATH={td}/src PYTHONUTF8=1 "
-        f"YUKI_NODE_PASSWORD={NODE_PASSWORD} "
-        f"YUKI_WORKER_PASSWORD={WORKER_PASSWORD} "
+        f"YUKI_NODE_PASSWORD={shlex.quote(NODE_PASSWORD)} "
+        f"YUKI_WORKER_PASSWORD={shlex.quote(WORKER_PASSWORD)} "
     )
     out, _, _ = _exec(ssh_vps,
         f"cd {td} && {env} python3 testnet_vps_runner.py status 2>&1",

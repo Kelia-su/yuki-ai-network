@@ -101,7 +101,7 @@
     <div class="logo">Yuki <span>AI Network</span></div>
     <nav>
       <a href="https://github.com/Kelia-su/yuki-ai-network" data-en="GitHub" data-zh="GitHub">GitHub</a>
-      <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/whitepaper-v0.7-en.md" data-en="Whitepaper" data-zh="白皮书">Whitepaper</a>
+      <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/whitepaper-v0.8-en.md" data-en="Whitepaper" data-zh="白皮书">Whitepaper</a>
       <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/faq-zh.md" data-en="FAQ" data-zh="FAQ">FAQ</a>
       <button class="lang-btn" id="lang-btn" data-en="中文" data-zh="EN">中文</button>
     </nav>
@@ -352,6 +352,10 @@ function shortAddr(hex) {
   return 'yki1' + hex.slice(0, 10) + '…' + hex.slice(-6);
 }
 
+function escapeHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
 function fmt(amount) {
   return parseFloat(amount).toFixed(3);
 }
@@ -404,8 +408,8 @@ async function refreshLeaderboard() {
         : `<strong style="color:var(--accent)">${parseFloat(w.balance).toFixed(3)}</strong> <span style="font-size:12px;color:var(--muted)">tYUKI</span>`;
       return `<tr>
         <td style="color:var(--muted);font-size:13px">#${i + 1}</td>
-        <td><span class="lb-addr" title="${w.addr}">${shortAddr(w.addr)}</span><br><span style="font-size:11px;color:var(--muted)">${w.label} · ${w.os}</span></td>
-        <td style="font-size:13px">${w.gpu}</td>
+        <td><span class="lb-addr" title="${escapeHtml(w.addr)}">${escapeHtml(shortAddr(w.addr))}</span><br><span style="font-size:11px;color:var(--muted)">${escapeHtml(w.label)} · ${escapeHtml(w.os)}</span></td>
+        <td style="font-size:13px">${escapeHtml(w.gpu)}</td>
         <td>${bal}</td>
       </tr>`;
     }).join('');
@@ -444,7 +448,7 @@ function renderBlockStrip(blocks) {
     const rLabel = currentLang === 'zh' ? `${rCount} 奖励` : `${rCount} reward${rCount !== 1 ? 's' : ''}`;
     card.innerHTML = `
       <div class="bc-height">#${b.height}</div>
-      <div class="bc-hash">${(b.hash || '').slice(0, 8)}…</div>
+      <div class="bc-hash">${escapeHtml((b.hash || '').slice(0, 8))}…</div>
       <div class="bc-rewards">${hasRewards ? '● ' + rLabel : '—'}</div>`;
 
     card.addEventListener('click', () => {
@@ -455,7 +459,7 @@ function renderBlockStrip(blocks) {
       }
       expandedHeight = b.height;
       const refsHTML = (b.reward_refs && b.reward_refs.length)
-        ? b.reward_refs.map(r => `<span class="be-ref">${r}</span>`).join('')
+        ? b.reward_refs.map(r => `<span class="be-ref">${escapeHtml(r)}</span>`).join('')
         : `<span style="color:var(--muted);font-size:12px">${currentLang === 'zh' ? '无' : 'none'}</span>`;
 
       const lbHash = currentLang === 'zh' ? '哈希' : 'Hash';
@@ -465,7 +469,7 @@ function renderBlockStrip(blocks) {
 
       expandArea.innerHTML = `<div class="block-expand open">
         <div class="be-row"><div class="be-label">${lbHeight}</div><div class="be-val">${b.height}</div></div>
-        <div class="be-row"><div class="be-label">${lbHash}</div><div class="be-val">${b.hash || '—'}</div></div>
+        <div class="be-row"><div class="be-label">${lbHash}</div><div class="be-val">${escapeHtml(b.hash || '—')}</div></div>
         <div class="be-row"><div class="be-label">${lbRewards}</div><div class="be-val">${rCount}</div></div>
         <div class="be-refs"><div class="be-label">${lbRefs}</div>${refsHTML}</div>
       </div>`;
