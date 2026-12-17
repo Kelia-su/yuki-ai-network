@@ -4868,6 +4868,19 @@ class NativeNode:
                 )
             reward_ids = [int(row["id"]) for row in due]
             reward_refs = compute_reward_refs(conn, reward_ids)
+            # Distribute accumulated transfer fees to the block proposer.
+            # In single-producer mode the proposer is always self.producer_key;
+            # in v5 multi-producer mode it is validators[height % n].
+            fees = registry.fees_collected
+            if fees > units.ZERO and self.producer_key is not None:
+                if self.validators:
+                    proposer_hex = self.validators[height % len(self.validators)]
+                    proposer_pubkey = HybridPublicKey.from_bytes(bytes.fromhex(proposer_hex))
+                else:
+                    proposer_pubkey = self.producer_key.public_key
+                proposer_addr = address_commitment(proposer_pubkey, network=self.network)
+                if registry.exists(proposer_addr):
+                    registry.distribute_fees(proposer_addr, fees)
             block = self._write_block(
                 conn,
                 registry,

@@ -37,6 +37,11 @@ from .crypto.hybrid import (
 
 DOMAIN_ROTATION_POSSESSION = b"YUKI/v0.7/rotation-possession"
 
+# Minimum transfer fee: 0.000001 YUKI (1 µYUKI).
+# Prevents zero-cost spam/dust attacks while remaining negligible for
+# legitimate users (1,000 transfers costs 0.001 YUKI).
+MIN_TRANSFER_FEE = Decimal("0.000001")
+
 U64_MAX = 0xFFFFFFFFFFFFFFFF
 
 
@@ -85,6 +90,10 @@ class RotationError(AccountError):
 
 
 class InsufficientBalance(AccountError):
+    pass
+
+
+class FeeTooLow(AccountError):
     pass
 
 
@@ -649,6 +658,11 @@ class AccountRegistry:
             raise BadNonce(f"expected nonce {sender.next_nonce}, got {envelope.nonce}")
         if envelope.sender == envelope.recipient:
             raise AccountError("self-transfer is not supported by this prototype")
+        if envelope.fee < MIN_TRANSFER_FEE:
+            raise FeeTooLow(
+                f"transfer fee {units.format_amount(envelope.fee)} is below the "
+                f"minimum {units.format_amount(MIN_TRANSFER_FEE)}"
+            )
         message = envelope.signing_message()
         try:
             verify(sender.public_key, message, signature, ctx=envelope.signing_ctx())
@@ -781,6 +795,22 @@ class AccountRegistry:
         account = self._require(address)
         account.balance += value
         self.minted += value
+
+    def distribute_fees(self, address: bytes, amount: Decimal) -> None:
+        """Transfer accumulated transfer fees to a block proposer.
+
+        Unlike mint(), this moves value from fees_collected into the proposer's
+        balance without touching minted, preserving the supply invariant:
+            balances + fees_collected == minted - burned
+        """
+        value = units.parse(amount, field="distribute_fees amount")
+        if value == units.ZERO:
+            return
+        if value > self.fees_collected:
+            raise AccountError("distribute_fees amount exceeds fees_collected")
+        account = self._require(address)
+        account.balance += value
+        self.fees_collected -= value
 
     def burn(self, address: bytes, amount: Decimal, *, reason: str = "") -> None:
         value = units.parse(amount, field="burn amount")

@@ -42,7 +42,7 @@ def chain(wallets):
 
 
 def _signed(registry, wallet, *, sender, recipient, amount, nonce,
-            fee="0", expiry=100_000, key_version=1, chain_id=CHAIN_ID):
+            fee="0.000001", expiry=100_000, key_version=1, chain_id=CHAIN_ID):
     envelope = TransferEnvelope(
         sender=sender,
         recipient=recipient,
@@ -161,7 +161,7 @@ def test_wrong_key_signature_rejected(chain, wallets):
         sender=addr_alice,
         recipient=addr_bob,
         amount=Decimal("1"),
-        fee=Decimal("0"),
+        fee=Decimal("0.000001"),
         nonce=0,
         expiry_height=100_000,
         key_version=1,

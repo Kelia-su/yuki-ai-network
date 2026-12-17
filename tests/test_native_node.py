@@ -74,7 +74,7 @@ def signed_transfer(
     sender,
     recipient,
     amount="1",
-    fee="0",
+    fee="0.000001",
     nonce=0,
     expiry=1000,
     key_version=1,
@@ -144,7 +144,7 @@ def test_restart_preserves_nonce_balance_and_stable_receipt(tmp_path):
     restarted.transfer(env2, sig2)
     restarted.produce_block()
     again = make_node(db, producer=producer)
-    assert again.account(alice).balance == Decimal("5.9")
+    assert again.account(alice).balance == Decimal("5.899999")
     assert again.account(bob).balance == Decimal("4.0")
     assert again.reconcile()["reconciled"] is True
 
@@ -211,7 +211,7 @@ def test_concurrent_spenders_cannot_overdraw(tmp_path):
     assert len(successes) == 1
     assert len(failures) == 1
     assert isinstance(failures[0][1], (NonceConflict, InsufficientBalance))
-    assert node.account(alice).balance == Decimal("2")
+    assert node.account(alice).balance == Decimal("1.999999")
     assert node.account(bob).balance == Decimal("8")
     assert node.account(alice).next_nonce == 1
     assert node.reconcile()["reconciled"] is True
@@ -453,7 +453,7 @@ def test_rollback_reverts_reward_and_dependent_transfer_then_replays(tmp_path):
     assert replay["status"] == "accepted"
     node.produce_block()
     assert node.account(bob).balance == Decimal("2")
-    assert node.account(alice).balance == Decimal("3")
+    assert node.account(alice).balance == Decimal("2.999999")
 
     restarted = make_node(db, producer=producer)
     assert restarted.reconcile()["reconciled"] is True

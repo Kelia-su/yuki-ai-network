@@ -101,7 +101,7 @@ def test_envelope_is_exactly_107_bytes(chain):
     registry, alice, _, addr_alice, addr_bob = chain
     envelope, _ = signed(
         registry, alice, sender=addr_alice, recipient=addr_bob,
-        amount="1", fee="0", nonce=0,
+        amount="1", fee="0.000001", nonce=0,
     )
     raw = envelope.to_bytes()
     assert len(raw) == 107
@@ -115,7 +115,7 @@ def test_replayed_nonce_is_rejected(chain):
     registry, alice, _, addr_alice, addr_bob = chain
     envelope, signature = signed(
         registry, alice, sender=addr_alice, recipient=addr_bob,
-        amount="1", fee="0", nonce=0,
+        amount="1", fee="0.000001", nonce=0,
     )
     registry.transfer(envelope, signature)
     with pytest.raises(BadNonce):
@@ -126,7 +126,7 @@ def test_mutated_amount_breaks_the_signature(chain):
     registry, alice, _, addr_alice, addr_bob = chain
     envelope, signature = signed(
         registry, alice, sender=addr_alice, recipient=addr_bob,
-        amount="1", fee="0", nonce=0,
+        amount="1", fee="0.000001", nonce=0,
     )
     forged = TransferEnvelope(
         sender=envelope.sender, recipient=envelope.recipient,
@@ -141,7 +141,7 @@ def test_missing_mldsa_signature_is_not_a_fallback(chain):
     registry, alice, _, addr_alice, addr_bob = chain
     envelope, signature = signed(
         registry, alice, sender=addr_alice, recipient=addr_bob,
-        amount="1", fee="0", nonce=0,
+        amount="1", fee="0.000001", nonce=0,
     )
     only_ed25519 = HybridSignature(ed25519=signature.ed25519, ml_dsa=b"\x00" * 2420)
     with pytest.raises(InvalidSignature):
@@ -152,7 +152,7 @@ def test_cross_network_replay_is_rejected(chain):
     registry, alice, _, addr_alice, addr_bob = chain
     envelope, signature = signed(
         registry, alice, sender=addr_alice, recipient=addr_bob,
-        amount="1", fee="0", nonce=0, chain_id=0xDEAD0001,
+        amount="1", fee="0.000001", nonce=0, chain_id=0xDEAD0001,
     )
     with pytest.raises(WrongChain):
         registry.transfer(envelope, signature)
@@ -162,7 +162,7 @@ def test_expired_transaction_is_rejected(chain):
     registry, alice, _, addr_alice, addr_bob = chain
     envelope, signature = signed(
         registry, alice, sender=addr_alice, recipient=addr_bob,
-        amount="1", fee="0", nonce=0, expiry=5,
+        amount="1", fee="0.000001", nonce=0, expiry=5,
     )
     with pytest.raises(ExpiredTransaction):
         registry.transfer(envelope, signature, height=6)
@@ -172,7 +172,7 @@ def test_insufficient_balance(chain):
     registry, alice, _, addr_alice, addr_bob = chain
     envelope, signature = signed(
         registry, alice, sender=addr_alice, recipient=addr_bob,
-        amount="1000", fee="0", nonce=0,
+        amount="1000", fee="0.000001", nonce=0,
     )
     with pytest.raises(InsufficientBalance):
         registry.transfer(envelope, signature)
@@ -213,14 +213,14 @@ def test_rotation_keeps_the_identifier_and_retires_the_old_key(chain):
 
     stale_envelope, stale_signature = signed(
         registry, alice, sender=addr_alice, recipient=addr_bob,
-        amount="1", fee="0", nonce=1, key_version=1,
+        amount="1", fee="0.000001", nonce=1, key_version=1,
     )
     with pytest.raises(StaleKeyVersion):
         registry.transfer(stale_envelope, stale_signature)
 
     fresh_envelope, fresh_signature = signed(
         registry, alice, sender=addr_alice, recipient=addr_bob,
-        amount="1", fee="0", nonce=1, key_version=2,
+        amount="1", fee="0.000001", nonce=1, key_version=2,
     )
     registry.transfer(fresh_envelope, fresh_signature)
     assert registry.account(addr_alice).next_nonce == 2
@@ -250,7 +250,7 @@ def test_revoked_account_cannot_transact(chain):
     registry, alice, _, addr_alice, addr_bob = chain
     envelope, signature = signed(
         registry, alice, sender=addr_alice, recipient=addr_bob,
-        amount="1", fee="0", nonce=0,
+        amount="1", fee="0.000001", nonce=0,
     )
     registry.revoke(addr_alice)
     with pytest.raises(Exception) as excinfo:
