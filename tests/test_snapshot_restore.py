@@ -51,7 +51,7 @@ def transfer(node, sender_key, sender, recipient, amount, nonce):
         sender=sender,
         recipient=recipient,
         amount=Decimal(amount),
-        fee=Decimal("0"),
+        fee=Decimal("0.000001"),
         nonce=nonce,
         expiry_height=100_000,
         key_version=1,

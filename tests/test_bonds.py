@@ -118,14 +118,14 @@ def test_bonded_coins_cannot_be_transferred_away(tmp_path):
         node.lock_bond(worker.address(), "work-1", "8")
         key = worker.key_pair()
         envelope = TransferEnvelope(sender=worker.address(), recipient=challenger.address(),
-                                    amount=Decimal("5"), fee=Decimal("0"), nonce=0,
+                                    amount=Decimal("5"), fee=Decimal("0.000001"), nonce=0,
                                     expiry_height=1000, key_version=1, chain_id=CHAIN_ID)
         signature = key.sign(envelope.signing_message(), ctx=envelope.signing_ctx())
         with pytest.raises(Exception):
             node.transfer(envelope, signature)
         # Two coins are still spendable, so a small transfer succeeds.
         small = TransferEnvelope(sender=worker.address(), recipient=challenger.address(),
-                                 amount=Decimal("2"), fee=Decimal("0"), nonce=0,
+                                 amount=Decimal("1.999999"), fee=Decimal("0.000001"), nonce=0,
                                  expiry_height=1000, key_version=1, chain_id=CHAIN_ID)
         node.transfer(small, key.sign(small.signing_message(), ctx=small.signing_ctx()))
         assert node.reconcile()["reconciled"] is True
