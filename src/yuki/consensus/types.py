@@ -542,12 +542,21 @@ class CommitCertificate:
         )
 
     def has_threshold(self, total_validators: int,
-                      validator_set: Sequence[str] | None = None) -> bool:
+                      validator_set: Sequence[str] | None = None,
+                      *,
+                      verify_sigs: bool = False,
+                      validator_public_keys: "dict[str, object] | None" = None,
+                      ) -> bool:
         """Strict > 2/3 precommit threshold over unique validators.
 
         Duplicate votes and votes from other rounds/chains/heights do not count.
-        The caller should verify each signature and pass the current validator
-        set; this scaffold does not perform cryptographic verification.
+
+        When ``verify_sigs=True`` each precommit's cryptographic signature is
+        verified using ``validator_public_keys`` (a dict mapping validator id →
+        ``Validator`` from ``yuki.consensus.signing``).  Votes that fail
+        signature verification are silently excluded from the count.  Pass
+        ``verify_sigs=False`` (the default) to skip verification, e.g. in tests
+        that use the deterministic ``test_signature`` placeholder.
         """
         if isinstance(total_validators, bool) or not isinstance(total_validators, int):
             return False
@@ -581,6 +590,12 @@ class CommitCertificate:
                 return False
             if allowed is not None and vote.validator not in allowed:
                 continue
+            # Optional cryptographic signature verification.
+            if verify_sigs and validator_public_keys is not None:
+                from .signing import VOTE_CTX  # local import avoids circular dep
+                v = validator_public_keys.get(vote.validator)
+                if v is None or not v.verify(vote.signing_digest(), vote.signature, ctx=VOTE_CTX):
+                    continue  # skip invalid-sig votes rather than failing hard
             prior = seen.get(vote.validator)
             if prior is not None and prior != vote.block_hash:
                 return False
