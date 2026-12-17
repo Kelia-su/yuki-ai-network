@@ -1148,8 +1148,11 @@ class NativeNode:
                 raise NativeNodeError(f"work is already {row['status']}")
             if conn.execute("SELECT 1 FROM rewards WHERE work_id = ?", (work_id,)).fetchone():
                 raise NativeNodeError("work already has a reward; the amount is committed")
-            if conn.execute("SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
-                            (int(row["settlement_day"]), str(row["window_id"]))).fetchone():
+            if conn.execute(
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ? "
+                "AND pool = ? AND status = 'sealed'",
+                (int(row["settlement_day"]), str(row["window_id"]),
+                 str(row["pool"]))).fetchone():
                 # A sealed manifest is final; changing a work row afterwards would make
                 # the stored state disagree with the digest that was signed.
                 raise NativeNodeError("settlement window is already sealed")
@@ -1174,8 +1177,10 @@ class NativeNode:
             if row["status"] != "pending":
                 raise NativeNodeError(
                     f"reward is {row['status']}; only a pending reward can be reverted")
-            if conn.execute("SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
-                            (int(row["day"]), str(row["window_id"]))).fetchone():
+            if conn.execute(
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ? "
+                "AND pool = ? AND status = 'sealed'",
+                (int(row["day"]), str(row["window_id"]), str(row["pool"]))).fetchone():
                 raise NativeNodeError("settlement window is already sealed")
             conn.execute("UPDATE rewards SET status = 'reverted' WHERE id = ?", (int(row["id"]),))
             return {"work_id": work_id, "reward_id": int(row["id"]),
@@ -1522,8 +1527,9 @@ class NativeNode:
             if settlement_day > int(state["current_day"]):
                 raise NativeNodeError("settlement day is in the future of the test clock")
             if conn.execute(
-                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
-                (settlement_day, window),
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ? "
+                "AND pool = ? AND status = 'sealed'",
+                (settlement_day, window, POOL_TRAINING),
             ).fetchone() is not None:
                 raise FreezeNotAllowed(
                     "the settlement window is already sealed; late work cannot "
@@ -1781,8 +1787,9 @@ class NativeNode:
                             (coordinate_digest,)).fetchone():
                 raise NativeNodeError("replica group already exists")
             if conn.execute(
-                    "SELECT 1 FROM sealed_windows WHERE day=? AND window_id=?",
-                    (settlement_day, window_id)).fetchone():
+                    "SELECT 1 FROM sealed_windows WHERE day=? AND window_id=? "
+                    "AND pool=? AND status='sealed'",
+                    (settlement_day, window_id, POOL_TRAINING)).fetchone():
                 raise NativeNodeError("settlement window is sealed")
             conn.execute(
                 "INSERT INTO replica_groups(coordinate_digest, steps, slot_count, "
@@ -3258,8 +3265,10 @@ class NativeNode:
             if challenge is not None:
                 raise NativeNodeError("replica group has an unresolved challenge")
             sealed = conn.execute(
-                "SELECT 1 FROM sealed_windows WHERE day=? AND window_id=?",
-                (int(group["settlement_day"]), str(group["window_id"]))).fetchone()
+                "SELECT 1 FROM sealed_windows WHERE day=? AND window_id=? "
+                "AND pool=? AND status='sealed'",
+                (int(group["settlement_day"]), str(group["window_id"]),
+                 POOL_TRAINING)).fetchone()
             if sealed is not None:
                 raise NativeNodeError("settlement window is already sealed")
             slots = conn.execute(
@@ -3466,8 +3475,9 @@ class NativeNode:
             if settlement_day > int(state["current_day"]):
                 raise NativeNodeError("settlement day is in the future of the test clock")
             if conn.execute(
-                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
-                (settlement_day, window),
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ? "
+                "AND pool = ? AND status = 'sealed'",
+                (settlement_day, window, POOL_TRAINING),
             ).fetchone() is not None:
                 raise FreezeNotAllowed(
                     "the settlement window is already sealed; late work cannot "
@@ -3663,8 +3673,9 @@ class NativeNode:
             if settlement_day > int(state["current_day"]):
                 raise NativeNodeError("settlement day is in the future of the test clock")
             if conn.execute(
-                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
-                (settlement_day, window)).fetchone() is not None:
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ? "
+                "AND pool = ? AND status = 'sealed'",
+                (settlement_day, window, POOL_TRAINING)).fetchone() is not None:
                 raise FreezeNotAllowed("the settlement window is already sealed")
             if not registry.exists(bytes(assignment.account)):
                 raise NativeNodeError("text-work beneficiary is not registered")
@@ -3803,8 +3814,10 @@ class NativeNode:
             if str(row["status"]) != "pending_review":
                 raise NativeNodeError(f"work is {row['status']}, not pending review")
             if conn.execute(
-                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
-                (int(row["settlement_day"]), str(row["window_id"]))).fetchone() is not None:
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ? "
+                "AND pool = ? AND status = 'sealed'",
+                (int(row["settlement_day"]), str(row["window_id"]),
+                 str(row["pool"]))).fetchone() is not None:
                 raise FreezeNotAllowed(
                     "the settlement window is sealed; promotion would change a fixed denominator")
             height_row = conn.execute(
@@ -4394,8 +4407,10 @@ class NativeNode:
             if work is None:
                 raise UnknownLedgerObject(f"unknown work {work_id}")
             if conn.execute(
-                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ?",
-                (int(work["settlement_day"]), str(work["window_id"])),
+                "SELECT 1 FROM sealed_windows WHERE day = ? AND window_id = ? "
+                "AND pool = ? AND status = 'sealed'",
+                (int(work["settlement_day"]), str(work["window_id"]),
+                 str(work["pool"])),
             ).fetchone() is not None:
                 raise FreezeNotAllowed(
                     "the settlement window is sealed; use its stored manifest allocation"
