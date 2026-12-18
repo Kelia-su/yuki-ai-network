@@ -207,14 +207,14 @@ def test_v5_tampered_cert_rejected(tmp_path: Path):
 
 
 def test_v5_wrong_proposer_rejected(tmp_path: Path):
-    """A node whose key is not the round-robin proposer cannot produce v5."""
+    """A node whose key is not in the validator set cannot produce v5."""
     keys, hexes = _make_cluster(3)
-    # Height 1 proposer is keys[1]; pass keys[0] as the local producer key.
-    wrong_proposer_key = keys[0]
+    # Use a key that is NOT in the validator set.
+    outsider_key = HybridKeyPair.generate()
 
-    node = _open_node(tmp_path / "node.db", wrong_proposer_key, hexes)
+    node = _open_node(tmp_path / "node.db", outsider_key, hexes)
     try:
-        with pytest.raises(BlockValidationError, match="proposer"):
+        with pytest.raises(BlockValidationError, match="validator set"):
             node.produce_block(commit_cert=dict(_PLACEHOLDER_CERT))
     finally:
         node.store.close()

@@ -867,11 +867,10 @@ class NativeNode:
         if block.version == NATIVE_BLOCK_VERSION_V5:
             if not self.validators:
                 raise BlockValidationError("v5 block requires a configured validators list")
-            expected_proposer = self.validators[block.height % len(self.validators)]
-            if block.producer != expected_proposer:
+            if block.producer not in self.validators:
                 raise BlockValidationError(
-                    f"v5 block {block.height} proposer mismatch: "
-                    f"expected {expected_proposer[:16]}… got {block.producer[:16]}…")
+                    f"v5 block {block.height} proposer not in validator set: "
+                    f"{block.producer[:16]}…")
             try:
                 public_key = HybridPublicKey.from_bytes(bytes.fromhex(block.producer))
                 signature = HybridSignature.from_bytes(bytes.fromhex(block.signature))
@@ -1109,10 +1108,11 @@ class NativeNode:
             if self.producer_key is None:
                 raise BlockValidationError(
                     "commit_cert requires a local producer_key to sign as proposer")
-            proposer = self.validators[height % len(self.validators)]
-            if proposer != self.producer_public:
+            # coordinator mode: local key must be in the validator set (any slot)
+            if self.producer_public not in self.validators:
                 raise BlockValidationError(
-                    f"local key is not the proposer for height {height}")
+                    "commit_cert requires the local key to be in the validator set")
+            proposer = self.producer_public
             cert_json = json.dumps(commit_cert, sort_keys=True)
             unsigned = NativeBlock(
                 height=height,

@@ -708,17 +708,7 @@ def _v5_proposer_loop(node: NativeNode, state, interval: float,
             if not node.clock_is_manual:
                 node.sync_clock_to_utc()
             validators = list(getattr(node, "validators", []) or [])
-            if validators:
-                state_height = None
-                with node.store.read() as conn:
-                    row = conn.execute(
-                        "SELECT height FROM node_state WHERE id = 1").fetchone()
-                    state_height = int(row[0]) if row else 0
-                proposer_hex = validators[(state_height + 1) % len(validators)]
-            else:
-                proposer_hex = ""
-            if (not validators
-                    or proposer_hex != getattr(node, "producer_public", "")):
+            if not validators:
                 block = node.produce_block()
                 print(json.dumps(
                     {"event": "auto-block", "height": block.get("height"),
