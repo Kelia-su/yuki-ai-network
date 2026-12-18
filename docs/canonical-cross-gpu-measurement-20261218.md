@@ -25,6 +25,142 @@ Pairs tested:
 - **local vs 101**: different GPU model, same OS, different torch/CUDA
 - **154 vs 101**: same GPU model, different OS, different torch/CUDA
 
+## Results — original canonical path
+
+### [1] Fixture scale (d_model=16, 1 step)
+
+Reference hash: `3abe31d105b6457f0f231231e86298ad0c51ea2f72dd96798bf6ae763ed7a892`
+
+| Machine | Hash | Match |
+| --- | --- | --- |
+| local (3070, Win) | `3abe31d1…` | YES |
+| 154 (5060, Linux) | `3abe31d1…` | YES |
+| 101 (5060, Win, torch 2.14) | `3abe31d1…` | YES |
+
+### [2] Production scale (d_model=256, batch=32, ctx=64, 1 step)
+
+| Machine | Hash | Loss |
+| --- | --- | --- |
+| local (3070, Win) | `90d82c91e9ff34a0035bfaeb9ab147f8f74f47b378c131c3df2fc53bd97bfea0` | 6.238286 |
+| 154 (5060, Linux) | `90d82c91e9ff34a0035bfaeb9ab147f8f74f47b378c131c3df2fc53bd97bfea0` | 6.238286 |
+| 101 (5060, Win, torch 2.14) | `90d82c91e9ff34a0035bfaeb9ab147f8f74f47b378c131c3df2fc53bd97bfea0` | 6.238286 |
+
+### [3] Production scale — 128 steps (primary cross-machine hash)
+
+| Machine | Hash | Loss | Time (original) |
+| --- | --- | --- | --- |
+| local (3070, Win) | `7058c76be4d221d0e2bbdca05dee8a2a53a390392b661c5cc562c88bc2e3be03` | 19.934160 | 1,713 s |
+| 154 (5060, Linux) | `7058c76be4d221d0e2bbdca05dee8a2a53a390392b661c5cc562c88bc2e3be03` | 19.934160 | 1,969 s |
+| 101 (5060, Win, torch 2.14) | `7058c76be4d221d0e2bbdca05dee8a2a53a390392b661c5cc562c88bc2e3be03` | 19.934160 | pending |
+
+**All three machines: bitwise-identical hashes at all checkpoints.**
+
+This covers three distinct axes simultaneously:
+- different GPU model (RTX 3070 vs RTX 5060)
+- different OS (Windows vs Linux)
+- different torch version and CUDA build (2.10+cu128 vs 2.14+cu130)
+
+## Results — optimised canonical path (commit `d0cc9e9`)
+
+Phase-1 optimisation: attention `_Attention.forward/backward` merges
+`B = batch * heads` into one leading dimension, replacing O(B×K) Python
+kernel launches with O(K). Added `_mm_batched` and `_sum_batched_dim1`.
+
+### Speed comparison
+
+| Machine | ms/step original | ms/step optimised | Speedup | 128-step total |
+| --- | --- | --- | --- | --- |
+| local (3070, Win) | 13,388 ms | 6,434 ms | **2.08×** | 823 s |
+| 154 (5060, Linux) | 15,382 ms | 9,480 ms | **1.62×** | 1,213 s |
+
+### Hash verification after optimisation
+
+| Machine | Fixture hash | 1-step hash | 128-step hash |
+| --- | --- | --- | --- |
+| local (3070, Win) | `3abe31d1…` ✓ | `90d82c91…` ✓ | `7058c76b…` ✓ |
+| 154 (5060, Linux) | `3abe31d1…` ✓ | `90d82c91…` ✓ | `7058c76b…` ✓ |
+
+**Hashes identical to original path and across machines after optimisation.**
+
+## Speed summary
+
+| Path | ms/step (3070) | Relative to cuBLAS (48 ms) | 128-step time |
+| --- | --- | --- | --- |
+| cuBLAS (reference) | ~48 ms | 1× | ~6 s |
+| canonical original | 13,388 ms | 279× | 28.6 min |
+| canonical optimised | 6,434 ms | 134× | 13.7 min |
+| Python-layer ceiling (estimated) | ~1,000 ms | ~21× | ~2.1 min |
+| CUDA C++ kernel target | 100–250 ms | 2–5× | 13–32 s |
+
+Profiling shows ~1 s of GPU compute but 6.5 s wall time: the bottleneck
+is Python→CUDA dispatch in the _mm_raw K-loop (256 launches per mm call,
+~3,500 launches per step total). Pure-Python optimisations are near their
+ceiling; further gains require a CUDA C++ deterministic GEMM kernel.
+
+## Interpretation
+
+### What this confirms
+
+1. **Different GPU model + different OS + different torch/CUDA version:
+   canonical path produces bitwise-identical 128-step weight hashes.**
+2. The phase-1 attention batching optimisation preserves all hashes
+   while halving wall time on the 3070.
+
+### Production audit architecture
+
+```
+training (cuBLAS, fast) → submit → audit by same-fingerprint node (cuBLAS)
+                                         |
+                           dispute / no matching auditor
+                                         |
+                     canonical replay (arbitration, any hardware)
+                     ~14 min for 128 steps on a 3070 (optimised)
+```
+
+Canonical replay is the arbitration standard, not the routine audit path.
+
+### Next optimisation step
+
+A CUDA C++ deterministic GEMM extension (torch.utils.cpp_extension) with
+explicit IEEE-754 FP32 `__fmaf_rn` accumulation in k=0…K-1 order and
+shared-memory tiling would eliminate Python dispatch overhead entirely.
+Expected: 100–250 ms/step (2–5× of cuBLAS), 128-step time under 30 s.
+See `docs/canonical-optimization-review-notes.md` for the full roadmap.
+
+## Comparison with Gensyn REE
+
+Gensyn's REE (production 2026) uses a similar approach at the kernel level
+for near-native speed. Yuki's canonical path uses pure Python operators
+(deliberately slow, designed as a reference). The phase-1 optimisation
+closes 2× of the gap; the remaining 134× requires the kernel-level
+implementation described above.
+
+
+## Purpose
+
+Determine whether the canonical training path (`src/yuki/canonical_model.py`)
+produces bitwise-identical weight hashes across different GPU models, operating
+systems, and PyTorch builds.
+
+The canonical path uses hand-written backward passes for every reduction and
+scatter operation (matmul, sum, embedding, affine, attention, layernorm, AdamW)
+to eliminate device-specific floating-point non-associativity.
+
+Script: `scripts/canonical_cross_gpu_bench.py` (commit `66ed221`)
+
+## Hardware matrix
+
+| Machine | GPU | OS | torch | CUDA |
+| --- | --- | --- | --- | --- |
+| local | RTX 3070 Laptop | Windows (win32) | 2.10.0+cu128 | 12.8 |
+| 154 | RTX 5060 | Linux (linux) | 2.10.0+cu128 | 12.8 |
+| 101 | RTX 5060 | Windows (win32) | 2.14.1+cu130 | 13.0 |
+
+Pairs tested:
+- **local vs 154**: different GPU model, different OS, same torch/CUDA
+- **local vs 101**: different GPU model, same OS, different torch/CUDA
+- **154 vs 101**: same GPU model, different OS, different torch/CUDA
+
 ## Results
 
 ### [1] Fixture scale (d_model=16, 1 step)
