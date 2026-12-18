@@ -33,7 +33,7 @@
 - [x] node_store.py 迁移去 `executescript()`，迁移在事务内可回滚（`46219f4`）
 - [x] `tasks.base_digest` 统一 TEXT 存储（`46219f4`）
 - [x] 快照与状态导出（app_snapshots）的恢复演练（`3f15d05`）
-- [x] DB 备份策略：脚本就绪（`3f15d05` backup_node.py / snapshot_drill.py）；VPS cron 定时部署进行中
+- [x] DB 备份策略：脚本就绪，VPS systemd timer `yuki-backup.timer` 每日 02:00 CST 执行，保留最近 7 份（`80ba239` 配置落地）
 
 ---
 
@@ -51,7 +51,7 @@
 
 ## 五、运维与工程化
 
-- [x] VPS 临时脚本整合为 scripts/testnet_admin.py（`3f15d05`）；服务器端旧脚本待删
+- [x] VPS 临时脚本整合为 scripts/testnet_admin.py（`3f15d05`）；服务器端 33 个调试脚本已清除
 - [x] 出块与窗口 seal 自动化基础：genesis_utc UTC 时钟 + auto_block_interval（`15422f8`）
 - [x] 节点监控脚本 monitor_node.py（`6c76cdf`）；告警接入待部署
 - [x] 结构化日志指南 + start_miner PYTHONUTF8 默认（`6c76cdf`）
