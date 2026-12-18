@@ -51,7 +51,10 @@ Reference hash: `3abe31d105b6457f0f231231e86298ad0c51ea2f72dd96798bf6ae763ed7a89
 | --- | --- | --- | --- |
 | local (3070, Win) | `7058c76be4d221d0e2bbdca05dee8a2a53a390392b661c5cc562c88bc2e3be03` | 19.934160 | 1,713 s |
 | 154 (5060, Linux) | `7058c76be4d221d0e2bbdca05dee8a2a53a390392b661c5cc562c88bc2e3be03` | 19.934160 | 1,969 s |
-| 101 (5060, Win, torch 2.14) | `7058c76be4d221d0e2bbdca05dee8a2a53a390392b661c5cc562c88bc2e3be03` | 19.934160 | pending |
+| 101 (5060, Win, torch 2.14) | `7058c76be4d221d0e2bbdca05dee8a2a53a390392b661c5cc562c88bc2e3be03` | 19.934160 | 5,599 s* |
+
+\* 101 runs xmrig (XMR) at ~100% CPU load; Python scheduler contention
+accounts for the 3.3× wall-time difference vs the local 3070.
 
 **All three machines: bitwise-identical hashes at all checkpoints.**
 
