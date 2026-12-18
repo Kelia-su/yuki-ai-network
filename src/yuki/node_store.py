@@ -1344,6 +1344,23 @@ class NodeStore:
             self._conn.commit()
 
     @contextmanager
+    def draft_transaction(self) -> Iterator[sqlite3.Connection]:
+        """``BEGIN IMMEDIATE`` but always roll back: a read-only draft sandbox.
+
+        Lets callers execute write-path logic (block construction, hash
+        computation) and discard every mutation, so proposal drafts never
+        leave stranded rows behind if the process dies mid-round.
+        """
+        with self._lock:
+            if self._conn.in_transaction:
+                raise NodeStoreError("nested NodeStore transaction")
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            finally:
+                self._conn.rollback()
+
+    @contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
             yield self._conn

@@ -862,7 +862,8 @@ class NativeNode:
                 ("complete" if current.minted == units.ZERO else "legacy",),
             )
 
-    def _verify_block(self, block: NativeBlock) -> None:
+    def _verify_block(self, block: NativeBlock, *,
+                      skip_cert_quorum: bool = False) -> None:
         # v5 multi-producer path
         if block.version == NATIVE_BLOCK_VERSION_V5:
             if not self.validators:
@@ -892,22 +893,23 @@ class NativeNode:
                     block_hash=cert_data["block_hash"],
                     votes=votes,
                 )
-                if cert.height != block.height:
-                    raise BlockValidationError(
-                        f"v5 block {block.height} commit certificate height mismatch: "
-                        f"cert.height={cert.height}")
-                if cert.chain_id != self.chain_id:
-                    raise BlockValidationError(
-                        f"v5 block {block.height} commit certificate chain_id mismatch: "
-                        f"cert.chain_id={cert.chain_id!r}")
-                _validator_public_keys = self._validator_pubkeys
-                if not cert.has_threshold(len(self.validators), verify_sigs=True,
-                                          validator_public_keys=_validator_public_keys):
-                    raise BlockValidationError(
-                        f"v5 block {block.height} commit certificate lacks 2/3 quorum")
-                if cert.block_hash != block.hash:
-                    raise BlockValidationError(
-                        f"v5 block {block.height} certificate block_hash mismatch")
+                if not skip_cert_quorum:
+                    if cert.height != block.height:
+                        raise BlockValidationError(
+                            f"v5 block {block.height} commit certificate height mismatch: "
+                            f"cert.height={cert.height}")
+                    if cert.chain_id != self.chain_id:
+                        raise BlockValidationError(
+                            f"v5 block {block.height} commit certificate chain_id mismatch: "
+                            f"cert.chain_id={cert.chain_id!r}")
+                    _validator_public_keys = self._validator_pubkeys
+                    if not cert.has_threshold(len(self.validators), verify_sigs=True,
+                                              validator_public_keys=_validator_public_keys):
+                        raise BlockValidationError(
+                            f"v5 block {block.height} commit certificate lacks 2/3 quorum")
+                    if cert.block_hash != block.hash:
+                        raise BlockValidationError(
+                            f"v5 block {block.height} certificate block_hash mismatch")
             except (KeyError, TypeError, ValueError) as exc:
                 raise BlockValidationError(
                     f"v5 block {block.height} commit_cert_json invalid: {exc}") from exc
@@ -1004,6 +1006,10 @@ class NativeNode:
                     app_hash=(str(row["app_hash"] or "")
                               if "app_hash" in keys else ""),
                     reward_refs=tuple(reward_refs_raw),
+                    commit_cert_json=(str(row["commit_cert_json"])
+                                      if "commit_cert_json" in keys
+                                      and row["commit_cert_json"] is not None
+                                      else None),
                 )
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 raise BlockValidationError(f"block {expected} is malformed: {exc}") from exc
@@ -1045,7 +1051,7 @@ class NativeNode:
             if block.state_root != _state_root(str(row["state_json"])):
                 raise BlockValidationError(f"block {expected} state root mismatch")
             self._registry_from_json(str(row["state_json"]))
-            self._verify_block(block)
+            self._verify_block(block, skip_cert_quorum=True)
             for txid in block.txids:
                 tx = conn.execute(
                     "SELECT block_height, status FROM transactions WHERE txid = ?",
@@ -4827,14 +4833,18 @@ class NativeNode:
 
     # -- blocks and rollback ----------------------------------------------
 
-    def produce_block(self, *, commit_cert: dict | None = None) -> dict:
+    def produce_block(self, *, commit_cert: dict | None = None,
+                      _draft: bool = False) -> dict:
         """Confirm eligible rewards and append one signed native block.
 
         Without ``commit_cert`` a v4 single-producer block is written.  With a
         ``commit_cert`` (a serialized commit certificate carrying precommit
-        votes) a v5 multi-producer block is written: the local key must be the
-        round-robin proposer for the new height and the certificate is stored
-        on the block for independent verification.
+        votes) a v5 multi-producer block is written: the local key must be in
+        the validator set (coordinator mode) and the certificate is stored on
+        the block for independent verification.
+
+        With ``_draft=True`` every mutation is rolled back, so callers can
+        compute the deterministic next-block hash without committing it.
         """
         if commit_cert is not None:
             if self.producer_key is None:
@@ -4843,7 +4853,9 @@ class NativeNode:
             if not self.validators:
                 raise NativeNodeError(
                     "commit_cert requires a configured validators list")
-        with self.store.transaction() as conn:
+        store_ctx = (self.store.draft_transaction() if _draft
+                     else self.store.transaction())
+        with store_ctx as conn:
             state, registry = self._load(conn)
             height = int(state["height"]) + 1
             day = int(state["current_day"])
@@ -4897,17 +4909,10 @@ class NativeNode:
             # block's state_json captures the post-distribution one, and the
             # two persisted states diverge at the same height.
             # Single-producer mode: proposer is self.producer_key.
-            # v5 multi-producer mode: validators[height % n].
+            # v5 coordinator mode: proposer is always self.producer_key (the coordinator).
             fees = registry.fees_collected
             if fees > units.ZERO and self.producer_key is not None:
-                if self.validators:
-                    proposer_hex = self.validators[height % len(self.validators)]
-                    _p_vid = _consensus_validator_id(
-                        HybridPublicKey.from_bytes(bytes.fromhex(proposer_hex))
-                    )
-                    proposer_pubkey = self._validator_pubkeys[_p_vid].public_key
-                else:
-                    proposer_pubkey = self.producer_key.public_key
+                proposer_pubkey = self.producer_key.public_key
                 proposer_addr = address_commitment(proposer_pubkey, network=self.network)
                 if registry.exists(proposer_addr):
                     registry.distribute_fees(proposer_addr, fees)
@@ -4969,15 +4974,14 @@ class NativeNode:
     def v5_proposal_hash(self) -> tuple:
         """Return (height, block_hash) for the next v5 block without committing.
 
-        Uses produce_block(placeholder_cert) + rollback_to to learn the
-        deterministic content hash that validators must sign.  The cert is
-        excluded from NativeBlock.payload(), so the hash is stable.
+        Uses produce_block(_draft=True) to run the full block-assembly path
+        inside a transaction that is always rolled back.  The cert is excluded
+        from NativeBlock.payload(), so the hash is stable regardless of which
+        cert the proposer ultimately attaches.
         """
-        draft = self.produce_block(commit_cert=dict(self._V5_PLACEHOLDER_CERT))
-        height = int(draft["height"])
-        block_hash = str(draft["hash"])
-        self.rollback_to(height - 1)
-        return height, block_hash
+        draft = self.produce_block(
+            commit_cert=dict(self._V5_PLACEHOLDER_CERT), _draft=True)
+        return int(draft["height"]), str(draft["hash"])
 
     def rollback_to(self, height: int) -> dict:
         """Restore a prior canonical snapshot and revert dependent activity.
