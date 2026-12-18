@@ -99,6 +99,37 @@ def _mm_raw(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     return out
 
 
+def _mm_batched(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Batched matrix product with the same fixed k-order accumulation.
+
+    a: (B, M, K), b: (B, K, N) -> out: (B, M, N).
+    For every batch element and every output cell the arithmetic sequence is
+    exactly the one of ``_mm_raw`` applied per batch slice: k = 0, 1, 2, ...
+    with one element-wise multiply-add per step.  Batching only widens the
+    element-wise tensors; element-wise kernels are per-cell independent, so
+    the results are bitwise identical to the per-batch loop while replacing
+    B*K Python-level kernel launches with K.
+    """
+    B, M, K = a.shape
+    N = b.shape[2]
+    out = torch.zeros((B, M, N), dtype=DTYPE, device=a.device)
+    for k in range(K):
+        out = out + a[:, :, k : k + 1] * b[:, k : k + 1, :]
+    return out
+
+
+def _sum_batched_dim1(x: torch.Tensor) -> torch.Tensor:
+    """Batched fixed-order row sum for (B, R, C) -> (B, R).
+
+    Same accumulation order as ``_sum_raw(x[b], 1)`` applied per batch slice;
+    batching only widens the per-step element-wise tensors.
+    """
+    total = torch.zeros((x.shape[0], x.shape[1]), dtype=DTYPE, device=x.device)
+    for column in range(x.shape[2]):
+        total = total + x[:, :, column]
+    return total
+
+
 def _exp_raw(x: torch.Tensor) -> torch.Tensor:
     """exp in float32 from range reduction and a Horner polynomial."""
     x = torch.clamp(x, -20.0, 20.0)
@@ -350,28 +381,39 @@ class _Attention(torch.autograd.Function):
     """Scaled dot-product attention with a manual, fixed-order backward.
 
     q, k, v: (batch, seq, heads, head_dim); mask: (seq, seq) additive.
-    The backward writes every head's gradients in a fixed loop, so no reduction can be
-    reordered by the device.
+
+    Phase-1 optimisation: batch and head dimensions are merged into one
+    leading dimension B = batch * heads, and every matrix product runs
+    through ``_mm_batched`` so the Python-level loop is over the K dimension
+    only.  ``_mm_batched`` accumulates k = 0, 1, 2, ... in exactly the order
+    ``_mm_raw`` used per head, and the softmax rows are unchanged by the
+    (B*seq, seq) flattening, so every output element performs the same
+    arithmetic sequence as before and the weight hash is preserved.
     """
 
     @staticmethod
     def forward(ctx, q, k, v, mask, scale):
         qd, kd, vd, md = q.detach(), k.detach(), v.detach(), mask.detach()
         batch, seq, heads, head_dim = qd.shape
-        out = torch.empty((batch, seq, heads, head_dim), dtype=qd.dtype, device=qd.device)
-        probs_all = torch.empty((batch, seq, heads, seq), dtype=qd.dtype, device=qd.device)
-        for item in range(batch):
-            for head in range(heads):
-                qh = qd[item, :, head, :]
-                kh = kd[item, :, head, :]
-                vh = vd[item, :, head, :]
-                scores = _mm_raw(qh, kh.transpose(0, 1)) * scale + md
-                probs = _softmax_raw(scores)
-                probs_all[item, :, head, :] = probs
-                out[item, :, head, :] = _mm_raw(probs, vh)
-        ctx.save_for_backward(qd, kd, vd, probs_all)
+        B = batch * heads
+
+        # (batch, seq, heads, head_dim) -> (B, seq, head_dim)
+        qf = qd.permute(0, 2, 1, 3).reshape(B, seq, head_dim)
+        kf = kd.permute(0, 2, 1, 3).reshape(B, seq, head_dim)
+        vf = vd.permute(0, 2, 1, 3).reshape(B, seq, head_dim)
+
+        # scores: (B, seq, seq)
+        scores = _mm_batched(qf, kf.transpose(1, 2)) * scale + md.unsqueeze(0)
+        # row softmax: flatten to (B*seq, seq); rows are independent
+        probs = _softmax_raw(scores.reshape(B * seq, seq)).reshape(B, seq, seq)
+        # out: (B, seq, head_dim)
+        out_f = _mm_batched(probs, vf)
+
+        out_full = out_f.reshape(batch, heads, seq, head_dim).permute(0, 2, 1, 3)
+        probs_full = probs.reshape(batch, heads, seq, seq).permute(0, 2, 1, 3)
+        ctx.save_for_backward(qd, kd, vd, probs_full)
         ctx.scale = scale
-        return out
+        return out_full
 
     @staticmethod
     def backward(ctx, grad):
@@ -379,22 +421,24 @@ class _Attention(torch.autograd.Function):
         scale = ctx.scale
         grad = grad.detach()
         batch, seq, heads, head_dim = q.shape
-        dq = torch.zeros_like(q)
-        dk = torch.zeros_like(k)
-        dv = torch.zeros_like(v)
-        for item in range(batch):
-            for head in range(heads):
-                qh = q[item, :, head, :]
-                kh = k[item, :, head, :]
-                vh = v[item, :, head, :]
-                probs = probs_all[item, :, head, :]
-                d_out = grad[item, :, head, :]
-                dv[item, :, head, :] = _mm_raw(probs.transpose(0, 1), d_out)
-                d_probs = _mm_raw(d_out, vh.transpose(0, 1))
-                inner = d_probs - _sum_raw(d_probs * probs, 1).unsqueeze(1)
-                d_scores = probs * inner
-                dq[item, :, head, :] = _mm_raw(d_scores, kh) * scale
-                dk[item, :, head, :] = _mm_raw(d_scores.transpose(0, 1), qh) * scale
+        B = batch * heads
+
+        qf = q.permute(0, 2, 1, 3).reshape(B, seq, head_dim)
+        kf = k.permute(0, 2, 1, 3).reshape(B, seq, head_dim)
+        vf = v.permute(0, 2, 1, 3).reshape(B, seq, head_dim)
+        probs = probs_all.permute(0, 2, 1, 3).reshape(B, seq, seq)
+        d_out = grad.permute(0, 2, 1, 3).reshape(B, seq, head_dim)
+
+        dvf = _mm_batched(probs.transpose(1, 2), d_out)
+        d_probs = _mm_batched(d_out, vf.transpose(1, 2))
+        inner = d_probs - _sum_batched_dim1(d_probs * probs).unsqueeze(2)
+        d_scores = probs * inner
+        dqf = _mm_batched(d_scores, kf) * scale
+        dkf = _mm_batched(d_scores.transpose(1, 2), qf) * scale
+
+        dq = dqf.reshape(batch, heads, seq, head_dim).permute(0, 2, 1, 3)
+        dk = dkf.reshape(batch, heads, seq, head_dim).permute(0, 2, 1, 3)
+        dv = dvf.reshape(batch, heads, seq, head_dim).permute(0, 2, 1, 3)
         return dq, dk, dv, None, None
 
 
