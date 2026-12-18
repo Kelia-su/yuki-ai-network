@@ -28,3 +28,4 @@ runs/
 
 # The research model artifact is an explicit release, not a cache.
 !release/**/*.pt
+dist/
