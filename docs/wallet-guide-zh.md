@@ -194,9 +194,24 @@ curl -X POST https://yukiainetwork.com/yuki-api/transfer \
 
 ---
 
-## 附：现有钱包文件位置
+## 附：常用命令速查
 
-| 文件 | 账户 | 地址 |
-|---|---|---|
-| `D:\Yuki\worker-103.yukibak` | worker-103 | `ada6dac1...` |
-| `D:\Yuki\worker-local.yukibak` | 本地测试 | `dac72620...` |
+```bash
+# 创建
+python -m yuki wallet create --keystore my-wallet.yukibak --name alice
+
+# 查余额
+python -m yuki wallet info --keystore my-wallet.yukibak
+
+# 转账
+python -m yuki wallet send --keystore my-wallet.yukibak --to yki1... --amount 1
+
+# 恢复
+python -m yuki wallet restore --keystore recovered.yukibak --name alice
+
+# 密钥轮换
+python -m yuki wallet rotate --keystore my-wallet.yukibak
+
+# 历史记录
+python -m yuki wallet history --limit 20
+```
