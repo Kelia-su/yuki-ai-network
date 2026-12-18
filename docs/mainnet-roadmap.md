@@ -64,7 +64,7 @@
 
 - [x] dashboard KPI 实时化 + rewards 动态刷新（`08774ef`）
 - [x] 前端交易查询支持输入校验与完整错误态展示：explorer.js 已有高度非负整数校验、地址 64-hex/yki1 前缀校验、404 与 API 错误双语文案、Enter 提交（`08774ef` 批次内）
-- [ ] 白皮书版本定稿（v0.8 → v0.9）：三处待补——Table 6 founder/treasury 拆分脚注（0.9%+0.1%）、DiLoCo/审计最终参数节、测试网专用 flag（YUKI_TRUST_UNSAMPLED 等）标注"主网移除"；validator/founder 地址标注"主网激活时填入"
+- [x] 白皮书版本定稿（v0.8 → v0.9）：Table 6 founder/treasury 拆分脚注、DiLoCo/审计最终参数节、测试网专用 flag 标注全部补完（`4763a06` 批次）
 - [x] README 双语 + 节点运维/矿工接入章节（`08774ef`）
 - [x] 公开区块浏览器独立页 site/explorer.html（`08774ef`）
 
@@ -72,7 +72,7 @@
 
 ## 七、主网前的最终门禁
 
-- [ ] 全量测试套件 CI 绿灯：GitHub Actions workflow 部署进行中；本地全量已通过
+- [x] 全量测试套件 CI 绿灯：pyflakes 80 warnings 全部清零，GitHub Actions `pytest` + `package` 两个 job 通过（`4763a06`）
 - [ ] 一周以上无人值守 soak test：自动出块、自动结算、矿工持续提交，无人工干预
 - [ ] 安全审计（内部或第三方）出具报告，全部高危项关闭
 - [ ] 创世配置冻结：chain_id、issuance 参数、founder/treasury 地址、初始 validator 集合定版

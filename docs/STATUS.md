@@ -10,13 +10,17 @@ question does not belong in the second.
 
 
 
-Current baseline: commit `9c64546`. The working tree is clean and
+Current baseline: commit `4096976`. The working tree is clean and
 
-`pyflakes src scripts tests` reports nothing.
+`pyflakes src scripts tests` reports nothing (80 warnings resolved in `4763a06`).
 
 
 
-Current suite (2026-12-12): **1331 passed in 461 seconds**, single-host CPU,
+Current suite (2026-12-18): **1331 passed**, CI green on GitHub Actions (`pytest` + `package` jobs).
+
+VPS node running v0.9 code at `yukiainetwork.com`, serving `/yuki-api/health` and `/yuki-api/head` live.
+
+Previous suite (2026-12-12): **1331 passed in 461 seconds**, single-host CPU,
 
 temporary files on local D:. CI runs the same command on every push; the last code-bearing
 
