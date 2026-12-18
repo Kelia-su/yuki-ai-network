@@ -1,6 +1,6 @@
 # Dashboard deployment
 
-The read-only dashboard that answers `yuki.topofcloud.top` (Section 22's
+The read-only dashboard that answers `yukiainetwork.com` (Section 22's
 "issuance dashboard" and "contribution dashboard" pages), plus everything needed
 to rebuild it.
 
@@ -16,7 +16,7 @@ code the tests exercise — not from a hand-maintained HTML file.
 | `/opt/yuki-web/vendor` | vendored `dilithium-py` wheel (host has no pip) |
 | `/opt/yuki-web/snapshot.json` | fallback state if live computation fails |
 | `/etc/systemd/system/yuki-web.service` | unit, runs as user `yuki`, 256 MiB cap |
-| `/etc/caddy/Caddyfile` | site block for `yuki.topofcloud.top` |
+| `/etc/caddy/Caddyfile` | site block for `yukiainetwork.com` |
 
 The service listens on `127.0.0.1:8010`; Caddy terminates TLS (automatic
 Let's Encrypt) and adds HSTS/CSP headers. The unit runs with
@@ -51,7 +51,7 @@ It never edits other site blocks and never stops unrelated services.
 
 ```bash
 curl -fsS http://127.0.0.1:8010/healthz
-curl -fsS https://yuki.topofcloud.top/api/state | head -c 400
+curl -fsS https://yukiainetwork.com/api/state | head -c 400
 systemctl status yuki-web.service --no-pager
 journalctl -u yuki-web.service -n 30 --no-pager
 ```
@@ -80,5 +80,5 @@ host depends on `/opt/yuki-web`.
   write access.
 * The Caddyfile backup from before the first deployment is kept in
   `/root/backups/`. If the host's Caddyfile is edited by hand later, re-check
-  that the Yuki block was not duplicated (`grep -c yuki.topofcloud.top`).
+  that the Yuki block was not duplicated (`grep -c yukiainetwork.com`).
 * This dashboard shows simulation output only. Test YUKI has no value.

@@ -287,7 +287,7 @@ def main():
     print("\n" + "=" * 60)
     print("Settlement complete!")
     print(f"  Token: tYuki has been issued to participating workers")
-    print(f"  Check: https://yuki.topofcloud.top/yuki-api/health")
+    print(f"  Check: https://yukiainetwork.com/yuki-api/health")
     print("=" * 60)
 
 

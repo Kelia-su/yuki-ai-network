@@ -199,9 +199,9 @@ Credentials and node paths are read from environment variables — see `scripts/
 
 ### Block Explorer
 
-Live block and account data: **[https://yuki.topofcloud.top/explorer.html](https://yuki.topofcloud.top/explorer.html)**
+Live block and account data: **[https://yukiainetwork.com/explorer.html](https://yukiainetwork.com/explorer.html)**
 
-Dashboard: **[https://yuki.topofcloud.top/](https://yuki.topofcloud.top/)**
+Dashboard: **[https://yukiainetwork.com/](https://yukiainetwork.com/)**
 
 ---
 
@@ -248,9 +248,9 @@ python scripts/testnet_admin.py resolve-disputes --day 3
 
 ### 区块浏览器
 
-实时区块与账户查询：**[https://yuki.topofcloud.top/explorer.html](https://yuki.topofcloud.top/explorer.html)**
+实时区块与账户查询：**[https://yukiainetwork.com/explorer.html](https://yukiainetwork.com/explorer.html)**
 
-监控台：**[https://yuki.topofcloud.top/](https://yuki.topofcloud.top/)**
+监控台：**[https://yukiainetwork.com/](https://yukiainetwork.com/)**
 
 ---
 

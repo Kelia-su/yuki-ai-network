@@ -3,7 +3,7 @@
 
   // ── Config ──────────────────────────────────────────────────────────────────
   const params = new URLSearchParams(location.search);
-  const API = (params.get("api") || "https://yuki.topofcloud.top/yuki-api").replace(/\/+$/, "");
+  const API = (params.get("api") || "https://yukiainetwork.com/yuki-api").replace(/\/+$/, "");
 
   document.getElementById("headApi").textContent = API;
 

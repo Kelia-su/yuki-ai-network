@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Idempotent installer for the Yuki dashboard on yuki.topofcloud.top.
+# Idempotent installer for the Yuki dashboard on yukiainetwork.com.
 # Backs up the existing Caddy/nginx configuration and static sites first.
 set -euo pipefail
 
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 PAYLOAD_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="/opt/yuki-web"
-DOMAIN="yuki.topofcloud.top"
+DOMAIN="yukiainetwork.com"
 PORT="8010"
 BACKUP_DIR="/root/backups/yuki-${STAMP}"
 

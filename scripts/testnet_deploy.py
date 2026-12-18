@@ -58,7 +58,7 @@ def _load_passwords() -> None:
             f"  export YUKI_WORKER_PASSWORD=..."
         )
 
-# Caddy config snippet — added under yuki.topofcloud.top block
+# Caddy config snippet — added under yukiainetwork.com block
 CADDY_SNIPPET_TMPL = (
     "    # tYuki testnet API — added by testnet_deploy.py\n"
     "    handle /yuki-api/* {{\n"
@@ -400,14 +400,14 @@ def _update_caddy(ssh, port: int) -> None:
                         new_lines.append(line)
                 current = "\n".join(new_lines)
             # Insert snippet before the last closing brace of the domain block
-            if "yuki.topofcloud.top" in current:
+            if "yukiainetwork.com" in current:
                 # Find the closing } of the domain block and insert before it
                 idx = current.rfind("}")
                 updated = current[:idx] + snippet + "\n" + current[idx:]
             else:
                 # Domain not found — append a new block
                 updated = (current + "\n"
-                           + f"yuki.topofcloud.top {{\n{snippet}}}\n")
+                           + f"yukiainetwork.com {{\n{snippet}}}\n")
             # Write updated config
             _must(ssh,
                 f"cat > {caddyfile} << 'YUKICADDY'\n{updated}\nYUKICADDY",
@@ -433,7 +433,7 @@ def phase_workers(ssh_vps, ssh_101, ssh_154) -> None:
     sftp_vps = ssh_vps.open_sftp()
     config_text = _sftp_get_text(sftp_vps, td + "/config.json")
     config = json.loads(config_text)
-    coordinator_url = "https://yuki.topofcloud.top/yuki-api"
+    coordinator_url = "https://yukiainetwork.com/yuki-api"
     sftp_vps.close()
 
     for machine, ssh_worker in (("101", ssh_101), ("154", ssh_154)):
@@ -666,7 +666,7 @@ def main():
     print("\n" + "=" * 60)
     print("Deployment complete!")
     print("=" * 60)
-    print("\nCoordinator: https://yuki.topofcloud.top/yuki-api/health")
+    print("\nCoordinator: https://yukiainetwork.com/yuki-api/health")
     print("Token:       tYuki")
     print("\nAfter workers complete their jobs, run:")
     print("  python scripts/testnet_settle.py")

@@ -120,7 +120,7 @@
         view: "home",
         consoleTab: "overview",
         simRunning: true,
-        apiBaseUrl: "https://yuki.topofcloud.top/yuki-api", // pre-wired testnet proxy
+        apiBaseUrl: "https://yukiainetwork.com/yuki-api", // pre-wired testnet proxy
         apiLive: false,
         network: { ...SPEC_NETWORK },
         headBlock: { ...SPEC_HEAD_BLOCK },

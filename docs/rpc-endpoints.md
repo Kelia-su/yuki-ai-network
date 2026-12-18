@@ -25,7 +25,7 @@ so dashboards can poll them. Loopback binds behave exactly as before — the
 VPS relay path (127.0.0.1:38025) is unchanged.
 
 Caddy exposes only these read routes publicly at
-`https://yuki.topofcloud.top/yuki-api/*`: `/health`, `/head`, `/block/…`,
+`https://yukiainetwork.com/yuki-api/*`: `/health`, `/head`, `/block/…`,
 `/account/…`, `/transaction/…` (method-restricted to GET by the Caddyfile
 CORS header `GET, OPTIONS`; write POSTs are not proxied).
 
