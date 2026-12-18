@@ -6,7 +6,6 @@ YUKI tokens.
 
 **Testnet live** · [yukiainetwork.com](https://yukiainetwork.com) ·
 [Explorer](https://yukiainetwork.com/explorer.html) ·
-[Dashboard](https://yukiainetwork.com/dashboard.html) ·
 [Whitepaper v0.9](docs/whitepaper-v0.9-en.md) ·
 [FAQ](docs/faq-en.md)
 
