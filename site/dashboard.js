@@ -120,7 +120,7 @@
         view: "home",
         consoleTab: "overview",
         simRunning: true,
-        apiBaseUrl: "https://yukiainetwork.com/yuki-api", // pre-wired testnet proxy
+        apiBaseUrl: location.origin + "/yuki-api", // same-origin relative — works on any domain
         apiLive: false,
         network: { ...SPEC_NETWORK },
         headBlock: { ...SPEC_HEAD_BLOCK },
