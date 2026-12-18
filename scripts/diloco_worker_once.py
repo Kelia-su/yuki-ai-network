@@ -137,13 +137,8 @@ def _run_real_training(
 
 def _load_baseline_weights_numpy(baseline_path: Path) -> dict[str, np.ndarray]:
     """Load baseline weights as numpy arrays without importing torch."""
-    import pickle  # noqa: S403 — trusted local file
-
-    with open(baseline_path, "rb") as f:
-        # torch.save uses pickle; we can load the raw dict with pickle + numpy
-        # but tensor objects won't reconstruct without torch.  Use torch if
-        # available, otherwise fall back to a lightweight npz sidecar if present.
-        pass
+    # torch.save uses pickle; tensor objects won't reconstruct without torch.
+    # Try the npz sidecar written by build_baseline first, then torch.
 
     # Try npz sidecar written by build_baseline (see two_machine_diloco_test.py)
     sidecar = baseline_path.with_suffix(".weights.npz")
@@ -191,9 +186,9 @@ def main() -> int:
     _fallback_reason: str | None = None
     if not use_synthetic:
         try:
-            import torch  # type: ignore  # noqa: F401
-            from yuki import text_lm as _tlm  # noqa: F401
-            from yuki.text_work import _execute_fixed_segment as _efs  # noqa: F401
+            import importlib.util
+            if importlib.util.find_spec("torch") is None:
+                raise ImportError("torch not installed")
         except (ImportError, Exception) as _exc:
             use_synthetic = True
             _fallback_reason = repr(_exc)

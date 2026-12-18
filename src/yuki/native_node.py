@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Iterable
 
-from . import CHAIN_ID, SIGNATURE_SUITE, canonical, issuance, native_state, replication, text_work, units
+from . import CHAIN_ID, MAINNET_CHAIN_ID, SIGNATURE_SUITE, canonical, issuance, native_state, replication, text_work, units
 from .anchors import EMPTY_MODEL_ROOT
 from .native_commit import (
     assignment_key as _assignment_key,
@@ -587,7 +587,28 @@ class NativeNode:
             raise NativeNodeError("clock_day must not be negative")
         self.store = NodeStore(db_path, network=network)
         self.network = network
-        self.chain_id = CHAIN_ID
+        # Mainnet nodes bind the distinct mainnet chain id so testnet-signed
+        # envelopes (CHAIN_ID = testnet marker) fail the chain_id check on
+        # replay instead of being accepted cross-network.
+        self.chain_id = MAINNET_CHAIN_ID if network == "yuki-mainnet" else CHAIN_ID
+        # Hard-disable testnet escape hatches on the mainnet network.  These
+        # flags exist to make drills and soak tests cheap on testnet; a mainnet
+        # process started with any of them present must fail fast rather than
+        # silently accept unsampled or CPU-registered work.
+        if network == "yuki-mainnet":
+            import os as _os
+            _forbidden = {
+                "YUKI_TRUST_UNSAMPLED": "trust-unsampled skips replay audits",
+                "YUKI_TRUST_CROSS_BACKEND": "cross-backend trust skips referee attestation",
+                "YUKI_ALLOW_CPU_TRAINING": "CPU task registration is testnet/drill only",
+                "YUKI_ALLOW_INSECURE_TRUST": "insecure-trust guard may not be lifted",
+            }
+            _set = {name: why for name, why in _forbidden.items()
+                    if _os.environ.get(name, "0") == "1"}
+            if _set:
+                raise NativeNodeError(
+                    "refusing to start yuki-mainnet with testnet flags: "
+                    + ", ".join(f"{k} ({v})" for k, v in sorted(_set.items())))
         self.producer_key = producer_key
         self.producer_public = (
             producer_key.public_key.to_bytes().hex()

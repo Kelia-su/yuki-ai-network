@@ -2,7 +2,6 @@
 import sys
 sys.path.insert(0, "src")
 
-import hashlib
 import pytest
 from yuki.work import WorkError, DuplicateWork, RejectedWork, TrainingWorkLedger
 from yuki.training import TrainConfig, train_worker

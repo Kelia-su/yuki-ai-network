@@ -24,11 +24,14 @@ simulation output, not a claim of production readiness.
 from __future__ import annotations
 
 __version__ = "0.1.0"
-__whitepaper_version__ = "0.7"
+__whitepaper_version__ = "0.9"
 
 NETWORK_NAME = "yuki-testnet"
 #: Chain identifier bound into every signed envelope (4 bytes, Section 20.8).
-CHAIN_ID = 0x59554B01  # "YUK" + testnet marker
+CHAIN_ID = 0x59554B01       # "YUK" + testnet marker
+#: Mainnet chain id — distinct from testnet so testnet signatures cannot replay.
+#: Frozen at genesis; changing this after launch is a hard fork.
+MAINNET_CHAIN_ID = 0x59554B00  # "YUK" + mainnet marker (0x00 = production)
 PROTOCOL_VERSION = 1
 SIGNATURE_SUITE = "ed25519+ml-dsa-44"
 
@@ -37,6 +40,7 @@ __all__ = [
     "__whitepaper_version__",
     "NETWORK_NAME",
     "CHAIN_ID",
+    "MAINNET_CHAIN_ID",
     "PROTOCOL_VERSION",
     "SIGNATURE_SUITE",
 ]

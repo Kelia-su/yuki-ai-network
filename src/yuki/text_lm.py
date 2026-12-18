@@ -412,7 +412,6 @@ def _enable_gradient_checkpointing(model) -> None:
     uses checkpointing).  Applies only to ByteTransformer; other model classes
     are silently skipped.
     """
-    torch = _torch()
     from torch.utils.checkpoint import checkpoint as _ckpt
 
     encoder = getattr(model, "encoder", None)

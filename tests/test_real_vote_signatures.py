@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 
+import pytest
+
 from yuki.consensus.chain import Chain, ChainParams
 from yuki.consensus.node import ConsensusNode, test_signature as make_test_sig
 from yuki.consensus.signing import Validator, validator_id

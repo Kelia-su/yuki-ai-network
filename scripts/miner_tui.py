@@ -379,7 +379,6 @@ def _handle_key(key: str, state: SharedState, stop: threading.Event) -> None:
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main(argv=None) -> int:
-    from yuki import miner as miner_mod
     from yuki.miner import (
         MinerError, WorkdirLock,
         apply_thread_environment, configure_cpu_backend,

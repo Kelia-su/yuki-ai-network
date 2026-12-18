@@ -84,7 +84,6 @@ def test_fee_distributed_to_proposer_and_rollback_to_fee_block_preserves_it(tmp_
     node.produce_block()
 
     # Height before the fee-bearing transfer block
-    height_before = node.status()["height"]
     producer_balance_before = node.account(producer_addr).balance
 
     # Submit transfer (fee = 0.000001) to bob, not to the proposer

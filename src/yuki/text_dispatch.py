@@ -345,6 +345,38 @@ class TextCoordinator:
     def __init__(self, node, runtime_dir, *, promote_accounts=None,
                  object_store_url: str | None = None):
         self.node = node
+        # A coordinator bound to a mainnet node must refuse the testnet
+        # escape hatches even if a stale environment leaks the flags in:
+        # unsampled trust skips replay audits, cross-backend trust skips
+        # referee attestation and CPU registration is drill-only.
+        if getattr(node, "network", None) == "yuki-mainnet":
+            _flagged = {
+                "YUKI_TRUST_UNSAMPLED": "trust-unsampled skips replay audits",
+                "YUKI_TRUST_CROSS_BACKEND": "cross-backend trust skips referee attestation",
+                "YUKI_ALLOW_CPU_TRAINING": "CPU task registration is testnet/drill only",
+                "YUKI_ALLOW_INSECURE_TRUST": "insecure-trust guard may not be lifted",
+                "YUKI_AUDIT_RATE": None,
+            }
+            for _flag, _why in _flagged.items():
+                _raw = os.environ.get(_flag)
+                if _raw is None:
+                    continue
+                if _flag == "YUKI_AUDIT_RATE":
+                    # Mainnet enforces the protocol minimum sampling rate.
+                    try:
+                        _rate = float(_raw)
+                    except (TypeError, ValueError) as exc:
+                        raise DispatchError(
+                            "YUKI_AUDIT_RATE must be a float") from exc
+                    if _rate < 0.001:
+                        raise DispatchError(
+                            "yuki-mainnet requires YUKI_AUDIT_RATE >= 0.001 "
+                            "(protocol minimum sampling rate)")
+                    continue
+                if _raw == "1":
+                    raise DispatchError(
+                        f"refusing yuki-mainnet coordinator with {_flag}"
+                        + (f" ({_why})" if _why else ""))
         self.runtime = validate_database_path(Path(runtime_dir) / "location").parent.resolve()
         self.objects = self.runtime / "objects"
         self.objects.mkdir(parents=True, exist_ok=True)
@@ -1393,7 +1425,7 @@ class TextCoordinator:
                                         if _lrow["step_leaf_digest"] else None)
                 if worker_root_hex and _leaf_digest:
                     from .text_work import deserialise_leaf_data
-                    from . import step_cert as _sc, merkle as _merkle
+                    from . import merkle as _merkle
                     try:
                         _raw = self._accepted_blob(_leaf_digest)
                         _leaves = deserialise_leaf_data(_raw)
@@ -2379,7 +2411,7 @@ def wallet_command(argv):
     parser.add_argument("--wallet", type=Path, required=True)
     parser.add_argument("--password-env")
     parser.add_argument("--account", default="text-worker")
-    parser.add_argument("--network", choices=("yuki-testnet", "yuki-devnet"), default="yuki-testnet")
+    parser.add_argument("--network", choices=("yuki-testnet", "yuki-devnet", "yuki-mainnet"), default="yuki-testnet")
     parser.add_argument("--url")
     parser.add_argument("--allow-lan", action="store_true")
     parser.add_argument("--lan-token-file", type=Path,

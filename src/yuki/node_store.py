@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet")
+SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet", "yuki-mainnet")
 SCHEMA_VERSION = 40
 
 SCHEMA = """

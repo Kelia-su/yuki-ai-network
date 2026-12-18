@@ -13,7 +13,6 @@ Covers:
 from __future__ import annotations
 
 import math
-import os
 import tempfile
 from pathlib import Path
 
@@ -153,7 +152,7 @@ def test_convergence_metrics_empty():
 # Integration tests: run_diloco_rounds (require torch + text_work pipeline)
 # ---------------------------------------------------------------------------
 
-def _make_baseline(tmpdir: Path) -> tuple[Path, Path, "TextWorkAssignment"]:
+def _make_baseline(tmpdir: Path) -> tuple:
     """Create a minimal baseline checkpoint + corpus for a tiny model."""
     import sys
     sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
@@ -226,9 +225,6 @@ def test_run_diloco_lr1_momentum0_equals_plain_avg():
 
         from yuki.diloco_coordinator import run_diloco_rounds
         import sys; sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-        from yuki import text_lm, audit
-        from yuki.text_work import _execute_fixed_segment, _delta_arrays
-        import numpy as np
 
         # Run DiLoCo with lr=1, momentum=0 (1 round, 2 workers)
         results = run_diloco_rounds(

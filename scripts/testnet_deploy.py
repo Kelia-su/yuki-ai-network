@@ -25,8 +25,6 @@ import argparse
 import json
 import os
 import shlex
-import sys
-import tarfile
 import time
 from io import BytesIO
 from pathlib import Path
@@ -499,7 +497,6 @@ def _start_worker(machine: str, ssh_worker, ssh_vps,
     # Workers connect through the SSH relay (testnet_ssh_relay.py on 192.168.1.103)
     # which forwards their requests to VPS 127.0.0.1:38025.
     # The miner --allow-lan flag and URL point at the relay's LAN address.
-    vps_port = config.get("_port", 38025)
     relay_host = os.environ.get("YUKI_RELAY_HOST", "192.168.1.103")
     relay_port = int(os.environ.get("YUKI_RELAY_PORT", "18765"))
     lan_url = f"http://{relay_host}:{relay_port}"
@@ -628,7 +625,7 @@ def main():
 
     if args.phase in ("all", "vps"):
         print("\n[VPS] Deploying coordinator...")
-        config = phase_vps(ssh_vps)
+        phase_vps(ssh_vps)
 
     if args.phase in ("all", "workers"):
         if args.phase == "workers":

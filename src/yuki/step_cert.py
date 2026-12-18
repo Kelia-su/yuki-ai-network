@@ -54,11 +54,11 @@ from __future__ import annotations
 
 import hashlib
 import struct
-from typing import Callable, Sequence
+from typing import Sequence
 
 import numpy as np
 
-from . import canonical, merkle
+from . import merkle
 
 STEP_CERT_DOMAIN = b"YUKI/v1/step-certificate"
 

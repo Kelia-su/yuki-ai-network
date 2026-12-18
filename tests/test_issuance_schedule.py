@@ -60,7 +60,7 @@ def test_daily_cap_month2_decay():
 
 def test_daily_cap_formula_spot_checks():
     for month in [1, 10, 50, 100, 149, 150, 181]:
-        from decimal import Decimal, localcontext
+        from decimal import localcontext
         with localcontext() as ctx:
             ctx.prec = 50
             decaying = INITIAL_DAILY_CAP * (MONTHLY_DECAY ** (month - 1))

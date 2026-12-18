@@ -26,7 +26,7 @@ def test_compressed_smaller_than_raw():
     blob = encode_delta_topk(delta, fraction=0.1, quantise=True)
     # If compression fired, it starts with the prefix
     if blob[:2] == _ZLIB_PREFIX:
-        raw = zlib.compress(zlib.decompress(blob[2:]), level=6)  # just checking sizes
+        # just checking sizes
         assert len(blob) < len(zlib.decompress(blob[2:])) + 2
 
 
@@ -60,7 +60,6 @@ def test_round_trip_with_int8():
 
 def test_backward_compat_uncompressed():
     """Old uncompressed blobs (no prefix) must still decode correctly."""
-    delta = _make_sparse_delta()
     # Build an uncompressed blob by bypassing zlib (force raw by using a blob
     # that doesn't compress well — all-random fp32 data)
     rng = np.random.default_rng(99)

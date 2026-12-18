@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from yuki.fairness import (
     CONSUMER, MID, DATACENTER,
-    Contribution, FairnessPolicy, FairnessResult, FairnessError, allocate,
+    Contribution, FairnessPolicy, FairnessError, allocate,
 )
 from yuki import units
 

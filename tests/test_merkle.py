@@ -2,7 +2,6 @@
 import sys
 sys.path.insert(0, "src")
 
-import math
 import pytest
 from yuki.merkle import (
     leaf_hash, node_hash, root, root_of_data, audit_path, verify_inclusion, MerkleError
@@ -79,7 +78,7 @@ def test_verify_inclusion_wrong_root_rejects():
     n = 4
     items = [LEAVES_DATA[i] for i in range(n)]
     hashes = [leaf_hash(item) for item in items]
-    r = root(hashes)
+    root(hashes)
     path = audit_path(0, hashes)
     wrong_root = bytes(32)
     assert not verify_inclusion(items[0], index=0, size=n, path=path, expected_root=wrong_root)

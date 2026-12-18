@@ -27,9 +27,6 @@ worth knowing about.
 
 from __future__ import annotations
 
-import hashlib
-import os
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +40,6 @@ from yuki.text_work import (
     TextWorkAssignment,
     TextWorkAudit,
     audit_worker_result,
-    audit_worker_result_cpu_referee,
     encode_evidence,
     parse_evidence,
     run_worker_segment,
@@ -507,7 +503,6 @@ def test_attack_a6_optimizer_skip(cheat_fixture, tmp_path):
     assignment = cheat_fixture["assignment"]
     baseline_path = cheat_fixture["baseline_path"]
     corpus_path = cheat_fixture["corpus_path"]
-    honest = cheat_fixture["honest"]
     root = cheat_fixture["root"]
     corpus = cheat_fixture["corpus"]
 
@@ -547,9 +542,7 @@ def test_attack_a7_stale_evidence(cheat_fixture, tmp_path):
     assignment = cheat_fixture["assignment"]
     baseline_path = cheat_fixture["baseline_path"]
     corpus_path = cheat_fixture["corpus_path"]
-    honest = cheat_fixture["honest"]
     root = cheat_fixture["root"]
-    corpus = cheat_fixture["corpus"]
 
     # Create a second assignment with a different task_id
     stale_assignment = TextWorkAssignment(
@@ -594,41 +587,6 @@ def test_attack_a7_stale_evidence(cheat_fixture, tmp_path):
 # Bonus: fp16 rounding against the CPU referee path
 # ---------------------------------------------------------------------------
 
-def test_bonus_fp16_vs_referee_tolerances(cheat_fixture):
-    """BONUS: fp16 rounding against the looser CPU-referee tolerances.
-
-    The referee path uses atol=2e-3 (calibrated for GPU cross-backend noise).
-    For a tiny model (d=8) with small weights, fp16 rounding error per element
-    is ~5e-4 * |x|.  With |x| ~ 0.1, that is ~5e-5 << 2e-3 per element.
-
-    If the global relative-L2 guard is also loose enough, fp16 rounding *could*
-    slip through the referee path on very small models.
-
-    This test documents the behaviour: either CAUGHT (good — the global L2
-    guard catches it) or PASSED (finding — the referee atol is too loose for
-    fp16-quantised workers even on small models).  We record the stats either
-    way so the calibration can be updated.
-    """
-    honest_delta = _get_honest_delta(cheat_fixture)
-    fp16_delta = {
-        k: v.astype(np.float16).astype(np.float64)
-        for k, v in honest_delta.items()
-    }
-
-    assignment = cheat_fixture["assignment"]
-    baseline_path = cheat_fixture["baseline_path"]
-    corpus_path = cheat_fixture["corpus_path"]
-    root = cheat_fixture["root"]
-    corpus = cheat_fixture["corpus"]
-
-    work_dir = root / "bonus_fp16_referee"
-    honest_opt = _get_honest_optimizer_state(cheat_fixture)
-    ckpt_path, evidence = _forge_checkpoint_and_evidence(
-        assignment, baseline_path, corpus, work_dir, fp16_delta,
-        honest_optimizer_state=honest_opt,
-    )
-
-    # Call the referee logic directly (bypass the wrapper's verify_share=True)
 def test_bonus_fp16_vs_referee_tolerances(cheat_fixture):
     """BONUS (now fixed): fp16 rounding is caught at parse time, not at replay.
 

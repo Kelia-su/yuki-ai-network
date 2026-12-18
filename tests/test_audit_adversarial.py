@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import json
 import os
 import threading
 from pathlib import Path
@@ -36,7 +35,6 @@ from yuki.text_dispatch import (
     TextCoordinator, DispatchConflict, DispatchAuthError, DispatchError,
     make_server,
 )
-from yuki.text_protocol import digest
 
 
 # ---------------------------------------------------------------------------
@@ -198,14 +196,12 @@ def test_forged_delta_digest_rejected(adv_fixture, tmp_path):
         evidence = f.honest_evidence
         checkpoint = f.honest_checkpoint
         checkpoint_sha = hashlib.sha256(checkpoint).hexdigest()
-        evidence_sha = hashlib.sha256(evidence).hexdigest()
 
         # Compute an honest delta_commitment, then tamper the evidence
         _, honest_delta = text_work.parse_evidence(evidence)
         honest_dc = delta_digest(honest_delta)
 
         # Build forged evidence: flip the first byte of the delta array
-        import io, numpy as np
         header_honest, honest_delta_arrays = text_work.parse_evidence(evidence)
         forged_delta = {k: v.copy() for k, v in honest_delta_arrays.items()}
         first_key = next(iter(forged_delta))

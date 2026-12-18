@@ -24,7 +24,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from yuki import SIGNATURE_SUITE, canonical, merkle, step_cert, text_lm, text_work
+from yuki import SIGNATURE_SUITE, canonical, merkle, text_lm, text_work
 from yuki.accounts import registration_message
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.crypto.wallet import Wallet

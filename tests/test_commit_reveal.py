@@ -29,10 +29,10 @@ from yuki.crypto.wallet import Wallet
 from yuki.accounts import registration_message
 from yuki.native_node import NativeNode
 from yuki.text_dispatch import (
-    TextCoordinator, DispatchConflict, DispatchError, make_server,
+    TextCoordinator, DispatchError, make_server,
     commitment_message, COMMIT_CONTEXT,
 )
-from yuki.text_protocol import checked_digest, digest
+from yuki.text_protocol import digest
 
 
 # ---------------------------------------------------------------------------

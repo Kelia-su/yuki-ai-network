@@ -258,7 +258,6 @@ def run(client, command: str, timeout: int = 900) -> tuple[int, str]:
 def launch_worker(client, machine: str, worker_id: int, start_step: int, steps: int) -> dict:
     """Run the worker script remotely; return its JSON summary line."""
     info = _probe_machine(client, machine)
-    remote_root = info["remote_root"]   # for SFTP paths
     cmd_root = info["cmd_root"]         # for shell cd / paths in commands
     python_bin = info["python"]
     if info["is_windows"]:
@@ -342,7 +341,6 @@ def main() -> int:
 
         start_step = 4  # baseline already trained 4 steps
         outer = OuterSGD(lr=0.7, momentum=0.9)
-        outer_adv = OuterSGD(lr=0.7, momentum=0.9)   # separate instance for adversary check
         global_digest = "baseline"
 
         for round_idx in range(args.rounds):

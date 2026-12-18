@@ -1252,7 +1252,7 @@ def audit_worker_result(
     if _codec_bound is not None:
         try:
             _codec_bound_f = float(_codec_bound)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError):
             return _failed_audit(
                 assignment, evidence=evidence_bytes,
                 reason="invalid delta_codec_error_bound in evidence header",

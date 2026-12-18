@@ -335,7 +335,7 @@ def cmd_init(_args):
 
     print(f"\n{'='*60}")
     print("tYuki Testnet initialized!")
-    print(f"  Token:    tYuki")
+    print("  Token:    tYuki")
     print(f"  Treasury: {treasury_address[:20]}...")
     for m, addr in workers.items():
         adigest = assignments[m][0]["assignment_digest"]

@@ -30,7 +30,6 @@ from torch.utils.checkpoint import checkpoint as torch_checkpoint
 from yuki.text_lm import (
     TrainingConfig,
     build_model,
-    causal_mask,
     make_optimizer,
     run_steps,
     configure_determinism,
@@ -65,7 +64,6 @@ PROBE_STEPS = 5
 def enable_gradient_checkpointing(model: nn.Module) -> None:
     """Patch TransformerEncoder layers to use gradient checkpointing."""
     encoder: nn.TransformerEncoder = model.encoder  # type: ignore[attr-defined]
-    original_forward = encoder.forward
 
     def ckpt_forward(src, mask=None, src_key_padding_mask=None, is_causal=None):
         output = src
@@ -103,9 +101,7 @@ def probe_config(
         enable_gradient_checkpointing(model)
 
     if DEVICE == "cuda":
-        after_alloc = torch.cuda.memory_allocated() / 1024**2
-    else:
-        after_alloc = 0.0
+        torch.cuda.reset_peak_memory_stats()
 
     # Synthetic corpus: random bytes
     import numpy as np
@@ -117,7 +113,7 @@ def probe_config(
 
     # Warm-up 1 step
     try:
-        losses_warm = run_steps(
+        run_steps(
             model, opt, tokens, cfg,
             start_step=0, steps=1, device=DEVICE,
         )

@@ -51,7 +51,7 @@ class ExchangeSandbox:
 
     def _remote_identity(self):
         network = self.call("/network")
-        if network.get("production") is not False or network.get("network") not in ("yuki-testnet", "yuki-devnet"):
+        if network.get("production") is not False or network.get("network") not in ("yuki-testnet", "yuki-devnet", "yuki-mainnet"):
             raise ValueError("only native testnet/devnet supported")
         return json.dumps({k: network[k] for k in ("network", "chain_id", "producer")}, sort_keys=True)
 

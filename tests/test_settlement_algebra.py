@@ -6,12 +6,11 @@ from decimal import Decimal
 
 import pytest
 
-from yuki.issuance import AUDIT_FEE_RATE, PROTOCOL_FEE_RATE, PoolShares
+from yuki.issuance import PROTOCOL_FEE_RATE, PoolShares
 from yuki.settlement import (
     ContributionEvent,
     ExecutionLedger,
     SettlementEngine,
-    SettlementError,
     POOL_TRAINING,
 )
 from yuki.accounts import AccountRegistry

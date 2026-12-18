@@ -237,7 +237,6 @@ def main():
     print("\n[6/6] Final balances...")
     try:
         from io import BytesIO
-        import paramiko as _pm
 
         sftp = ssh.open_sftp()
         buf = BytesIO()
@@ -286,8 +285,8 @@ def main():
 
     print("\n" + "=" * 60)
     print("Settlement complete!")
-    print(f"  Token: tYuki has been issued to participating workers")
-    print(f"  Check: https://yukiainetwork.com/yuki-api/health")
+    print("  Token: tYuki has been issued to participating workers")
+    print("  Check: https://yukiainetwork.com/yuki-api/health")
     print("=" * 60)
 
 

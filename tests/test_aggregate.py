@@ -1,6 +1,4 @@
 """Tests for src/yuki/aggregate.py — coordinate-wise BFT delta aggregation."""
-import os
-
 import numpy as np
 import pytest
 

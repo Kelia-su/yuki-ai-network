@@ -15,10 +15,7 @@ Coverage:
 """
 from __future__ import annotations
 
-import hashlib
 import math
-import os
-import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -182,12 +179,11 @@ def test_error_bound_matches_brute_force():
 
 torch = pytest.importorskip("torch")
 
-from yuki import text_lm, text_work
+from yuki import text_lm
 from yuki.text_work import (
     TextWorkAssignment,
     encode_evidence,
     parse_evidence,
-    precheck_evidence,
     run_worker_segment,
     audit_worker_result,
 )
@@ -287,7 +283,7 @@ def test_codec_bound_exceeds_tolerance_fails_audit(codec_fixture):
 
     # Craft evidence with a deliberately large (fake) error bound in the header
     import json
-    from yuki.text_work import EVIDENCE_MAGIC, FORMAT_EVIDENCE
+    from yuki.text_work import EVIDENCE_MAGIC
     from yuki import canonical
 
     # Build valid topk evidence first
