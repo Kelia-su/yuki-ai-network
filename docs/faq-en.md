@@ -39,13 +39,9 @@ Segments are sized by the miner's declared intensity gear: 16 / 32 / 64 / 128 lo
 
 ## 7. Why did only one GPU's result pass the three-GPU test?
 
-Because auditors must replay on the same backend as the worker.
+Because the strict same-backend path requires the auditor to replay on identical hardware. A CPU referee path exists for cross-backend results: the coordinator replays on CPU with looser tolerances and requires a referee attestation. The 5060 result was eventually cleared through that path.
 
-- The 3070 coordinator can replay the 3070 worker's result.
-- The 3070 cannot replay the 5060's result within same-backend tolerance.
-- The 5060 result stays in `pending_review` until a matching auditor exists.
-
-This is not a worker failure; it exposes the real constraint of heterogeneous-GPU auditing, which remains unsolved.
+The remaining gap: CPU-referee tolerances are calibrated only up to 64 steps (~1.287e-4 relative-L2 measured), and CUDA thresholds are provisional. "Any GPU auditing any GPU" is not yet fully solved — it needs external hardware variety to recalibrate the tolerance envelope.
 
 ## 8. Can I join from the public internet?
 
