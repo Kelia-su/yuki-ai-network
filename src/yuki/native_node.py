@@ -1023,8 +1023,15 @@ class NativeNode:
                         block.ledger_root, block.model_root, block.params_hash):
                     raise BlockValidationError(
                         f"block {expected} v3 app_hash mismatch")
-                if block.params_hash != native_state.params_hash(
-                        self.chain_id, self.network, block.producer):
+                if block.version == NATIVE_BLOCK_VERSION_V5:
+                    # v5 blocks commit to the validator set, not one producer.
+                    expected_params = native_state.params_hash(
+                        self.chain_id, self.network,
+                        validator_set_hash=self.validator_set_hash)
+                else:
+                    expected_params = native_state.params_hash(
+                        self.chain_id, self.network, block.producer)
+                if block.params_hash != expected_params:
                     raise BlockValidationError(
                         f"block {expected} v3 params_hash mismatch")
                 seen_v3 = True
