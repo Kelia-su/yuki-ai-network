@@ -11,7 +11,7 @@
 - [x] 崩溃恢复测试：在任意高度 kill -9 节点，重启后状态必须能恢复且不产生分叉（`4c70df4`）
 - [x] 拜占庭测试：3/4/7 节点配置下，模拟 1 个节点作恶或静默，验证活性与安全性（`4c70df4`）
 - [x] 移除 `manual_clock`：主网不能手动推进时钟，改用真实时间驱动的窗口调度（`15422f8`）
-- [x] 去掉 `producer` 单点：v5 块 + round-robin proposer + CommitCertificate（`393278f`；真实 vote 签名接线进行中）
+- [x] 去掉 `producer` 单点：v5 块 + coordinator proposer + CommitCertificate，三节点（VPS/101/154）真实 vote 签名接线完成，每轮 v5-quorum votes=3（`1f7984e`…`777159c`）
 - [x] p2p 层真实网络压测：丢包/分区/延迟场景框架（`acf125a`；跨地域实测待主网前）
 
 ---
@@ -73,7 +73,7 @@
 ## 七、主网前的最终门禁
 
 - [x] 全量测试套件 CI 绿灯：pyflakes 80 warnings 全部清零，GitHub Actions `pytest` + `package` 两个 job 通过（`4763a06`）
-- [ ] 一周以上无人值守 soak test：自动出块、自动结算、矿工持续提交，无人工干预
+- [ ] 一周以上无人值守 soak test：自动出块、自动结算、矿工持续提交，无人工干预（已于 2026-12-18 21:54 CST 启动，起始高度 270，三 validator 全程 v5-quorum）
 - [ ] 安全审计（内部或第三方）出具报告，全部高危项关闭
 - [ ] 创世配置冻结：chain_id、issuance 参数、founder/treasury 地址、初始 validator 集合定版
 

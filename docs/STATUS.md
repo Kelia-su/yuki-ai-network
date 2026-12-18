@@ -10,15 +10,19 @@ question does not belong in the second.
 
 
 
-Current baseline: commit `4096976`. The working tree is clean and
+Current baseline: commit `777159c`. The working tree is clean and
 
-`pyflakes src scripts tests` reports nothing (80 warnings resolved in `4763a06`).
+`pyflakes src scripts tests` reports nothing.
 
 
 
 Current suite (2026-12-18): **1331 passed**, CI green on GitHub Actions (`pytest` + `package` jobs).
 
 VPS node running v0.9 code at `yukiainetwork.com`, serving `/yuki-api/health` and `/yuki-api/head` live.
+
+Three-validator BFT consensus (VPS / 101 / 154) active since height 243: every block settles as `v5-quorum, votes=3`.
+
+7-day soak test started 2026-12-18 21:54 CST at height 270.
 
 Previous suite (2026-12-12): **1331 passed in 461 seconds**, single-host CPU,
 
