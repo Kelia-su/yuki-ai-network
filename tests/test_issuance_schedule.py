@@ -111,9 +111,20 @@ def test_total_scheduled_cap_lte_upper_bound():
 
 
 def test_contribution_upper_bound_whitepaper_value():
-    # Whitepaper v0.8 Table 6: 1,474,077.51850486 (rounded to 8dp: 1474077.51850486)
-    assert CONTRIBUTION_UPPER_BOUND == Decimal("1474077.52"), (
-        f"CONTRIBUTION_UPPER_BOUND={CONTRIBUTION_UPPER_BOUND} != whitepaper 1474077.52"
+    # Whitepaper v0.8 Table 6: 1,474,077.51850486 (8-dp floor of the exact value).
+    # Code constant is the 8-dp ceiling (1474077.51850487), the tightest valid upper
+    # bound at this precision.  It must be >= the whitepaper figure and >= the exact sum.
+    wp_value = Decimal("1474077.51850486")
+    exact = total_scheduled_cap()          # floor8 of the computed sum
+    assert CONTRIBUTION_UPPER_BOUND >= wp_value, (
+        f"CONTRIBUTION_UPPER_BOUND={CONTRIBUTION_UPPER_BOUND} < whitepaper {wp_value}"
+    )
+    assert CONTRIBUTION_UPPER_BOUND >= exact, (
+        f"CONTRIBUTION_UPPER_BOUND={CONTRIBUTION_UPPER_BOUND} < total_scheduled_cap()={exact}"
+    )
+    # Must agree with whitepaper to 8 decimal places (ceiling at 8dp = 1474077.51850487).
+    assert CONTRIBUTION_UPPER_BOUND == Decimal("1474077.51850487"), (
+        f"CONTRIBUTION_UPPER_BOUND={CONTRIBUTION_UPPER_BOUND} != 8-dp ceiling 1474077.51850487"
     )
 
 

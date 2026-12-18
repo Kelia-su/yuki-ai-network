@@ -34,9 +34,11 @@ def test_table_7_schedule(month, daily, monthly, cumulative):
 
 
 def test_total_scheduled_cap_matches_published_upper_bound():
-    # The published figure is a 2-decimal display of the exact cumulative sum.
+    # 2-decimal display of the exact cumulative sum still rounds to 1474077.52.
     assert units.format_yuki(issuance.total_scheduled_cap(), places=2) == "1474077.52"
-    assert issuance.CONTRIBUTION_UPPER_BOUND == Decimal("1474077.52")
+    # CONTRIBUTION_UPPER_BOUND is now the 8-dp ceiling of the exact sum (see D-1 in
+    # issuance-audit.md); the constant is a strict upper bound, not the display string.
+    assert issuance.CONTRIBUTION_UPPER_BOUND == Decimal("1474077.51850487")
     assert issuance.GENESIS_ALLOCATION == units.ZERO
     assert issuance.TOTAL_SUPPLY_UPPER_BOUND == issuance.CONTRIBUTION_UPPER_BOUND
     assert (
