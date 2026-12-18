@@ -590,9 +590,20 @@ class NativeNode:
                 raise NativeNodeError("validators must be unique")
             self.validators: list[str] = list(validators)
             self.validator_set_hash = native_state.validator_set_hash(self.validators)
+            # Cache parsed HybridPublicKey objects so _verify_block doesn't
+            # re-parse the same keys on every block validation.
+            self._validator_pubkeys: dict[str, HybridPublicKey] = {}
+            for _hex in self.validators:
+                try:
+                    self._validator_pubkeys[_hex] = HybridPublicKey.from_bytes(
+                        bytes.fromhex(_hex))
+                except (ValueError, Exception) as exc:
+                    raise NativeNodeError(
+                        f"invalid validator public key {_hex[:16]}…: {exc}") from exc
         else:
             self.validators = []
             self.validator_set_hash = None
+            self._validator_pubkeys = {}
         self.treasury_account = (
             None if treasury_account is None else canonical.fixed(
                 bytes(treasury_account), 32, field="treasury_account"
@@ -857,15 +868,7 @@ class NativeNode:
                     raise BlockValidationError(
                         f"v5 block {block.height} commit certificate chain_id mismatch: "
                         f"cert.chain_id={cert.chain_id!r}")
-                _validator_public_keys: dict[str, object] = {}
-                for _vid in self.validators:
-                    try:
-                        _validator_public_keys[_vid] = HybridPublicKey.from_bytes(
-                            bytes.fromhex(_vid))
-                    except (ValueError, Exception) as _vexc:  # noqa: BLE001
-                        raise BlockValidationError(
-                            f"v5 block {block.height} invalid validator key "
-                            f"{_vid[:16]}…: {_vexc}") from _vexc
+                _validator_public_keys = self._validator_pubkeys
                 if not cert.has_threshold(len(self.validators), verify_sigs=True,
                                           validator_public_keys=_validator_public_keys):
                     raise BlockValidationError(
@@ -4866,7 +4869,7 @@ class NativeNode:
             if fees > units.ZERO and self.producer_key is not None:
                 if self.validators:
                     proposer_hex = self.validators[height % len(self.validators)]
-                    proposer_pubkey = HybridPublicKey.from_bytes(bytes.fromhex(proposer_hex))
+                    proposer_pubkey = self._validator_pubkeys[proposer_hex]
                 else:
                     proposer_pubkey = self.producer_key.public_key
                 proposer_addr = address_commitment(proposer_pubkey, network=self.network)
