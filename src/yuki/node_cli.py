@@ -566,6 +566,7 @@ def _open_node(cfg: NodeConfig, password: str) -> NativeNode:
         treasury_account=cfg.treasury_account,
         founder_account=cfg.founder_account,
         genesis_utc=cfg.genesis_utc,
+        validators=cfg.validators if cfg.validators else None,
     )
 
 
@@ -724,7 +725,16 @@ def _v5_proposer_loop(node: NativeNode, state, interval: float,
                      "mode": "v4-fallback"},
                     sort_keys=True), file=sys.stderr, flush=True)
                 continue
-            height, block_hash = node.v5_proposal_hash()
+            try:
+                height, block_hash = node.v5_proposal_hash()
+            except Exception as exc:
+                # Draft/rollback failure must not stall block production.
+                block = node.produce_block()
+                print(json.dumps(
+                    {"event": "auto-block", "height": block.get("height"),
+                     "mode": "v4-fallback", "draft_error": str(exc)},
+                    sort_keys=True), file=sys.stderr, flush=True)
+                continue
             quorum = (2 * len(validators)) // 3 + 1
             with state.lock:
                 state.pending_height = height
