@@ -26,6 +26,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -48,6 +49,18 @@ from . import units
 MAX_BODY = 128 * 1024
 LAN_TOKEN_HEADER = "X-Yuki-Lan-Token"
 
+
+class V5State:
+    """In-memory state shared between the v5 proposer thread and the HTTP server."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.pending_height: int | None = None
+        self.pending_hash: str | None = None
+        self.chain_id: int | None = None
+        self.votes: dict = {}  # validator_id -> vote dict
+
+
 __all__ = [
     "DEFAULT_MAX_CONCURRENT_REQUESTS",
     "DEFAULT_REQUEST_QUEUE_SIZE",
@@ -60,6 +73,7 @@ __all__ = [
     "REQUEST_QUEUE_SIZE_CEILING",
     "RequestGate",
     "TLS_HANDSHAKE_TIMEOUT",
+    "V5State",
     "block_view",
     "configured_max_concurrent_requests",
     "limit_http_server",
@@ -139,6 +153,32 @@ class NativeRequestHandler(BaseHTTPRequestHandler):
                             "balance_scope": "accepted-state"})
             elif len(parts) == 2 and parts[0] == "transaction":
                 self.reply(transaction_view(self.node, parts[1]))
+            elif parts == ["v5", "proposal"]:
+                state = getattr(self.server, "v5_state", None)
+                if state is None:
+                    self.reply({"error": "v5 not active"}, 404)
+                    return
+                with state.lock:
+                    height = state.pending_height
+                    block_hash = state.pending_hash
+                    chain_id = state.chain_id
+                if height is None or block_hash is None:
+                    self.reply({"error": "no pending proposal"}, 404)
+                    return
+                validators = getattr(self.node, "validators", [])
+                if not validators:
+                    self.reply({"error": "no validator set"}, 404)
+                    return
+                proposer_hex = validators[height % len(validators)]
+                from .consensus.signing import validator_id
+                proposer_vid = validator_id(
+                    HybridPublicKey.from_bytes(bytes.fromhex(proposer_hex)))
+                self.reply({
+                    "height": height,
+                    "block_hash": block_hash,
+                    "chain_id": chain_id,
+                    "proposer_vid": proposer_vid,
+                })
             else:
                 self.reply({"error": "not found"}, 404)
         except (LookupError, KeyError):
@@ -167,6 +207,48 @@ class NativeRequestHandler(BaseHTTPRequestHandler):
         return False
 
     def do_POST(self):
+        if self.path == "/v5/vote":
+            state = getattr(self.server, "v5_state", None)
+            if state is None:
+                self.reply({"error": "v5 not active"}, 404)
+                return
+            try:
+                if self.headers.get("Transfer-Encoding"):
+                    raise ValueError("transfer encoding not supported")
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > MAX_BODY:
+                    self.reply({"error": "invalid body size"}, 413)
+                    return
+                self.connection.settimeout(10)
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError("JSON object required")
+                raw_vote = data.get("vote")
+                if not isinstance(raw_vote, dict):
+                    raise ValueError("vote field must be an object")
+                from .consensus.types import Vote
+                from .consensus.signing import VOTE_CTX
+                vote = Vote.from_dict(raw_vote)
+                # Verify the vote signature against the configured validator set
+                _validator_pubkeys = getattr(self.node, "_validator_pubkeys", {})
+                v = _validator_pubkeys.get(vote.validator)
+                if v is None:
+                    self.reply({"error": "unknown validator"}, 400)
+                    return
+                if not v.verify(vote.signing_digest(), vote.signature, ctx=VOTE_CTX):
+                    self.reply({"error": "invalid vote signature"}, 400)
+                    return
+                with state.lock:
+                    if (state.pending_height is None
+                            or vote.height != state.pending_height
+                            or vote.block_hash != state.pending_hash):
+                        self.reply({"error": "vote does not match pending proposal"}, 409)
+                        return
+                    state.votes[vote.validator] = vote.to_dict()
+                self.reply({"ok": True})
+            except (ValueError, KeyError, TypeError) as exc:
+                self.reply({"error": str(exc)}, 400)
+            return
         if self.path not in ("/register", "/transfer"):
             self.reply({"error": "not found"}, 404)
             return

@@ -4959,6 +4959,26 @@ class NativeNode:
             )
             return block.to_dict()
 
+    # v5 round manager support --------------------------------------------------
+
+    _V5_PLACEHOLDER_CERT: dict = {
+        "chain_id": 0, "height": 0, "round": 0,
+        "block_hash": "0" * 64, "votes": [],
+    }
+
+    def v5_proposal_hash(self) -> tuple:
+        """Return (height, block_hash) for the next v5 block without committing.
+
+        Uses produce_block(placeholder_cert) + rollback_to to learn the
+        deterministic content hash that validators must sign.  The cert is
+        excluded from NativeBlock.payload(), so the hash is stable.
+        """
+        draft = self.produce_block(commit_cert=dict(self._V5_PLACEHOLDER_CERT))
+        height = int(draft["height"])
+        block_hash = str(draft["hash"])
+        self.rollback_to(height - 1)
+        return height, block_hash
+
     def rollback_to(self, height: int) -> dict:
         """Restore a prior canonical snapshot and revert dependent activity.
 

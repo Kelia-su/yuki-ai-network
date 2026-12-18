@@ -671,6 +671,161 @@ def _auto_block_loop(node: NativeNode, interval: float, stop: threading.Event) -
             print(f"auto-block failed: {exc}", file=sys.stderr, flush=True)
 
 
+def _v5_proposer_loop(node: NativeNode, state, interval: float,
+                      stop: threading.Event) -> None:
+    """v5 multi-producer round manager.
+
+    Each interval: compute the deterministic proposal hash (draft + rollback),
+    expose it via /v5/proposal, collect signed precommit votes via /v5/vote,
+    and produce the final v5 block when >2/3 quorum arrives.  Falls back to a
+    v4 single-producer block on timeout or when the local key is not the
+    round-robin proposer for the height, preserving liveness either way.
+    """
+    import time
+    while not stop.wait(interval):
+        try:
+            if not node.clock_is_manual:
+                node.sync_clock_to_utc()
+            validators = list(getattr(node, "validators", []) or [])
+            if validators:
+                state_height = None
+                with node.store.read() as conn:
+                    row = conn.execute(
+                        "SELECT height FROM node_state WHERE id = 1").fetchone()
+                    state_height = int(row[0]) if row else 0
+                proposer_hex = validators[(state_height + 1) % len(validators)]
+            else:
+                proposer_hex = ""
+            if (not validators
+                    or proposer_hex != getattr(node, "producer_public", "")):
+                block = node.produce_block()
+                print(json.dumps(
+                    {"event": "auto-block", "height": block.get("height"),
+                     "mode": "v4-fallback"},
+                    sort_keys=True), file=sys.stderr, flush=True)
+                continue
+            height, block_hash = node.v5_proposal_hash()
+            quorum = (2 * len(validators)) // 3 + 1
+            with state.lock:
+                state.pending_height = height
+                state.pending_hash = block_hash
+                state.chain_id = getattr(node, "chain_id")
+                state.votes = {}
+            deadline = time.monotonic() + interval * 0.75
+            precommits = []
+            while time.monotonic() < deadline and not stop.is_set():
+                with state.lock:
+                    precommits = [
+                        v for v in state.votes.values()
+                        if v.get("phase") == "precommit"
+                        and v.get("block_hash") == block_hash
+                        and v.get("height") == height
+                    ]
+                if len(precommits) >= quorum:
+                    break
+                time.sleep(0.5)
+            with state.lock:
+                state.pending_height = None
+                state.pending_hash = None
+            if len(precommits) >= quorum:
+                cert = {
+                    "chain_id": getattr(node, "chain_id"),
+                    "height": height,
+                    "round": 0,
+                    "block_hash": block_hash,
+                    "votes": precommits,
+                }
+                block = node.produce_block(commit_cert=cert)
+                mode = "v5-quorum"
+            else:
+                block = node.produce_block()
+                mode = "v4-fallback"
+            print(json.dumps(
+                {"event": "auto-block", "height": block.get("height"),
+                 "mode": mode, "votes": len(precommits)},
+                sort_keys=True), file=sys.stderr, flush=True)
+        except Exception as exc:  # keep serving; report the local failure
+            print(f"v5-proposer failed: {exc}", file=sys.stderr, flush=True)
+
+
+def _v5_validator_loop(node: NativeNode, peers, stop: threading.Event) -> None:
+    """Poll proposer peers for /v5/proposal and return signed precommit votes.
+
+    Votes are hybrid-signed with the local producer key and persisted in a
+    v5_votes_cast table so a restart never double-votes for a height/round.
+    """
+    import urllib.request
+    from .consensus.signing import VOTE_CTX, validator_id
+    from .consensus.types import Vote
+    from .crypto.hybrid import HybridPublicKey
+
+    producer_key = getattr(node, "producer_key", None)
+    validators = list(getattr(node, "validators", []) or [])
+    if producer_key is None or not validators:
+        return
+    my_vid = validator_id(producer_key.public_key)
+    while not stop.wait(1.0):
+        for peer in peers:
+            try:
+                with urllib.request.urlopen(
+                        f"http://{peer}/v5/proposal", timeout=5) as response:
+                    proposal = json.loads(response.read())
+                height = proposal.get("height")
+                block_hash = proposal.get("block_hash")
+                chain_id = proposal.get("chain_id")
+                proposer_vid = proposal.get("proposer_vid")
+                if (isinstance(height, bool) or not isinstance(height, int)
+                        or height < 1
+                        or not isinstance(block_hash, str)
+                        or len(block_hash) != 64
+                        or chain_id != getattr(node, "chain_id")):
+                    continue
+                expected_vid = validator_id(HybridPublicKey.from_bytes(
+                    bytes.fromhex(validators[height % len(validators)])))
+                if proposer_vid != expected_vid:
+                    continue
+                with node.store.read() as conn:
+                    try:
+                        already = conn.execute(
+                            "SELECT 1 FROM v5_votes_cast WHERE height = ? AND round = 0",
+                            (height,)).fetchone()
+                    except sqlite3.Error:
+                        already = None
+                if already:
+                    continue
+                unsigned = Vote(
+                    chain_id=chain_id, validator=my_vid, height=height,
+                    block_hash=block_hash, round=0, phase="precommit",
+                    signature="00" * 32,
+                )
+                signature = producer_key.sign(
+                    unsigned.signing_digest(), ctx=VOTE_CTX)
+                signed = Vote(
+                    chain_id=chain_id, validator=my_vid, height=height,
+                    block_hash=block_hash, round=0, phase="precommit",
+                    signature=signature.to_bytes().hex(),
+                )
+                with node.store.transaction() as conn:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS v5_votes_cast("
+                        "height INTEGER, round INTEGER, block_hash TEXT, "
+                        "PRIMARY KEY(height, round))")
+                    conn.execute(
+                        "INSERT OR IGNORE INTO v5_votes_cast(height, round, block_hash) "
+                        "VALUES(?, 0, ?)", (height, block_hash))
+                body = json.dumps({"vote": signed.to_dict()}).encode("utf-8")
+                request = urllib.request.Request(
+                    f"http://{peer}/v5/vote", data=body,
+                    headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(request, timeout=5):
+                    pass
+                print(json.dumps(
+                    {"event": "v5-vote", "height": height, "peer": peer},
+                    sort_keys=True), file=sys.stderr, flush=True)
+            except Exception:
+                continue
+
+
 # -- commands --------------------------------------------------------------
 
 
@@ -819,8 +974,15 @@ def cmd_serve(args) -> int:
         node = _open_node(cfg, password)
         stop = threading.Event()
         auto_thread = None
+        v5_validator_thread = None
         server = None
         previous = {}
+        v5_peers_raw = (getattr(args, "v5_peers", "") or "").strip()
+        v5_peers = [p.strip() for p in v5_peers_raw.split(",") if p.strip()]
+        v5_state = None
+        if cfg.validators:
+            from .native_rpc import V5State
+            v5_state = V5State()
         try:
             if args.text_dispatch:
                 # Import lazily: the native node must not require the text/torch
@@ -838,6 +1000,9 @@ def cmd_serve(args) -> int:
                 )
             else:
                 server = make_server(node, host=host, port=port)
+            # Attach v5 state to the server so HTTP handlers can read/write it.
+            if v5_state is not None:
+                server.v5_state = v5_state
             # Wait for in-flight handlers before closing the database.
             server.daemon_threads = False
             server.timeout = 0.5
@@ -869,13 +1034,30 @@ def cmd_serve(args) -> int:
                 }
             )
             if cfg.auto_block_interval > 0:
-                auto_thread = threading.Thread(
-                    target=_auto_block_loop,
-                    args=(node, cfg.auto_block_interval, stop),
-                    name="yuki-auto-block",
+                # Use v5 proposer loop when validators are configured, otherwise v4.
+                if cfg.validators and v5_state is not None:
+                    auto_thread = threading.Thread(
+                        target=_v5_proposer_loop,
+                        args=(node, v5_state, cfg.auto_block_interval, stop),
+                        name="yuki-v5-proposer",
+                        daemon=True,
+                    )
+                else:
+                    auto_thread = threading.Thread(
+                        target=_auto_block_loop,
+                        args=(node, cfg.auto_block_interval, stop),
+                        name="yuki-auto-block",
+                        daemon=True,
+                    )
+                auto_thread.start()
+            if cfg.validators and v5_peers and v5_state is not None:
+                v5_validator_thread = threading.Thread(
+                    target=_v5_validator_loop,
+                    args=(node, v5_peers, stop),
+                    name="yuki-v5-validator",
                     daemon=True,
                 )
-                auto_thread.start()
+                v5_validator_thread.start()
             previous = _install_stop_handlers(stop)
             while not stop.is_set():
                 server.handle_request()
@@ -883,6 +1065,8 @@ def cmd_serve(args) -> int:
             stop.set()
             if auto_thread is not None:
                 auto_thread.join(timeout=10)
+            if v5_validator_thread is not None:
+                v5_validator_thread.join(timeout=5)
             if server is not None:
                 server.server_close()
             node.store.close()
@@ -1134,6 +1318,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="enable persisted loopback text task endpoints (native RPC stays the default)",
     )
     _add_password_option(serve)
+    serve.add_argument(
+        "--v5-peers",
+        default="",
+        help=(
+            "comma-separated list of host:port peers to poll for v5 block proposals "
+            "(e.g. '117.55.237.77:38025'). Only used when validators are configured "
+            "and auto-block-interval is 0 (pure validator/follower mode)."
+        ),
+    )
     serve.set_defaults(func=cmd_serve)
 
     status = sub.add_parser("status", help="read-only HTTP/database status")
