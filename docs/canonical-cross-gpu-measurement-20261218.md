@@ -130,13 +130,54 @@ shared-memory tiling would eliminate Python dispatch overhead entirely.
 Expected: 100–250 ms/step (2–5× of cuBLAS), 128-step time under 30 s.
 See `docs/canonical-optimization-review-notes.md` for the full roadmap.
 
+## Results — CUDA C++ kernel path (commit `0f827ee`)
+
+Phase-2 optimisation: `det_gemm.cu` CUDA C++ extension with shared-memory
+tiling (TILE=16), strict `k=0…K-1` order, `__fmul_rn/__fadd_rn` (no FMA).
+Loaded from pre-built `.so` via `cuda_ext/load.py`; Python loop fallback
+when unavailable. `_mm_raw` / `_mm_batched` in `canonical_ops.py` delegate
+to the kernel when on CUDA.
+
+### Hash verification — kernel path on 154 (RTX 5060, Linux, torch 2.10)
+
+| Checkpoint | Expected hash | Kernel-path hash | Match |
+| --- | --- | --- | --- |
+| fixture 1-step | `3abe31d1…` | `3abe31d1…` | ✓ |
+| production 1-step | `90d82c91…` | `90d82c91…` | ✓ |
+| production 128-step | `7058c76b…` | `7058c76b…` | ✓ |
+
+**Bitwise-identical to Python-loop path at all checkpoints.**
+
+### Speed — 154 (RTX 5060, Linux)
+
+| Path | ms/step | 128-step total | vs Python optimised |
+| --- | --- | --- | --- |
+| Python optimised (phase 1) | 9,480 ms | 1,213 s | 1× |
+| CUDA kernel (phase 2) | 7,853 ms | 1,005 s | **1.21×** |
+
+GEMM kernel speedup alone: 1.44× (measured with kernel ON/OFF toggle
+on the production d_model=256 step). Remaining wall time is in
+scalar/element-wise ops (softmax, log, sum, LayerNorm) not yet offloaded
+to C++.
+
+### Updated speed summary
+
+| Path | ms/step (3070) | ms/step (5060) | 128-step (5060) |
+| --- | --- | --- | --- |
+| canonical original | 13,388 ms | 15,382 ms | 1,969 s |
+| + phase-1 batching | 6,434 ms | 9,480 ms | 1,213 s |
+| + phase-2 CUDA GEMM | — | 7,853 ms | 1,005 s |
+| Python-layer ceiling | ~1,000 ms | ~1,000 ms | ~128 s |
+| full CUDA target | 100–250 ms | 100–250 ms | 13–32 s |
+
 ## Comparison with Gensyn REE
 
 Gensyn's REE (production 2026) uses a similar approach at the kernel level
 for near-native speed. Yuki's canonical path uses pure Python operators
-(deliberately slow, designed as a reference). The phase-1 optimisation
-closes 2× of the gap; the remaining 134× requires the kernel-level
-implementation described above.
+(deliberately slow, designed as a reference). Phase-1 and phase-2
+optimisations together reduce 128-step time from ~33 min to ~17 min on
+the RTX 5060; the remaining gap to Gensyn-class speed requires porting
+all scalar ops (sum, softmax, log, LayerNorm, AdamW) to C++/CUDA kernels.
 
 
 ## Purpose
