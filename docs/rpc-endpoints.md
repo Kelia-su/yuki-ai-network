@@ -53,7 +53,9 @@ routes (`/runtime`, `/bonds`, `/promote-pending`, native write passthroughs)
 fail closed with 401 when the server carries a token and the request lacks a
 matching `X-Yuki-Lan-Token`.
 
-## 3. Pool HTTP server (`src/yuki/pool_http.py`)
+## 3. Pool HTTP server ~~(`src/yuki/pool_http.py`)~~ — REMOVED
+
+> **Note (v0.9):** `pool_http.py` and `pool.py` were removed as dead code. The active work-dispatch path is `text_dispatch.py` / `TextCoordinator`, accessed via `node_cli.py --text-dispatch`. The routes below are retained for historical reference only; they are no longer in the codebase.
 
 | Route | Method | Sensitivity | Bind | Protection |
 |-------|--------|-----------|------|-----------|
