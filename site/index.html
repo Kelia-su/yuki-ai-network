@@ -7,92 +7,112 @@
 <meta name="description" content="Yuki is a research testnet for distributed AI training: ordinary GPUs train fixed segments, auditors replay and compare, only reproducible results are settled.">
 <style>
   :root {
-    --bg: #0b0f14; --panel: #111820; --line: #223040;
-    --text: #e8eef5; --muted: #9fb0c3; --accent: #6ee7b7;
-    --accent2: #7dd3fc; --warn: #fbbf24;
+    --bg:#0b0f14; --panel:#111820; --line:#223040;
+    --text:#e8eef5; --muted:#9fb0c3; --accent:#6ee7b7;
+    --accent2:#7dd3fc; --warn:#fbbf24;
   }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: radial-gradient(1200px 600px at 20% -10%, #123044 0%, var(--bg) 55%); color: var(--text); font: 16px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", sans-serif; }
-  a { color: var(--accent2); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  .wrap { max-width: 1060px; margin: 0 auto; padding: 0 24px; }
-  header { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; border-bottom: 1px solid var(--line); }
-  .logo { font-weight: 800; letter-spacing: .5px; font-size: 18px; }
-  .logo span { color: var(--accent); }
-  nav { display: flex; align-items: center; gap: 4px; }
-  nav a { color: var(--muted); margin-left: 14px; font-size: 14px; }
-  nav a:hover { color: var(--text); }
-  .lang-btn { margin-left: 14px; background: transparent; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 13px; padding: 3px 11px; cursor: pointer; transition: color .15s, border-color .15s; font-family: inherit; }
-  .lang-btn:hover { color: var(--text); border-color: var(--muted); }
-  .hero { padding: 86px 0 56px; }
-  .badge { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; color: var(--muted); font-size: 13px; margin-bottom: 22px; }
-  h1 { font-size: clamp(34px, 5vw, 58px); line-height: 1.15; margin: 0 0 20px; letter-spacing: -1px; }
-  h1 em { font-style: normal; color: var(--accent); }
-  .lead { font-size: clamp(17px, 2vw, 21px); color: var(--muted); max-width: 780px; }
-  .actions { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 34px; }
-  .btn { display: inline-block; border-radius: 10px; padding: 12px 20px; background: var(--accent); color: #062018; font-weight: 700; }
-  .btn.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
-  .btn:hover { text-decoration: none; filter: brightness(1.05); }
-  .grid { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
-  .card { background: linear-gradient(180deg, var(--panel), #0d141c); border: 1px solid var(--line); border-radius: 14px; padding: 22px; }
-  .card h3 { margin: 0 0 8px; font-size: 17px; }
-  .card p { margin: 0; color: var(--muted); font-size: 14.5px; }
-  section { padding: 54px 0; border-top: 1px solid var(--line); }
-  h2 { font-size: clamp(24px, 3vw, 34px); margin: 0 0 12px; letter-spacing: -.5px; }
-  .sub { color: var(--muted); margin: 0 0 28px; max-width: 760px; }
-  .flow { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-top: 26px; }
-  .step { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: #0e151d; }
-  .step b { color: var(--accent); display: block; margin-bottom: 6px; }
-  .step span { color: var(--muted); font-size: 14px; }
-  table { width: 100%; border-collapse: collapse; margin-top: 18px; font-size: 14.5px; }
-  th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--muted); font-weight: 600; font-size: 13px; }
-  .ok { color: var(--accent); }
-  .partial { color: var(--warn); }
-  .no { color: #f87171; }
-  .quote { border-left: 3px solid var(--accent); padding: 8px 0 8px 18px; color: var(--text); font-size: 18px; margin: 26px 0; }
-  footer { padding: 36px 0 60px; color: var(--muted); font-size: 13.5px; }
-  .warnbox { border: 1px solid #4a3410; background: #1a1408; color: #f5d38a; border-radius: 12px; padding: 16px 18px; font-size: 14px; }
-  code { background: #0a1118; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; font-size: 13px; }
+  *{box-sizing:border-box;}
+  body{margin:0;background:radial-gradient(1200px 700px at 20% -10%,#123044 0%,var(--bg) 55%);color:var(--text);font:16px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",sans-serif;}
+  a{color:var(--accent2);text-decoration:none;}
+  a:hover{text-decoration:underline;}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 24px;}
 
-  /* stats bar */
-  .statsbar { display: flex; gap: 0; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; margin-top: 48px; background: var(--panel); }
-  .stat { flex: 1 1 140px; padding: 18px 20px; border-right: 1px solid var(--line); }
-  .stat:last-child { border-right: none; }
-  .stat-label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
-  .stat-value { font-size: 22px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
-  .stat-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 5px; animation: pulse 2s ease-in-out infinite; }
-  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
+  /* ── header ── */
+  header{display:flex;align-items:center;justify-content:space-between;padding:20px 0;border-bottom:1px solid var(--line);}
+  .logo{font-weight:800;letter-spacing:.5px;font-size:18px;}
+  .logo span{color:var(--accent);}
+  nav{display:flex;align-items:center;gap:0;}
+  nav a{color:var(--muted);margin-left:16px;font-size:14px;}
+  nav a:hover{color:var(--text);}
+  .lang-btn{margin-left:16px;background:transparent;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:13px;padding:3px 11px;cursor:pointer;transition:color .15s,border-color .15s;font-family:inherit;}
+  .lang-btn:hover{color:var(--text);border-color:var(--muted);}
 
-  /* leaderboard */
-  .lb-addr { font-family: monospace; font-size: 13px; color: var(--accent2); }
-  .lb-offline { color: var(--muted); font-size: 13px; }
+  /* ── hero ── */
+  .hero{padding:72px 0 44px;}
+  .badge{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:4px 14px;color:var(--muted);font-size:13px;margin-bottom:20px;}
+  h1{font-size:clamp(32px,5vw,56px);line-height:1.13;margin:0 0 18px;letter-spacing:-1px;}
+  h1 em{font-style:normal;color:var(--accent);}
+  .lead{font-size:clamp(16px,2vw,20px);color:var(--muted);max-width:720px;margin:0;}
+  .actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:30px;}
+  .btn{display:inline-block;border-radius:10px;padding:11px 20px;background:var(--accent);color:#062018;font-weight:700;font-size:15px;}
+  .btn.secondary{background:transparent;color:var(--text);border:1px solid var(--line);}
+  .btn:hover{text-decoration:none;filter:brightness(1.07);}
 
-  /* reward badges */
-  .reward-badge { display: inline-block; border-radius: 6px; padding: 1px 7px; font-size: 12px; font-weight: 600; }
-  .reward-badge.confirmed { background: #0e2e1e; color: var(--accent); border: 1px solid #1a4a30; }
-  .reward-badge.frozen { background: #2a1f06; color: var(--warn); border: 1px solid #4a3410; }
-  .reward-badge.none { color: var(--muted); font-size: 12px; }
+  /* ── stats bar ── */
+  .statsbar{display:flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-top:44px;background:var(--panel);}
+  .stat{flex:1 1 130px;padding:16px 20px;border-right:1px solid var(--line);}
+  .stat:last-child{border-right:none;}
+  .stat-label{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:3px;}
+  .stat-value{font-size:21px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums;}
+  .stat-sub{font-size:12px;color:var(--muted);margin-top:2px;}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:5px;animation:pulse 2s ease-in-out infinite;}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 
-  /* block explorer */
-  .block-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; margin-top: 20px; }
-  .block-strip::-webkit-scrollbar { height: 4px; }
-  .block-strip::-webkit-scrollbar-thumb { background: var(--line); border-radius: 2px; }
-  .block-card { flex-shrink: 0; width: 130px; background: #0e151d; border: 1px solid var(--line); border-radius: 10px; padding: 12px; cursor: pointer; transition: border-color .15s, background .15s; user-select: none; }
-  .block-card:hover { border-color: var(--muted); background: #131c26; }
-  .block-card.has-rewards { border-left: 3px solid var(--accent); }
-  .block-card .bc-height { font-size: 15px; font-weight: 700; color: var(--accent); }
-  .block-card .bc-hash { font-size: 11px; font-family: monospace; color: var(--muted); margin-top: 3px; word-break: break-all; }
-  .block-card .bc-rewards { font-size: 11px; color: var(--accent2); margin-top: 5px; }
-  .block-expand { display: none; background: #090d12; border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-top: 10px; font-size: 13px; }
-  .block-expand.open { display: block; }
-  .block-expand .be-row { margin-bottom: 6px; }
-  .block-expand .be-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
-  .block-expand .be-val { font-family: monospace; word-break: break-all; color: var(--text); font-size: 12px; }
-  .block-expand .be-refs { margin-top: 6px; }
-  .block-expand .be-ref { font-family: monospace; font-size: 11px; color: var(--accent2); display: block; word-break: break-all; }
-  .snap-note { font-size: 12px; color: var(--muted); margin-top: 10px; }
+  /* ── sections ── */
+  section{padding:50px 0;border-top:1px solid var(--line);}
+  h2{font-size:clamp(22px,3vw,32px);margin:0 0 10px;letter-spacing:-.5px;}
+  .sub{color:var(--muted);margin:0 0 24px;max-width:720px;font-size:15px;}
+  .section-tag{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--accent);font-weight:700;margin-bottom:8px;}
+
+  /* ── two-column ── */
+  .two-col{display:grid;gap:24px;grid-template-columns:1fr 1fr;}
+  @media(max-width:720px){.two-col{grid-template-columns:1fr;}}
+  .col-box{background:linear-gradient(180deg,var(--panel),#0d141c);border:1px solid var(--line);border-radius:14px;padding:22px;}
+  .col-box h3{margin:0 0 14px;font-size:16px;color:var(--muted);font-weight:600;letter-spacing:.04em;text-transform:uppercase;font-size:12px;}
+
+  /* ── cards ── */
+  .grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));}
+  .card{background:linear-gradient(180deg,var(--panel),#0d141c);border:1px solid var(--line);border-radius:14px;padding:22px;transition:border-color .15s;}
+  .card:hover{border-color:#3a5068;}
+  .card h3{margin:0 0 8px;font-size:17px;}
+  .card p{margin:0;color:var(--muted);font-size:14.5px;line-height:1.6;}
+
+  /* ── flow steps ── */
+  .flow{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));margin-top:4px;}
+  .step{border:1px solid var(--line);border-radius:12px;padding:18px;background:#0e151d;position:relative;}
+  .step b{color:var(--accent);display:block;margin-bottom:6px;font-size:14px;}
+  .step span{color:var(--muted);font-size:14px;line-height:1.6;}
+
+  /* ── tables ── */
+  table{width:100%;border-collapse:collapse;font-size:14.5px;}
+  th,td{text-align:left;padding:11px 10px;border-bottom:1px solid var(--line);vertical-align:top;}
+  th{color:var(--muted);font-weight:600;font-size:12px;letter-spacing:.04em;text-transform:uppercase;}
+  .ok{color:var(--accent);}
+  .partial{color:var(--warn);}
+  .no{color:#f87171;}
+
+  /* ── leaderboard ── */
+  .lb-addr{font-family:monospace;font-size:13px;color:var(--accent2);}
+
+  /* ── block strip ── */
+  .block-strip{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;}
+  .block-strip::-webkit-scrollbar{height:4px;}
+  .block-strip::-webkit-scrollbar-thumb{background:var(--line);border-radius:2px;}
+  .block-card{flex-shrink:0;width:120px;background:#0e151d;border:1px solid var(--line);border-radius:10px;padding:12px;cursor:pointer;transition:border-color .15s,background .15s;user-select:none;}
+  .block-card:hover{border-color:var(--muted);background:#131c26;}
+  .block-card.has-rewards{border-left:3px solid var(--accent);}
+  .bc-height{font-size:15px;font-weight:700;color:var(--accent);}
+  .bc-hash{font-size:11px;font-family:monospace;color:var(--muted);margin-top:3px;word-break:break-all;}
+  .bc-rewards{font-size:11px;color:var(--accent2);margin-top:5px;}
+  .block-expand{display:none;background:#090d12;border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-top:10px;font-size:13px;}
+  .block-expand.open{display:block;}
+  .be-row{margin-bottom:6px;}
+  .be-label{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.06em;}
+  .be-val{font-family:monospace;word-break:break-all;color:var(--text);font-size:12px;}
+  .be-refs{margin-top:6px;}
+  .be-ref{font-family:monospace;font-size:11px;color:var(--accent2);display:block;word-break:break-all;}
+
+  /* ── reward badges ── */
+  .reward-badge{display:inline-block;border-radius:6px;padding:1px 7px;font-size:12px;font-weight:600;}
+  .reward-badge.confirmed{background:#0e2e1e;color:var(--accent);border:1px solid #1a4a30;}
+  .reward-badge.frozen{background:#2a1f06;color:var(--warn);border:1px solid #4a3410;}
+  .reward-badge.none{color:var(--muted);font-size:12px;}
+
+  /* ── misc ── */
+  .warnbox{border:1px solid #4a3410;background:#1a1408;color:#f5d38a;border-radius:12px;padding:16px 20px;font-size:14px;line-height:1.65;}
+  code{background:#0a1118;border:1px solid var(--line);border-radius:6px;padding:2px 6px;font-size:13px;}
+  .snap-note{font-size:12px;color:var(--muted);margin-top:8px;}
+  footer{padding:32px 0 56px;color:var(--muted);font-size:13.5px;}
 </style>
 </head>
 <body>
@@ -100,9 +120,10 @@
   <header>
     <div class="logo">Yuki <span>AI Network</span></div>
     <nav>
-      <a href="https://github.com/Kelia-su/yuki-ai-network" data-en="GitHub" data-zh="GitHub">GitHub</a>
-      <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/whitepaper-v0.8-en.md" data-en="Whitepaper" data-zh="白皮书">Whitepaper</a>
-      <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/faq-zh.md" data-en="FAQ" data-zh="FAQ">FAQ</a>
+      <a href="/explorer.html" data-en="Explorer" data-zh="浏览器">Explorer</a>
+      <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/whitepaper-v0.9-en.md" data-en="Whitepaper" data-zh="白皮书">Whitepaper</a>
+      <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/faq-en.md" data-en="FAQ" data-zh="FAQ">FAQ</a>
+      <a href="https://github.com/Kelia-su/yuki-ai-network">GitHub</a>
       <button class="lang-btn" id="lang-btn" data-en="中文" data-zh="EN">中文</button>
     </nav>
   </header>
@@ -110,7 +131,7 @@
   <div class="hero">
     <div class="badge" data-en="Research Testnet · Not Mainnet · Test tokens have no value" data-zh="研究型测试网 · 不是主网 · 测试币无价值">Research Testnet · Not Mainnet · Test tokens have no value</div>
     <h1 id="hero-h1">Training on ordinary GPUs, <em>verifiable.</em></h1>
-    <p class="lead" data-en="Yuki splits training into segments of up to 256 steps. Workers submit model deltas and checkpoints; auditors replay from the same baseline and compare element-by-element. Results that cannot be reproduced are not settled." data-zh="Yuki 把训练切成最多 256 步的小片段。Worker 提交模型增量和 checkpoint，审计者从同一基线独立重放，逐元素比对。不能复现的结果，不能结算。">Yuki splits training into segments of up to 256 steps. Workers submit model deltas and checkpoints; auditors replay from the same baseline and compare element-by-element. Results that cannot be reproduced are not settled.</p>
+    <p class="lead" data-en="Yuki splits training into fixed segments. Workers submit model deltas; auditors replay from the same baseline and compare element-by-element. Results that cannot be reproduced are not settled." data-zh="Yuki 把训练切成固定片段。Worker 提交模型增量，审计者从同一基线独立重放，逐元素比对。不能复现的结果不能结算。">Yuki splits training into fixed segments. Workers submit model deltas; auditors replay from the same baseline and compare element-by-element. Results that cannot be reproduced are not settled.</p>
     <div class="actions">
       <a class="btn" href="https://github.com/Kelia-su/yuki-ai-network" data-en="Challenge it on GitHub" data-zh="来 GitHub 挑问题">Challenge it on GitHub</a>
       <a class="btn secondary" href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/public-intro-zh.md" data-en="Read the 5-min intro" data-zh="读 5 分钟简介">Read the 5-min intro</a>
@@ -120,25 +141,20 @@
       <div class="stat">
         <div class="stat-label"><span class="dot"></span><span data-en="Network" data-zh="网络">Network</span></div>
         <div class="stat-value" id="s-network">—</div>
-        <div class="stat-sub" id="s-mode">loading…</div>
+        <div class="stat-sub" id="s-mode">connecting…</div>
       </div>
       <div class="stat">
         <div class="stat-label" data-en="Block height" data-zh="区块高度">Block height</div>
         <div class="stat-value" id="s-height">—</div>
-        <div class="stat-sub" id="s-blocks">— blocks total</div>
+        <div class="stat-sub" id="s-blocks">— blocks</div>
       </div>
       <div class="stat">
-        <div class="stat-label" data-en="Settlement day" data-zh="当前周期">Settlement day</div>
+        <div class="stat-label" data-en="Settlement day" data-zh="结算周期">Settlement day</div>
         <div class="stat-value" id="s-day">—</div>
-        <div class="stat-sub">day</div>
+        <div class="stat-sub" id="s-clock">—</div>
       </div>
       <div class="stat">
-        <div class="stat-label" data-en="Total blocks" data-zh="总区块数">Total blocks</div>
-        <div class="stat-value" id="s-totalblocks">—</div>
-        <div class="stat-sub" data-en="on chain" data-zh="链上">on chain</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label" data-en="Latest block" data-zh="最新区块">Latest block</div>
+        <div class="stat-label" data-en="Latest block hash" data-zh="最新区块哈希">Latest block hash</div>
         <div class="stat-value" style="font-size:13px;font-family:monospace" id="s-hash">—</div>
         <div class="stat-sub" id="s-hash-ht">h=—</div>
       </div>
@@ -146,56 +162,71 @@
   </div>
 </div>
 
+<!-- ── How it works ───────────────────────────────────────────────────── -->
 <section>
   <div class="wrap">
-    <h2 data-en="Why it exists" data-zh="为什么需要它">Why it exists</h2>
-    <p class="sub" data-en="Distributed training usually assumes participants are honest. Yuki asks a narrower question: if training happens on mutually untrusting machines, how does the network know the other side actually trained?" data-zh="分布式训练通常假设参与者是诚实的。Yuki 只问一个更窄的问题：如果训练发生在互不信任的机器上，网络怎么知道对方真的训练了？">Distributed training usually assumes participants are honest. Yuki asks a narrower question: if training happens on mutually untrusting machines, how does the network know the other side actually trained?</p>
-    <div class="grid">
-      <div class="card"><h3 data-en="Not voting" data-zh="不是投票">Not voting</h3><p data-en="Not 'majority of nodes say it's correct'. In the default mode every result must be replayed from the baseline." data-zh="不是"多数节点说它对"。默认模式下，每个结果都要从基线重放。">Not 'majority of nodes say it's correct'. In the default mode every result must be replayed from the baseline.</p></div>
-      <div class="card"><h3 data-en="Not zero-knowledge proof" data-zh="不是零知识证明">Not zero-knowledge proof</h3><p data-en="Replay is what can be run, tested, and used to catch fakes today; stronger proofs remain a research problem." data-zh="重放是现在能跑、能测试、能抓假的做法；更强的证明仍是研究问题。">Replay is what can be run, tested, and used to catch fakes today; stronger proofs remain a research problem.</p></div>
-      <div class="card"><h3 data-en="Not a GPU marketplace" data-zh="不是 GPU 市场">Not a GPU marketplace</h3><p data-en="No compute buy/sell matching. This project first solves 'how are training results confirmed'." data-zh="没有算力买卖撮合。这里先解决"训练结果如何被确认"。">No compute buy/sell matching. This project first solves 'how are training results confirmed'.</p></div>
-    </div>
-  </div>
-</section>
-
-<section>
-  <div class="wrap">
+    <div class="section-tag" data-en="Protocol" data-zh="协议">Protocol</div>
     <h2 data-en="How it works" data-zh="它怎么工作">How it works</h2>
-    <p class="sub" data-en="A segment binds a baseline, corpus, config, and step count; the result must be replayable by the same backend." data-zh="一个片段绑定基线、语料、配置和步数；结果必须能被同一个后端重放出来。">A segment binds a baseline, corpus, config, and step count; the result must be replayable by the same backend.</p>
+    <p class="sub" data-en="A segment binds a baseline, corpus, config, and step count. The result must be replayable by the same backend." data-zh="片段绑定基线、语料、配置和步数，结果必须能被同一后端重放。">A segment binds a baseline, corpus, config, and step count. The result must be replayable by the same backend.</p>
     <div class="flow">
-      <div class="step"><b data-en="1 · Train" data-zh="1 · 训练">1 · Train</b><span data-en="Worker trains a fixed segment on their own GPU, up to 256 steps." data-zh="Worker 在自己的 GPU 上训练固定片段，最多 256 步。">Worker trains a fixed segment on their own GPU, up to 256 steps.</span></div>
-      <div class="step"><b data-en="2 · Submit" data-zh="2 · 提交">2 · Submit</b><span data-en="Submits evidence, checkpoint, loss trace and signature, with a prior checkpoint commitment." data-zh="提交 evidence、checkpoint、loss 轨迹和签名，并先做 checkpoint 承诺。">Submits evidence, checkpoint, loss trace and signature, with a prior checkpoint commitment.</span></div>
-      <div class="step"><b data-en="3 · Replay" data-zh="3 · 重放">3 · Replay</b><span data-en="Auditor retrains from the same baseline and compares delta, checkpoint and AdamW state element-by-element." data-zh="审计者从同一基线重新训练，比对 delta、checkpoint 和 AdamW 状态。">Auditor retrains from the same baseline and compares delta, checkpoint and AdamW state element-by-element.</span></div>
-      <div class="step"><b data-en="4 · Settle" data-zh="4 · 结算">4 · Settle</b><span data-en="On pass, enters the settlement window; reward confirmed after 4 blocks. Irreproducible results are rejected." data-zh="通过后进入结算窗口，4 个区块后奖励确认；不能复现则拒绝。">On pass, enters the settlement window; reward confirmed after 4 blocks. Irreproducible results are rejected.</span></div>
+      <div class="step"><b data-en="1 · Train" data-zh="1 · 训练">1 · Train</b><span data-en="Worker trains a fixed segment on their own GPU — up to 128 steps per intensity gear." data-zh="Worker 在自己的 GPU 上训练固定片段，最多 128 步。">Worker trains a fixed segment on their own GPU — up to 128 steps per intensity gear.</span></div>
+      <div class="step"><b data-en="2 · Commit" data-zh="2 · 承诺">2 · Commit</b><span data-en="Before uploading, the worker commits to their delta hash. This prevents swapping results after seeing others." data-zh="上传前先提交 delta 哈希，防止看到别人结果后换包。">Before uploading, the worker commits to their delta hash. This prevents swapping results after seeing others.</span></div>
+      <div class="step"><b data-en="3 · Replay" data-zh="3 · 重放">3 · Replay</b><span data-en="Auditor retrains from the same baseline and compares delta, checkpoint, and AdamW state element-by-element." data-zh="审计者从同一基线重训，逐元素比对 delta、checkpoint 和 AdamW 状态。">Auditor retrains from the same baseline and compares delta, checkpoint, and AdamW state element-by-element.</span></div>
+      <div class="step"><b data-en="4 · Settle" data-zh="4 · 结算">4 · Settle</b><span data-en="Pass → settlement window → reward confirmed after 4 blocks. Irreproducible results are rejected and recorded." data-zh="通过 → 结算窗口 → 4 块后奖励确认；不能复现则拒绝并记录。">Pass → settlement window → reward confirmed after 4 blocks. Irreproducible results are rejected and recorded.</span></div>
     </div>
   </div>
 </section>
 
+<!-- ── What it is not ─────────────────────────────────────────────────── -->
 <section>
   <div class="wrap">
-    <h2 data-en="Leaderboard" data-zh="测试网排行榜">Leaderboard</h2>
-    <p class="sub" id="lb-sub" data-en="Live on-chain balances · refreshes every 30 s · unit: tYUKI" data-zh="来自链上实时余额 · 每 30 秒刷新 · 单位：tYUKI">Live on-chain balances · refreshes every 30 s · unit: tYUKI</p>
-    <table>
-      <thead><tr>
-        <th data-en="Rank" data-zh="排名">Rank</th>
-        <th data-en="Address" data-zh="地址">Address</th>
-        <th data-en="GPU" data-zh="显卡">GPU</th>
-        <th data-en="Balance" data-zh="余额">Balance</th>
-      </tr></thead>
-      <tbody id="lb-tbody"><tr><td colspan="4" style="color:var(--muted);font-size:14px" data-en="Loading…" data-zh="加载中…">Loading…</td></tr></tbody>
-    </table>
+    <div class="section-tag" data-en="Design" data-zh="设计">Design</div>
+    <h2 data-en="What it isn't" data-zh="它不是什么">What it isn't</h2>
+    <div class="grid">
+      <div class="card"><h3 data-en="Not voting" data-zh="不是投票">Not voting</h3><p data-en="Not 'majority of nodes say it's correct'. Every sampled result is replayed from the exact baseline by an independent executor." data-zh="不是"多数节点说它对"。每个抽样结果由独立执行器从精确基线重放。">Not 'majority of nodes say it's correct'. Every sampled result is replayed from the exact baseline by an independent executor.</p></div>
+      <div class="card"><h3 data-en="Not zero-knowledge" data-zh="不是零知识">Not zero-knowledge</h3><p data-en="Replay is what can be run, tested, and used to catch fakes today. Cryptographic training proofs are a research problem." data-zh="重放是现在能跑、能测、能抓假的做法。密码学训练证明是研究问题。">Replay is what can be run, tested, and used to catch fakes today. Cryptographic training proofs are a research problem.</p></div>
+      <div class="card"><h3 data-en="Not a GPU marketplace" data-zh="不是 GPU 市场">Not a GPU marketplace</h3><p data-en="No compute buy/sell matching. This project solves one narrower question: how are training results confirmed?" data-zh="没有算力撮合。这里只解决一个更窄的问题：训练结果怎么被确认？">No compute buy/sell matching. This project solves one narrower question: how are training results confirmed?</p></div>
+    </div>
   </div>
 </section>
 
+<!-- ── Live network activity ──────────────────────────────────────────── -->
 <section>
   <div class="wrap">
-    <h2 data-en="Settlement windows" data-zh="结算窗口">Settlement windows</h2>
-    <p class="sub snap-note" data-en="Snapshot — no live endpoint yet" data-zh="快照 · 暂无实时接口">Snapshot — no live endpoint yet</p>
-    <table>
+    <div class="section-tag"><span class="dot"></span><span data-en="Live · refreshes every 30 s" data-zh="实时 · 每 30 秒刷新">Live · refreshes every 30 s</span></div>
+    <h2 data-en="Network activity" data-zh="网络活动">Network activity</h2>
+    <div class="two-col" style="margin-top:20px;">
+      <div class="col-box">
+        <h3 data-en="Leaderboard · tYUKI balance" data-zh="排行榜 · tYUKI 余额">Leaderboard · tYUKI balance</h3>
+        <table>
+          <thead><tr>
+            <th data-en="Rank" data-zh="排名">Rank</th>
+            <th data-en="Node" data-zh="节点">Node</th>
+            <th data-en="Balance" data-zh="余额">Balance</th>
+          </tr></thead>
+          <tbody id="lb-tbody"><tr><td colspan="3" style="color:var(--muted);font-size:14px" data-en="Loading…" data-zh="加载中…">Loading…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="col-box">
+        <h3 data-en="Recent blocks · click to expand" data-zh="最近区块 · 点击展开">Recent blocks · click to expand</h3>
+        <div class="block-strip" id="block-strip"><span style="color:var(--muted);font-size:14px" data-en="Loading…" data-zh="加载中…">Loading…</span></div>
+        <div id="block-expand-area"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ── Settlement snapshot ────────────────────────────────────────────── -->
+<section>
+  <div class="wrap">
+    <div class="section-tag" data-en="Testnet data" data-zh="测试网数据">Testnet data</div>
+    <h2 data-en="Settlement &amp; rewards" data-zh="结算与奖励">Settlement &amp; rewards</h2>
+    <p class="snap-note" data-en="Snapshot from testnet — settlement windows endpoint not yet public" data-zh="测试网快照 — 结算窗口接口尚未公开">Snapshot from testnet — settlement windows endpoint not yet public</p>
+    <table style="margin-top:16px;">
       <thead><tr>
         <th data-en="Window" data-zh="窗口">Window</th>
         <th data-en="Day" data-zh="周期">Day</th>
-        <th data-en="Entries" data-zh="条目数">Entries</th>
+        <th data-en="Entries" data-zh="条目">Entries</th>
         <th data-en="User total" data-zh="用户总额">User total</th>
         <th data-en="Cap" data-zh="上限">Cap</th>
         <th data-en="Sealed at" data-zh="封窗高度">Sealed at</th>
@@ -203,17 +234,9 @@
       </tr></thead>
       <tbody id="windows-tbody"></tbody>
     </table>
-  </div>
-</section>
-
-<section>
-  <div class="wrap">
-    <h2 data-en="Rewards breakdown" data-zh="奖励明细">Rewards breakdown</h2>
-    <p class="sub snap-note" data-en="Snapshot — no live endpoint yet" data-zh="快照 · 暂无实时接口">Snapshot — no live endpoint yet</p>
-    <table>
+    <table style="margin-top:28px;">
       <thead><tr>
-        <th data-en="Account" data-zh="账户">Account</th>
-        <th data-en="GPU" data-zh="显卡">GPU</th>
+        <th data-en="Node" data-zh="节点">Node</th>
         <th data-en="Day 0" data-zh="第0天">Day 0</th>
         <th data-en="Day 1" data-zh="第1天">Day 1</th>
         <th data-en="Day 2" data-zh="第2天">Day 2</th>
@@ -224,58 +247,54 @@
   </div>
 </section>
 
+<!-- ── Status ─────────────────────────────────────────────────────────── -->
 <section>
   <div class="wrap">
-    <h2 data-en="Block explorer" data-zh="区块浏览">Block explorer</h2>
-    <p class="sub" data-en="Last 10 blocks · live · click to expand" data-zh="最近 10 个区块 · 实时 · 点击展开">Last 10 blocks · live · click to expand</p>
-    <div class="block-strip" id="block-strip"><span style="color:var(--muted);font-size:14px" data-en="Loading…" data-zh="加载中…">Loading…</span></div>
-    <div id="block-expand-area"></div>
-  </div>
-</section>
-
-<section>
-  <div class="wrap">
-    <h2 data-en="Current status" data-zh="现在到哪一步">Current status</h2>
-    <table>
+    <div class="section-tag" data-en="Current state" data-zh="当前状态">Current state</div>
+    <h2 data-en="What works today" data-zh="现在能用什么">What works today</h2>
+    <table style="margin-top:4px;">
       <tbody>
-        <tr><td data-en="Local testnet, accounts, signing, transfers, single-producer blocks" data-zh="本地测试网、账户、签名、转账、单生产者出块">Local testnet, accounts, signing, transfers, single-producer blocks</td><td class="ok" data-en="Available" data-zh="可用">Available</td></tr>
-        <tr><td data-en="Text training segments, checkpoint, evidence" data-zh="文本训练片段、checkpoint、evidence">Text training segments, checkpoint, evidence</td><td class="ok" data-en="Available" data-zh="可用">Available</td></tr>
-        <tr><td data-en="Same-backend replay auditing" data-zh="同后端重放审计">Same-backend replay auditing</td><td class="ok" data-en="Available" data-zh="可用">Available</td></tr>
-        <tr><td data-en="1%+1%+4% audit economics, 4-block confirmation" data-zh="1%+1%+4% 审计经济、4 块确认">1%+1%+4% audit economics, 4-block confirmation</td><td class="ok" data-en="Available" data-zh="可用">Available</td></tr>
-        <tr><td data-en="Challenges, replay, bans" data-zh="挑战、重放、封号">Challenges, replay, bans</td><td class="ok" data-en="Available" data-zh="可用">Available</td></tr>
-        <tr><td data-en="Heterogeneous GPU audit matching" data-zh="异构 GPU 匹配审计">Heterogeneous GPU audit matching</td><td class="partial" data-en="Unsolved" data-zh="未解决">Unsolved</td></tr>
-        <tr><td data-en="Public HTTPS access" data-zh="公网 HTTPS 接入">Public HTTPS access</td><td class="partial" data-en="Needs reverse proxy" data-zh="需 VPN 或反代">Needs reverse proxy</td></tr>
-        <tr><td data-en="P2P consensus, public mainnet, token issuance" data-zh="P2P 共识、公开主网、代币发行">P2P consensus, public mainnet, token issuance</td><td class="no" data-en="None" data-zh="没有">None</td></tr>
+        <tr><td data-en="Native accounts, signing, transfers, single-producer blocks" data-zh="原生账户、签名、转账、单生产者出块">Native accounts, signing, transfers, single-producer blocks</td><td class="ok" data-en="✓ Available" data-zh="✓ 可用">✓ Available</td></tr>
+        <tr><td data-en="Text training segments, checkpoint, evidence" data-zh="文本训练片段、checkpoint、evidence">Text training segments, checkpoint, evidence</td><td class="ok" data-en="✓ Available" data-zh="✓ 可用">✓ Available</td></tr>
+        <tr><td data-en="Same-backend replay auditing, Merkle bisection, commit-reveal" data-zh="同后端重放审计、Merkle 折半、承诺-揭示">Same-backend replay auditing, Merkle bisection, commit-reveal</td><td class="ok" data-en="✓ Available" data-zh="✓ 可用">✓ Available</td></tr>
+        <tr><td data-en="1% protocol + 1% audit economics, 4-block confirmation" data-zh="1% 协议费 + 1% 审计经济、4 块确认">1% protocol + 1% audit economics, 4-block confirmation</td><td class="ok" data-en="✓ Available" data-zh="✓ 可用">✓ Available</td></tr>
+        <tr><td data-en="Public HTTPS testnet — yukiainetwork.com" data-zh="公网 HTTPS 测试网 — yukiainetwork.com">Public HTTPS testnet — yukiainetwork.com</td><td class="ok" data-en="✓ Live" data-zh="✓ 在线">✓ Live</td></tr>
+        <tr><td data-en="Multi-producer v5 blocks with BFT commit certificate" data-zh="多生产者 v5 块 + BFT 提交证书">Multi-producer v5 blocks with BFT commit certificate</td><td class="partial" data-en="⚡ Implemented, not activated" data-zh="⚡ 已实现，未激活">⚡ Implemented, not activated</td></tr>
+        <tr><td data-en="Heterogeneous GPU audit matching" data-zh="异构 GPU 匹配审计">Heterogeneous GPU audit matching</td><td class="partial" data-en="~ Unsolved" data-zh="~ 未解决">~ Unsolved</td></tr>
+        <tr><td data-en="Token issuance, mainnet, public chat" data-zh="代币发行、主网、公开聊天">Token issuance, mainnet, public chat</td><td class="no" data-en="✗ Not yet" data-zh="✗ 尚未">✗ Not yet</td></tr>
       </tbody>
     </table>
   </div>
 </section>
 
+<!-- ── Participate ────────────────────────────────────────────────────── -->
 <section>
   <div class="wrap">
+    <div class="section-tag" data-en="Get involved" data-zh="参与">Get involved</div>
     <h2 data-en="How to participate" data-zh="怎么参与">How to participate</h2>
-    <div class="grid">
+    <div class="grid" style="margin-top:4px;">
       <div class="card">
         <h3 data-en="Run the demo" data-zh="跑一遍">Run the demo</h3>
-        <p><code>python -m yuki demo</code><br><span data-en="Local account, transfer, settlement, finality." data-zh="本地账户、转账、结算、最终性。">Local account, transfer, settlement, finality.</span></p>
+        <p><code>python -m yuki demo</code><br><span data-en="Local account, transfer, settlement, finality in one script." data-zh="本地账户、转账、结算、最终性，一个脚本全跑。">Local account, transfer, settlement, finality in one script.</span></p>
       </div>
       <div class="card">
         <h3 data-en="Read the whitepaper" data-zh="读白皮书">Read the whitepaper</h3>
-        <p data-en="Prefer 'this assumption fails' over 'looks impressive'." data-zh="更喜欢"这个假设不成立"，而不是"看起来很厉害"。">Prefer 'this assumption fails' over 'looks impressive'.</p>
+        <p data-en="v0.9 is out. Prefer 'this assumption fails' feedback over 'looks impressive'." data-zh="v0.9 已发布。欢迎"这个假设不成立"，不欢迎"看起来很厉害"。">v0.9 is out. Prefer 'this assumption fails' feedback over 'looks impressive'.</p>
       </div>
       <div class="card">
         <h3 data-en="Have a GPU" data-zh="有 GPU">Have a GPU</h3>
-        <p data-en="Help us test heterogeneous auditing, replay tolerance, and throughput." data-zh="帮我们测试异构审计、重放容差和吞吐。">Help us test heterogeneous auditing, replay tolerance, and throughput.</p>
+        <p data-en="Help test heterogeneous auditing, replay tolerance, and throughput on real hardware." data-zh="帮我们在真实硬件上测试异构审计、重放容差和吞吐。">Help test heterogeneous auditing, replay tolerance, and throughput on real hardware.</p>
       </div>
     </div>
   </div>
 </section>
 
-<section>
+<!-- ── Honest boundary ────────────────────────────────────────────────── -->
+<section style="padding-bottom:20px;">
   <div class="wrap">
     <div class="warnbox">
       <b data-en="Honest boundary:" data-zh="诚实边界：">Honest boundary:</b>
-      <span data-en="Current research prototype, centralized coordinator, single-producer blocks, no independent security audit. No token issuance, no airdrop, no mainnet, no chat service. Test YUKI has no value. Replay pass proves only segment reproducibility, not model convergence or data legality." data-zh="当前是研究原型，中心化协调端，单生产者出块，没有独立安全审计。没有代币发行、没有空投、没有主网、没有聊天服务。测试 YUKI 没有价值。重放通过只证明片段可复现，不证明模型收敛或数据合法。">Current research prototype, centralized coordinator, single-producer blocks, no independent security audit. No token issuance, no airdrop, no mainnet, no chat service. Test YUKI has no value. Replay pass proves only segment reproducibility, not model convergence or data legality.</span>
+      <span data-en="Research prototype, centralized coordinator, no independent security audit. No token issuance, no airdrop, no mainnet, no chat service. Test YUKI has no value. A replay pass proves segment reproducibility only — not model convergence or data legality." data-zh="研究原型，中心化协调端，没有独立安全审计。没有代币发行、没有空投、没有主网、没有聊天服务。测试 YUKI 没有价值。重放通过只证明片段可复现——不证明模型收敛或数据合法。">Research prototype, centralized coordinator, no independent security audit. No token issuance, no airdrop, no mainnet, no chat service. Test YUKI has no value. A replay pass proves segment reproducibility only — not model convergence or data legality.</span>
     </div>
   </div>
 </section>
@@ -283,6 +302,7 @@
 <footer>
   <div class="wrap">
     <span data-en="Yuki AI Network · Research Testnet" data-zh="Yuki AI Network · 研究型测试网">Yuki AI Network · Research Testnet</span> ·
+    <a href="/explorer.html" data-en="Block Explorer" data-zh="区块浏览器">Block Explorer</a> ·
     <a href="https://github.com/Kelia-su/yuki-ai-network">GitHub</a> ·
     <a href="https://github.com/Kelia-su/yuki-ai-network/blob/main/docs/public-intro-en.md" data-en="English intro" data-zh="英文简介">English intro</a>
   </div>
@@ -309,7 +329,7 @@ const WINDOWS_SNAPSHOT = [
 const REWARDS_SNAPSHOT = [
   { workerIdx: 0, days: [ { amount: '4.700', status: 'confirmed' }, { amount: '4.700', status: 'confirmed' }, { amount: '3.133', status: 'frozen' } ] },
   { workerIdx: 1, days: [ { amount: '4.700', status: 'confirmed' }, { amount: '4.700', status: 'confirmed' }, { amount: '3.133', status: 'frozen' } ] },
-  { workerIdx: 2, days: [ null,                                       null,                                       { amount: '3.133', status: 'frozen' } ] },
+  { workerIdx: 2, days: [ null,                                   null,                                   { amount: '3.133', status: 'frozen' } ] },
 ];
 
 // ── i18n ──────────────────────────────────────────────────────────────────────
@@ -324,14 +344,12 @@ function setLang(lang) {
     const val = lang === 'zh' ? el.dataset.zh : el.dataset.en;
     if (val !== undefined) el.textContent = val;
   });
-  // h1 contains an <em> child — rebuild it instead of clobbering innerHTML
+  // h1 contains an <em> child — rebuild it instead of clobbering textContent
   const h1 = document.getElementById('hero-h1');
   if (h1) {
-    if (lang === 'zh') {
-      h1.innerHTML = '让普通 GPU 的训练结果<em>可以被复核</em>';
-    } else {
-      h1.innerHTML = 'Training on ordinary GPUs, <em>verifiable.</em>';
-    }
+    h1.innerHTML = lang === 'zh'
+      ? '让普通 GPU 的训练结果<em>可以被复核</em>'
+      : 'Training on ordinary GPUs, <em>verifiable.</em>';
   }
   renderWindows();
   renderRewards();
@@ -356,10 +374,6 @@ function escapeHtml(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
-function fmt(amount) {
-  return parseFloat(amount).toFixed(3);
-}
-
 function badgeHTML(status) {
   if (!status) return '<span class="reward-badge none">—</span>';
   return `<span class="reward-badge ${status}">${status}</span>`;
@@ -375,11 +389,12 @@ async function refreshStats() {
     document.getElementById('s-network').textContent = health.network || '—';
     document.getElementById('s-mode').textContent = health.production ? 'mainnet' : (health.mode || 'testnet');
     document.getElementById('s-height').textContent = health.height ?? '—';
-    document.getElementById('s-blocks').textContent = (health.blocks ?? '—') + (currentLang === 'zh' ? ' 块' : ' blocks total');
+    document.getElementById('s-blocks').textContent =
+      (health.blocks ?? '—') + (currentLang === 'zh' ? ' 块' : ' blocks');
     document.getElementById('s-day').textContent = health.day ?? '—';
-    document.getElementById('s-totalblocks').textContent = health.blocks ?? '—';
+    document.getElementById('s-clock').textContent = health.clock_mode || '—';
     const hash = head.hash || '';
-    document.getElementById('s-hash').textContent = hash.slice(0, 16) + '…';
+    document.getElementById('s-hash').textContent = hash ? hash.slice(0, 14) + '…' : '—';
     document.getElementById('s-hash-ht').textContent = 'h=' + (head.height ?? '—');
   } catch (e) {
     document.getElementById('s-mode').textContent = currentLang === 'zh' ? '无法连接节点' : 'node unreachable';
@@ -404,21 +419,20 @@ async function refreshLeaderboard() {
     });
     tbody.innerHTML = results.map((w, i) => {
       const bal = w.balance === null
-        ? `<span class="lb-offline">${currentLang === 'zh' ? '离线' : 'offline'}</span>`
+        ? `<span style="color:var(--muted);font-size:13px">${currentLang === 'zh' ? '离线' : 'offline'}</span>`
         : `<strong style="color:var(--accent)">${parseFloat(w.balance).toFixed(3)}</strong> <span style="font-size:12px;color:var(--muted)">tYUKI</span>`;
       return `<tr>
         <td style="color:var(--muted);font-size:13px">#${i + 1}</td>
-        <td><span class="lb-addr" title="${escapeHtml(w.addr)}">${escapeHtml(shortAddr(w.addr))}</span><br><span style="font-size:11px;color:var(--muted)">${escapeHtml(w.label)} · ${escapeHtml(w.os)}</span></td>
-        <td style="font-size:13px">${escapeHtml(w.gpu)}</td>
+        <td><span class="lb-addr" title="${escapeHtml(w.addr)}">${escapeHtml(shortAddr(w.addr))}</span><br><span style="font-size:11px;color:var(--muted)">${escapeHtml(w.label)} · ${escapeHtml(w.gpu)}</span></td>
         <td>${bal}</td>
       </tr>`;
     }).join('');
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="4" style="color:var(--muted)">${currentLang === 'zh' ? '加载失败' : 'Failed to load'}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="3" style="color:var(--muted)">${currentLang === 'zh' ? '加载失败' : 'Failed to load'}</td></tr>`;
   }
 }
 
-// ── block explorer ────────────────────────────────────────────────────────────
+// ── block explorer strip ───────────────────────────────────────────────────────
 let expandedHeight = null;
 
 async function refreshBlocks() {
@@ -445,11 +459,10 @@ function renderBlockStrip(blocks) {
     const card = document.createElement('div');
     card.className = 'block-card' + (hasRewards ? ' has-rewards' : '');
     const rCount = hasRewards ? b.reward_ids.length : 0;
-    const rLabel = currentLang === 'zh' ? `${rCount} 奖励` : `${rCount} reward${rCount !== 1 ? 's' : ''}`;
     card.innerHTML = `
       <div class="bc-height">#${b.height}</div>
       <div class="bc-hash">${escapeHtml((b.hash || '').slice(0, 8))}…</div>
-      <div class="bc-rewards">${hasRewards ? '● ' + rLabel : '—'}</div>`;
+      <div class="bc-rewards">${hasRewards ? '● ' + rCount : '—'}</div>`;
 
     card.addEventListener('click', () => {
       if (expandedHeight === b.height) {
@@ -461,17 +474,12 @@ function renderBlockStrip(blocks) {
       const refsHTML = (b.reward_refs && b.reward_refs.length)
         ? b.reward_refs.map(r => `<span class="be-ref">${escapeHtml(r)}</span>`).join('')
         : `<span style="color:var(--muted);font-size:12px">${currentLang === 'zh' ? '无' : 'none'}</span>`;
-
-      const lbHash = currentLang === 'zh' ? '哈希' : 'Hash';
-      const lbHeight = currentLang === 'zh' ? '高度' : 'Height';
-      const lbRewards = currentLang === 'zh' ? '奖励数' : 'Rewards';
-      const lbRefs = currentLang === 'zh' ? '奖励引用' : 'Reward refs';
-
+      const L = currentLang === 'zh';
       expandArea.innerHTML = `<div class="block-expand open">
-        <div class="be-row"><div class="be-label">${lbHeight}</div><div class="be-val">${b.height}</div></div>
-        <div class="be-row"><div class="be-label">${lbHash}</div><div class="be-val">${escapeHtml(b.hash || '—')}</div></div>
-        <div class="be-row"><div class="be-label">${lbRewards}</div><div class="be-val">${rCount}</div></div>
-        <div class="be-refs"><div class="be-label">${lbRefs}</div>${refsHTML}</div>
+        <div class="be-row"><div class="be-label">${L ? '高度' : 'Height'}</div><div class="be-val">${b.height}</div></div>
+        <div class="be-row"><div class="be-label">${L ? '哈希' : 'Hash'}</div><div class="be-val">${escapeHtml(b.hash || '—')}</div></div>
+        <div class="be-row"><div class="be-label">${L ? '奖励数' : 'Rewards'}</div><div class="be-val">${rCount}</div></div>
+        <div class="be-refs"><div class="be-label">${L ? '奖励引用' : 'Reward refs'}</div>${refsHTML}</div>
       </div>`;
     });
 
@@ -479,7 +487,7 @@ function renderBlockStrip(blocks) {
   });
 }
 
-// ── static renders ────────────────────────────────────────────────────────────
+// ── snapshot renders ──────────────────────────────────────────────────────────
 function renderWindows() {
   const tbody = document.getElementById('windows-tbody');
   if (!tbody) return;
@@ -506,12 +514,11 @@ function renderRewards() {
     const w = WORKERS[row.workerIdx];
     const cells = row.days.map(d => {
       if (!d) return `<td><span class="reward-badge none">—</span></td>`;
-      return `<td>${fmt(d.amount)} ${badgeHTML(d.status)}</td>`;
+      return `<td>${parseFloat(d.amount).toFixed(3)} ${badgeHTML(d.status)}</td>`;
     }).join('');
     const total = row.days.reduce((s, d) => s + (d ? parseFloat(d.amount) : 0), 0);
     return `<tr>
       <td><span class="lb-addr" title="${w.addr}">${shortAddr(w.addr)}</span><br><span style="font-size:11px;color:var(--muted)">${w.label}</span></td>
-      <td style="font-size:13px">${w.gpu}</td>
       ${cells}
       <td><strong style="color:var(--accent)">${total.toFixed(3)}</strong> tYUKI</td>
     </tr>`;
@@ -529,3 +536,4 @@ setInterval(refreshBlocks, REFRESH_MS);
 </script>
 </body>
 </html>
+
