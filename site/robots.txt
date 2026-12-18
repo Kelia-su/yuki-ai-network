@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /yuki-api/
+
+Sitemap: https://yukiainetwork.com/sitemap.xml
