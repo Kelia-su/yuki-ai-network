@@ -55,6 +55,7 @@ from .crypto.hybrid import (
     HybridSignature,
     verify,
 )
+from .consensus.signing import Validator, validator_id as _consensus_validator_id
 from .node_store import NodeStore
 from . import replica_protocol
 from .replica_assignment import ReplicaAssignment, verify_assignment
@@ -363,6 +364,12 @@ class NativeBlock:
                 "producer": self.producer,
             }
         if self.version == NATIVE_BLOCK_VERSION_V5:
+            # commit_cert_json is intentionally EXCLUDED from the payload used
+            # for hashing.  Validators vote on the block content hash *before*
+            # the certificate exists; including the cert in the hash would create
+            # a circular dependency (cert.block_hash == block.hash == hash(cert)).
+            # The cert is stored on the block for auditability but does not affect
+            # the canonical block id that validators signed.
             return {
                 "domain": "yuki-native-block/v5",
                 "version": NATIVE_BLOCK_VERSION_V5,
@@ -377,7 +384,6 @@ class NativeBlock:
                 "txids": list(self.txids),
                 "reward_ids": list(self.reward_ids),
                 "reward_refs": list(self.reward_refs),
-                "commit_cert_json": self.commit_cert_json,
                 "producer": self.producer,
             }
         return {
@@ -426,6 +432,11 @@ class NativeBlock:
         result = {**self.payload(), "signature": self.signature, "hash": self.hash}
         if self.version >= NATIVE_BLOCK_VERSION_V3:
             result["reward_ids"] = list(self.reward_ids)
+        if self.version == NATIVE_BLOCK_VERSION_V5:
+            # commit_cert_json is excluded from payload() (and thus from the
+            # canonical hash) but must be present in the serialised form so
+            # that readers can verify the certificate.
+            result["commit_cert_json"] = self.commit_cert_json
         return result
 
     @classmethod
@@ -590,13 +601,14 @@ class NativeNode:
                 raise NativeNodeError("validators must be unique")
             self.validators: list[str] = list(validators)
             self.validator_set_hash = native_state.validator_set_hash(self.validators)
-            # Cache parsed HybridPublicKey objects so _verify_block doesn't
-            # re-parse the same keys on every block validation.
-            self._validator_pubkeys: dict[str, HybridPublicKey] = {}
+            # Cache Validator objects keyed by validator_id (SHA-256 of pubkey)
+            # so _verify_block can pass them directly to has_threshold(verify_sigs=True).
+            self._validator_pubkeys: dict[str, Validator] = {}
             for _hex in self.validators:
                 try:
-                    self._validator_pubkeys[_hex] = HybridPublicKey.from_bytes(
-                        bytes.fromhex(_hex))
+                    _pk = HybridPublicKey.from_bytes(bytes.fromhex(_hex))
+                    _vid = _consensus_validator_id(_pk)
+                    self._validator_pubkeys[_vid] = Validator(_vid, _pk)
                 except (ValueError, Exception) as exc:
                     raise NativeNodeError(
                         f"invalid validator public key {_hex[:16]}…: {exc}") from exc
@@ -4869,7 +4881,10 @@ class NativeNode:
             if fees > units.ZERO and self.producer_key is not None:
                 if self.validators:
                     proposer_hex = self.validators[height % len(self.validators)]
-                    proposer_pubkey = self._validator_pubkeys[proposer_hex]
+                    _p_vid = _consensus_validator_id(
+                        HybridPublicKey.from_bytes(bytes.fromhex(proposer_hex))
+                    )
+                    proposer_pubkey = self._validator_pubkeys[_p_vid].public_key
                 else:
                     proposer_pubkey = self.producer_key.public_key
                 proposer_addr = address_commitment(proposer_pubkey, network=self.network)
