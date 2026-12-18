@@ -398,7 +398,7 @@ def register(subparsers) -> None:
     common(send)
     send.add_argument("--to", required=True)
     send.add_argument("--amount", required=True)
-    send.add_argument("--fee", default="0")
+    send.add_argument("--fee", default="0.000001")
     send.add_argument("--ttl-blocks", type=int, default=100_000)
     send.set_defaults(func=cmd_send)
 
@@ -419,7 +419,7 @@ def register(subparsers) -> None:
     common(sign)
     sign.add_argument("--to", required=True)
     sign.add_argument("--amount", required=True)
-    sign.add_argument("--fee", default="0")
+    sign.add_argument("--fee", default="0.000001")
     sign.add_argument("--ttl-blocks", type=int, default=100000)
     sign.add_argument("--out", required=True)
     sign.set_defaults(func=cmd_sign)
