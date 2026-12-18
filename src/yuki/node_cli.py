@@ -806,9 +806,12 @@ def _v5_validator_loop(node: NativeNode, peers, stop: threading.Event) -> None:
                         or len(block_hash) != 64
                         or chain_id != getattr(node, "chain_id")):
                     continue
-                expected_vid = validator_id(HybridPublicKey.from_bytes(
-                    bytes.fromhex(validators[height % len(validators)])))
-                if proposer_vid != expected_vid:
+                # coordinator mode: accept any validator in the set as proposer
+                valid_vids = {
+                    validator_id(HybridPublicKey.from_bytes(bytes.fromhex(v)))
+                    for v in validators
+                }
+                if proposer_vid not in valid_vids:
                     continue
                 with node.store.read() as conn:
                     try:
