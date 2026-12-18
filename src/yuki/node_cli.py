@@ -671,6 +671,26 @@ def _auto_block_loop(node: NativeNode, interval: float, stop: threading.Event) -
             print(f"auto-block failed: {exc}", file=sys.stderr, flush=True)
 
 
+def _sign_v5_precommit(node, chain_id: int, height: int, block_hash: str):
+    """Sign a round-0 precommit Vote with the local producer key."""
+    from .consensus.signing import VOTE_CTX, validator_id
+    from .consensus.types import Vote
+    producer_key = getattr(node, "producer_key", None)
+    if producer_key is None:
+        return None
+    unsigned = Vote(
+        chain_id=chain_id, validator=validator_id(producer_key.public_key),
+        height=height, block_hash=block_hash, round=0, phase="precommit",
+        signature="00" * 32,
+    )
+    signature = producer_key.sign(unsigned.signing_digest(), ctx=VOTE_CTX)
+    return Vote(
+        chain_id=chain_id, validator=unsigned.validator,
+        height=height, block_hash=block_hash, round=0, phase="precommit",
+        signature=signature.to_bytes().hex(),
+    )
+
+
 def _v5_proposer_loop(node: NativeNode, state, interval: float,
                       stop: threading.Event) -> None:
     """v5 multi-producer round manager.
@@ -711,6 +731,12 @@ def _v5_proposer_loop(node: NativeNode, state, interval: float,
                 state.pending_hash = block_hash
                 state.chain_id = getattr(node, "chain_id")
                 state.votes = {}
+            # Proposer self-votes immediately (it already knows the hash)
+            self_vote = _sign_v5_precommit(
+                node, getattr(node, "chain_id"), height, block_hash)
+            if self_vote is not None:
+                with state.lock:
+                    state.votes[self_vote.validator] = self_vote.to_dict()
             deadline = time.monotonic() + interval * 0.75
             precommits = []
             while time.monotonic() < deadline and not stop.is_set():
