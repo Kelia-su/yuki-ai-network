@@ -36,6 +36,26 @@ MAGIC_RECIP = 0x7EF311C3
 MAGIC_RSQRT = 0x5F3759DF
 LN2 = 0.6931471805599453
 
+# Optional CUDA fast path for the two matmul primitives.  The kernel
+# (cuda_ext/det_gemm.cu) accumulates k = 0, 1, 2, ... with plain
+# __fmul_rn/__fadd_rn pairs, which is bitwise the sequence the Python
+# loops below perform, so the weight hash is unchanged.
+_EXT = None
+_EXT_TRIED = False
+
+
+def _det_gemm_ext():
+    global _EXT, _EXT_TRIED
+    if not _EXT_TRIED:
+        _EXT_TRIED = True
+        try:
+            from yuki.cuda_ext.load import load_det_gemm
+
+            _EXT = load_det_gemm()
+        except Exception:  # noqa: BLE001
+            _EXT = None
+    return _EXT
+
 
 def bits(x: torch.Tensor) -> torch.Tensor:
     """Reinterpret float32 as int32 (used by the bit-hack seeds)."""
@@ -92,7 +112,15 @@ def _sum_raw(x: torch.Tensor, dim: int) -> torch.Tensor:
 
 
 def _mm_raw(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-    """Matrix product with a fixed accumulation order (k = 0, 1, 2, ...)."""
+    """Matrix product with a fixed accumulation order (k = 0, 1, 2, ...).
+
+    When the CUDA extension is available the kernel handles the inner loop in
+    C++/CUDA with the same arithmetic sequence; otherwise falls back to the
+    Python loop.
+    """
+    ext = _det_gemm_ext()
+    if ext is not None and a.is_cuda:
+        return ext.det_gemm(a.contiguous(), b.contiguous())
     out = torch.zeros((a.shape[0], b.shape[1]), dtype=DTYPE, device=a.device)
     for k in range(a.shape[1]):
         out = out + a[:, k : k + 1] * b[k : k + 1, :]
@@ -109,7 +137,13 @@ def _mm_batched(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     element-wise tensors; element-wise kernels are per-cell independent, so
     the results are bitwise identical to the per-batch loop while replacing
     B*K Python-level kernel launches with K.
+
+    When the CUDA extension is available the batched kernel runs the inner
+    k-loop in C++/CUDA with identical arithmetic order.
     """
+    ext = _det_gemm_ext()
+    if ext is not None and a.is_cuda:
+        return ext.det_gemm_batched(a.contiguous(), b.contiguous())
     B, M, K = a.shape
     N = b.shape[2]
     out = torch.zeros((B, M, N), dtype=DTYPE, device=a.device)
