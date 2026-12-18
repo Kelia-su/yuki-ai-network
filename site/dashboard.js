@@ -246,7 +246,13 @@
       }
 
       async function fetchBlockByHeight(height) {
-        const h = Math.max(0, Math.min(Number(height) || 0, state.network.height));
+        const parsed = Number(height);
+        if (!Number.isInteger(parsed) || parsed < 0) {
+          document.getElementById("blockHeightInput").value = "";
+          showToast("高度无效：请输入非负整数。");
+          return;
+        }
+        const h = Math.max(0, Math.min(parsed, state.network.height));
         document.getElementById("blockHeightInput").value = h;
         if (state.apiLive) {
           const res = await apiGet("/block/" + h);
@@ -338,9 +344,13 @@
 
       async function lookupTransaction(txid) {
         const box = document.getElementById("txLookupResult");
-        const id = String(txid || "").trim();
+        const id = String(txid || "").trim().toLowerCase();
         if (!id) {
           box.innerHTML = `<div style="color:#b8324a; font-weight:800;">请输入交易 ID (txid)。</div>`;
+          return;
+        }
+        if (!/^[0-9a-f]{64}$/.test(id)) {
+          box.innerHTML = `<div style="color:#b8324a; font-weight:800;">txid 格式不正确：应为 64 位十六进制（SHA-256）交易摘要。</div>`;
           return;
         }
         if (state.apiLive) {

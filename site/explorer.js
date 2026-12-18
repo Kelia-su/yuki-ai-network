@@ -134,8 +134,11 @@
   // ── Block lookup ─────────────────────────────────────────────────────────────
   document.getElementById("blockBtn").addEventListener("click", async () => {
     const h = parseInt(document.getElementById("blockInput").value, 10);
-    if (isNaN(h) || h < 0) return;
     const el = document.getElementById("blockResult");
+    if (!Number.isInteger(h) || h < 0) {
+      el.innerHTML = `<div class="k" style="color:#a33;">Error</div><div class="v">${lang === "zh" ? "高度无效：请输入非负整数。" : "Invalid height: enter a non-negative integer."}</div>`;
+      return;
+    }
     el.innerHTML = `<div class="k">…</div><div class="v note">${lang === "zh" ? "查询中…" : "Loading…"}</div>`;
     try {
       const b = await apiFetch("/block/" + h);
