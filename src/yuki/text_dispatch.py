@@ -360,6 +360,10 @@ class TextCoordinator:
             raise DispatchError("object_store_url must be a string or None")
         self.object_store_url = (
             object_store_url.rstrip("/") if object_store_url else None)
+        # Content hashes that have been confirmed uploaded to the object
+        # store.  /text-input redirects only for these: an upload failure
+        # must fall back to local serving, never bounce miners to a 404.
+        self._uploaded_objects: set[str] = set()
         # /promote-pending is an operator maintenance action, not a worker
         # right: a sweep replays every pending work on the CPU.  An empty
         # allowlist disables the route; callers must name the coordinator
@@ -552,30 +556,40 @@ class TextCoordinator:
                 raise DispatchConflict("native ledger already contains this task or coordinate")
             for data, sha in ((baseline, assignment.baseline_file_sha256), (corpus, assignment.corpus_sha256)):
                 self._put_object(self.objects, sha, data)
-                # Upload to external object store when configured.  Failure is
-                # non-fatal: the coordinator still serves the bytes locally.
-                if self.object_store_url:
-                    try:
-                        import urllib.request as _ureq
-                        _req = _ureq.Request(
-                            f"{self.object_store_url}/{sha}",
-                            data=data,
-                            method="PUT",
-                            headers={"Content-Type": "application/octet-stream"},
-                        )
-                        _ureq.urlopen(_req, timeout=120)
-                    except Exception as _exc:  # noqa: BLE001
-                        import sys as _sys
-                        print(
-                            f"[object-store] warning: upload of {sha[:12]}... failed: {_exc}",
-                            file=_sys.stderr, flush=True,
-                        )
             conn.execute("INSERT INTO text_dispatch_tasks VALUES(?,?,?,?,?,?,?,?,?)", (
                 assignment.digest, assignment.coordinate_digest, assignment.task_id, descriptor,
                 public, assignment.baseline_file_sha256, assignment.corpus_sha256,
                 settlement_day, window_id))
             row = conn.execute("SELECT * FROM text_dispatch_tasks WHERE assignment_digest=?", (assignment.digest,)).fetchone()
-            return self._task_dict(row)
+            shas_to_upload = [assignment.baseline_file_sha256, assignment.corpus_sha256]
+            task_result = self._task_dict(row)
+        # Upload to external object store AFTER the transaction commits so the
+        # HTTP call never holds the SQLite write lock.  Only objects that
+        # succeed are added to _uploaded_objects; /text-input returns a 302
+        # redirect only for those, falling back to local serving for others.
+        if self.object_store_url:
+            import urllib.request as _ureq
+            import sys as _sys
+            for sha, data in zip(shas_to_upload,
+                                  (baseline, corpus)):
+                if sha in self._uploaded_objects:
+                    continue
+                try:
+                    _req = _ureq.Request(
+                        f"{self.object_store_url}/{sha}",
+                        data=data,
+                        method="PUT",
+                        headers={"Content-Type": "application/octet-stream"},
+                    )
+                    with _ureq.urlopen(_req, timeout=120) as _resp:
+                        _resp.read()
+                    self._uploaded_objects.add(sha)
+                except Exception as _exc:  # noqa: BLE001
+                    print(
+                        f"[object-store] warning: upload of {sha[:12]}... failed: {_exc}",
+                        file=_sys.stderr, flush=True,
+                    )
+        return task_result
 
     @staticmethod
     def _native_key(assignment):
@@ -1567,10 +1581,11 @@ class TextDispatchHandler(NativeRequestHandler):
                 return self.reply(coordinator.task(parts[1]))
             # External object store offload: redirect authorized miners to the
             # object URL so bulk payload traffic bypasses this coordinator.
-            # The digest is content-addressed and authorized above, so the
-            # redirect target is as trustworthy as the local copy.
-            if coordinator.object_store_url:
-                target = f"{coordinator.object_store_url}/{parts[1]}"
+            # Only redirect when the object has been confirmed uploaded; fall
+            # back to local serving if the upload failed or hasn't happened yet.
+            sha = parts[1]
+            if coordinator.object_store_url and sha in coordinator._uploaded_objects:
+                target = f"{coordinator.object_store_url}/{sha}"
                 self.send_response(302)
                 self.send_header("Location", target)
                 self.send_header("Content-Length", "0")

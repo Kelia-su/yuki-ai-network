@@ -218,6 +218,14 @@ def make_server(node, host="127.0.0.1", port=0, *, max_concurrent=None,
             raise ValueError(
                 "lan_token is required when binding beyond loopback; pass a "
                 "shared secret of >= 32 printable ASCII characters")
+        if not isinstance(lan_token, str):
+            raise TypeError("lan_token must be a str")
+        if len(lan_token) < 32:
+            raise ValueError(
+                "lan_token must be at least 32 characters long")
+        if any(not (0x20 <= ord(c) <= 0x7e) for c in lan_token):
+            raise ValueError(
+                "lan_token must contain only printable ASCII characters (0x20-0x7e)")
         server = ThreadingHTTPServer((host, port), NativeRequestHandler)
         try:
             server.daemon_threads = True

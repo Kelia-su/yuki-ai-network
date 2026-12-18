@@ -849,7 +849,25 @@ class NativeNode:
                     block_hash=cert_data["block_hash"],
                     votes=votes,
                 )
-                if not cert.has_threshold(len(self.validators), self.validators):
+                if cert.height != block.height:
+                    raise BlockValidationError(
+                        f"v5 block {block.height} commit certificate height mismatch: "
+                        f"cert.height={cert.height}")
+                if cert.chain_id != self.chain_id:
+                    raise BlockValidationError(
+                        f"v5 block {block.height} commit certificate chain_id mismatch: "
+                        f"cert.chain_id={cert.chain_id!r}")
+                _validator_public_keys: dict[str, object] = {}
+                for _vid in self.validators:
+                    try:
+                        _validator_public_keys[_vid] = HybridPublicKey.from_bytes(
+                            bytes.fromhex(_vid))
+                    except (ValueError, Exception) as _vexc:  # noqa: BLE001
+                        raise BlockValidationError(
+                            f"v5 block {block.height} invalid validator key "
+                            f"{_vid[:16]}…: {_vexc}") from _vexc
+                if not cert.has_threshold(len(self.validators), verify_sigs=True,
+                                          validator_public_keys=_validator_public_keys):
                     raise BlockValidationError(
                         f"v5 block {block.height} commit certificate lacks 2/3 quorum")
                 if cert.block_hash != block.hash:
@@ -1045,6 +1063,10 @@ class NativeNode:
         reward_refs_tuple = tuple(reward_refs or ())
         if commit_cert is not None:
             # v5 path
+            if len(reward_refs_tuple) != len(reward_ids):
+                raise BlockValidationError(
+                    "v5 block reward_refs count must match reward_ids count"
+                )
             if not self.validators:
                 raise BlockValidationError(
                     "commit_cert requires a configured validators list")

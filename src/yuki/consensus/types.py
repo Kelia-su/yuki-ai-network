@@ -591,7 +591,11 @@ class CommitCertificate:
             if allowed is not None and vote.validator not in allowed:
                 continue
             # Optional cryptographic signature verification.
-            if verify_sigs and validator_public_keys is not None:
+            if verify_sigs:
+                if validator_public_keys is None:
+                    raise ValueError(
+                        "verify_sigs=True requires validator_public_keys to be provided"
+                    )
                 from .signing import VOTE_CTX  # local import avoids circular dep
                 v = validator_public_keys.get(vote.validator)
                 if v is None or not v.verify(vote.signing_digest(), vote.signature, ctx=VOTE_CTX):

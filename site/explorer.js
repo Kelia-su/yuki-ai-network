@@ -66,7 +66,7 @@
       const rwCount = (b.reward_ids || b.reward_refs || []).length;
       return `<tr>
         <td><strong>#${esc(b.height)}</strong></td>
-        <td class="mono"><span class="hashchip" title="${esc(b.hash)}" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(b.hash)}')">${shortHash(b.hash)}</span></td>
+        <td class="mono"><span class="hashchip" title="${esc(b.hash)}" data-hash="${esc(b.hash)}">${shortHash(b.hash)}</span></td>
         <td>${esc(txCount)}</td>
         <td>${esc(rwCount)}</td>
         <td>${esc(b.version || "—")}</td>
@@ -173,6 +173,12 @@
   });
   document.getElementById("acctInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter") document.getElementById("acctBtn").click();
+  });
+
+  // ── Delegated copy-hash listener (replaces inline onclick) ──────────────────
+  document.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-hash]");
+    if (chip) copyText(chip.dataset.hash);
   });
 
   // ── Init + timer ─────────────────────────────────────────────────────────────

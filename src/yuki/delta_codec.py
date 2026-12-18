@@ -70,6 +70,12 @@ CODEC_VERSION = 1
 # remaining fully backward compatible with uncompressed blobs.
 _ZLIB_PREFIX = b"\x1f\x9c"
 
+# Hard cap on decompressed delta size to prevent zip-bomb DoS/OOM.
+# A legitimate top-k delta for a 7B-param model (fp32) is at most ~28 GB;
+# for the prototype's CPU workloads the realistic ceiling is well under 1 GB.
+# 256 MB is a generous safety margin while still blocking malicious payloads.
+MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MB
+
 _DTYPE_FP32 = 0
 _DTYPE_INT8_SCALED = 1
 
@@ -245,7 +251,13 @@ def decode_delta_topk(blob: bytes) -> dict[str, np.ndarray]:
     """
     if blob[:2] == _ZLIB_PREFIX:
         try:
-            blob = zlib.decompress(blob[2:])
+            dobj = zlib.decompressobj()
+            blob = dobj.decompress(blob[2:], MAX_DECOMPRESSED_BYTES)
+            if dobj.unconsumed_tail:
+                raise DeltaCodecError(
+                    f"decompressed delta exceeds {MAX_DECOMPRESSED_BYTES} bytes "
+                    "(possible zip bomb)"
+                )
         except zlib.error as exc:
             raise DeltaCodecError(f"zlib decompression failed: {exc}") from exc
     if len(blob) < len(MAGIC) + 12:
