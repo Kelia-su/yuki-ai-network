@@ -167,6 +167,7 @@ def config(tmp_path, **overrides):
         key_version=1, allow_lan=False, cafile=None, lan_token_file=None,
         max_seconds=10.0, max_jobs=None,
         status_interval=1000.0, retry_pause=1.0, workdir=tmp_path / "work",
+        audit_async=False,
     )
     values.update(overrides)
     return miner.MinerConfig(**values)
@@ -698,3 +699,85 @@ def test_without_cafile_the_job_request_keeps_the_default_opener(tmp_path):
     cfg = config(tmp_path)
     session = miner.MinerSession(cfg, object(), "http://127.0.0.1:1", object())
     assert session.job_client.opener is None
+
+
+# ---------------------------------------------------------------------------
+# audit_async tests
+# ---------------------------------------------------------------------------
+
+def test_audit_async_default_is_true():
+    cfg = miner.MinerConfig(
+        url="http://127.0.0.1:1", wallet="/tmp/w.yukibak", intensity=1,
+        password_env="X", user=None, threads=1, key_version=1,
+        allow_lan=False, cafile=None, lan_token_file=None,
+        max_seconds=None, max_jobs=None, status_interval=10.0,
+        retry_pause=1.0, workdir="/tmp/wd",
+    )
+    assert cfg.audit_async is True
+
+
+def test_audit_async_false_runs_synchronously(tmp_path):
+    """When audit_async=False the audit blocks before the next job starts."""
+    audit_calls: list[str] = []
+
+    class AuditDispatcher(FakeDispatcher):
+        def audit_once(self, *a, **kw):
+            audit_calls.append("audit")
+            return None
+
+    # Three jobs; audit fires after job 3 (audit_interval=3)
+    jobs_seq = [job_payload("a" * 64), job_payload("b" * 64), job_payload("c" * 64)]
+    cfg = config(tmp_path, max_jobs=3, audit_interval=3, audit_async=False)
+    dispatcher = AuditDispatcher()
+    session, _, _ = make_session(cfg, dispatcher, SequenceJobs(jobs_seq))
+    # Patch _run_audit_once to record call without network
+    recorded: list[str] = []
+    session._run_audit_once = lambda: recorded.append("audit")  # type: ignore[method-assign]
+    session.run()
+    assert len(recorded) == 1
+
+
+def test_audit_async_true_does_not_block_training(tmp_path):
+    """When audit_async=True the audit thread is started and training continues."""
+    import time as _time
+
+    barrier = {"done": False}
+
+    cfg = config(tmp_path, max_jobs=3, audit_interval=3, audit_async=True)
+    dispatcher = FakeDispatcher()
+    jobs_seq = [job_payload("a" * 64), job_payload("b" * 64), job_payload("c" * 64)]
+    session, _, lines = make_session(cfg, dispatcher, SequenceJobs(jobs_seq))
+
+    def slow_audit():
+        _time.sleep(0.05)
+        barrier["done"] = True
+
+    session._run_audit_once = slow_audit  # type: ignore[method-assign]
+    session.run()
+    # run() joins the thread for up to 5 s, so by now it must have finished
+    assert barrier["done"]
+
+
+def test_audit_async_skips_when_previous_still_running(tmp_path):
+    """A second audit slot is skipped when the first thread is still live."""
+    import threading as _threading
+
+    started = []
+    block = _threading.Event()
+
+    cfg = config(tmp_path, max_jobs=6, audit_interval=3, audit_async=True)
+    dispatcher = FakeDispatcher()
+    jobs_seq = [job_payload(d * 64) for d in "abcdef"]
+    session, _, lines = make_session(cfg, dispatcher, SequenceJobs(jobs_seq))
+
+    def blocking_audit():
+        started.append(1)
+        block.wait(timeout=2.0)
+
+    session._run_audit_once = blocking_audit  # type: ignore[method-assign]
+    session.run()
+    block.set()
+    # Only the first trigger (accepted==3) should have launched a thread;
+    # the second trigger (accepted==6) should have been skipped.
+    assert len(started) == 1
+    assert any("still running" in ln for ln in lines)

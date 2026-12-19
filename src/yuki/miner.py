@@ -38,6 +38,7 @@ import signal
 import ssl
 import sys
 import tempfile
+import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, Request, build_opener, urlopen
@@ -82,6 +83,7 @@ CONFIG_FIELDS = frozenset({
     "url", "wallet", "password_env", "user", "threads", "key_version",
     "allow_lan", "cafile", "lan_token_file", "max_seconds", "max_jobs",
     "status_interval", "retry_pause", "workdir", "intensity", "audit_interval",
+    "audit_async",
 })
 _SECRET_MARKERS = ("password", "passphrase", "secret", "seed", "private", "mnemonic", "credential")
 
@@ -185,6 +187,7 @@ class MinerConfig:
     workdir: Path
     intensity: int
     audit_interval: int = 3
+    audit_async: bool = True
 
 
 @dataclass(frozen=True)
@@ -241,6 +244,9 @@ def _check_config_types(data: dict) -> None:
         elif name in {"threads", "key_version", "intensity", "audit_interval"}:
             if not _is_int(value):
                 raise MinerError(f"{name} must be an integer")
+        elif name == "audit_async":
+            if not isinstance(value, bool):
+                raise MinerError("audit_async must be a JSON boolean")
         elif name == "max_jobs":
             if value is not None and not _is_int(value):
                 raise MinerError("max_jobs must be an integer or null")
@@ -325,6 +331,7 @@ def build_config(values: dict) -> MinerConfig:
         status_interval=float(status_interval), retry_pause=float(retry_pause),
         workdir=workdir, intensity=intensity,
         audit_interval=int(values.get("audit_interval", 3)),
+        audit_async=bool(values.get("audit_async", True)),
     )
 
 
@@ -336,6 +343,7 @@ _DEFAULT_VALUES = {
     "status_interval": DEFAULT_STATUS_INTERVAL, "retry_pause": DEFAULT_RETRY_PAUSE,
     "workdir": str(DEFAULT_WORKDIR), "intensity": DEFAULT_INTENSITY,
     "audit_interval": 3,
+    "audit_async": True,
 }
 
 
@@ -798,6 +806,8 @@ class MinerSession:
         self._deadline: float | None = None
         self._last_status = 0.0
         self._state_warning = False
+        # Background audit thread state
+        self._audit_thread: threading.Thread | None = None
         self._load_state()
         self._load_receipts()
         self._load_pending()
@@ -1152,21 +1162,41 @@ class MinerSession:
     def _maybe_peer_audit(self) -> None:
         """After every audit_interval accepted jobs, attempt one peer audit.
 
-        Audit failures never interrupt training: they are logged and dropped.
+        When audit_async=True (default) the audit runs in a background daemon
+        thread so training can continue immediately.  At most one audit thread
+        runs at a time; a new one is not started while the previous is still
+        running.  Audit failures never interrupt training: they are logged and
+        dropped.
         """
         interval = self.config.audit_interval
         if interval <= 0 or self.accepted == 0 or self.accepted % interval != 0:
             return
+        if self.config.audit_async:
+            # Skip if a previous audit thread is still running.
+            if self._audit_thread is not None and self._audit_thread.is_alive():
+                self.console("[audit] previous audit still running, skipping this slot")
+                return
+            self._audit_thread = threading.Thread(
+                target=self._run_audit_once,
+                name="peer-audit",
+                daemon=True,
+            )
+            self._audit_thread.start()
+        else:
+            self._run_audit_once()
+
+    def _run_audit_once(self) -> None:
+        """Execute one peer-audit attempt and log the outcome."""
         try:
             extra = {} if self.config.cafile is None else {"cafile": self.config.cafile}
             if self._lan_token is not None:
                 extra["lan_token"] = self._lan_token
             result = audit_once(
                 self.base, self.wallet, self.config.workdir / "peer-audits",
-                timeout=self._worker_timeout(), key_version=self.config.key_version,
+                timeout=AUDIT_TIMEOUT, key_version=self.config.key_version,
                 allow_lan=self.config.allow_lan, **extra)
         except KeyboardInterrupt:
-            raise
+            return
         except Exception as exc:  # noqa: BLE001
             self.console(f"[audit] attempt failed: {_short_error(exc)}")
             return
@@ -1262,6 +1292,11 @@ class MinerSession:
             self.console(f"[stop] {reason}; stopping without requesting a new job")
             return 130
         finally:
+            # Wait up to 5 s for a background audit to finish cleanly before
+            # printing the summary; avoids a dangling thread writing to the
+            # console after the summary line.
+            if self._audit_thread is not None and self._audit_thread.is_alive():
+                self._audit_thread.join(timeout=5.0)
             self._print_summary()
 
     def _print_summary(self) -> None:
