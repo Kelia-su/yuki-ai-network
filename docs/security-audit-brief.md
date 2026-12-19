@@ -128,14 +128,43 @@ is interpolated.
    The `_audit_gate` semaphore serializes replays but does the DB upsert also
    prevent double-credit under concurrent HTTP threads?
 
+   *Internal pre-analysis (verify independently):* the `works` table enforces
+   `assignment_key TEXT NOT NULL UNIQUE` (`node_store.py:119`), and the whole
+   accept path runs inside `self.node.store.transaction()` (BEGIN IMMEDIATE),
+   so the second concurrent submit for the same assignment fails the insert
+   and rolls back. The idempotent-retry path compares the existing row's
+   `result_digest` and returns the stored receipt instead of re-crediting.
+   The auditor should confirm there is no window where the replay result is
+   cached outside the transaction before the insert commits.
+
 2. **Reward overflow across day boundary**: if a block is produced exactly at
    midnight UTC, could a reward credited at height H land in day D while the
    block records day D+1?
+
+   *Internal pre-analysis (verify independently):* `sync_clock_to_utc()`
+   (`native_node.py:4759`) advances `current_day` monotonically from UTC
+   (`day > current` guard), and every reward row captures
+   `settlement_day = int(state["current_day"])` at accept time inside the
+   same transaction that writes the work row. Day-window caps are enforced
+   per `(day, window_id)` against the stored day, so a midnight rollover
+   cannot move an already-written reward into a different day's budget. The
+   auditor should check the ordering inside `_v5_proposer_loop`:
+   `sync_clock_to_utc()` runs at the top of each interval before
+   `v5_proposal_hash()` / `produce_block()`, so a reward minted at height H
+   uses the day synced in the same iteration — confirm no interleaving with
+   the HTTP accept path can write a work row between the sync and the block
+   write with a stale-day read.
 
 3. **v5 commit certificate binding**: the certificate carries `block_hash` which
    excludes the cert itself (circular dependency prevention). Is this exclusion
    safe — could an adversary substitute a different valid cert for the same block
    content to cause a split view?
+
+   *Note:* the cert's votes are individually hybrid-signed over
+   `(chain_id, height, block_hash, phase)`; validators sign exactly one
+   precommit per `(height, round)`. The auditor should confirm replaying a
+   cert from a stale round for the same block content is rejected by the
+   `round` field binding in the vote payload.
 
 4. **Fee arithmetic under floor8**: `per_voter = floor8(voter_total / n)`.
    With n=2, voter_total=0.00000001, `floor8(0.000000005)` = 0. Proposer gets
