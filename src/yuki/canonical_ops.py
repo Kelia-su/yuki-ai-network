@@ -43,6 +43,10 @@ LN2 = 0.6931471805599453
 _EXT = None
 _EXT_TRIED = False
 
+# Optional CUDA fast path for elementwise ops (cuda_ext/det_ops.cu).
+_OPS_EXT = None
+_OPS_EXT_TRIED = False
+
 
 def _det_gemm_ext():
     global _EXT, _EXT_TRIED
@@ -55,6 +59,19 @@ def _det_gemm_ext():
         except Exception:  # noqa: BLE001
             _EXT = None
     return _EXT
+
+
+def _det_ops_ext():
+    global _OPS_EXT, _OPS_EXT_TRIED
+    if not _OPS_EXT_TRIED:
+        _OPS_EXT_TRIED = True
+        try:
+            from yuki.cuda_ext.load import load_det_ops
+
+            _OPS_EXT = load_det_ops()
+        except Exception:  # noqa: BLE001
+            _OPS_EXT = None
+    return _OPS_EXT
 
 
 def bits(x: torch.Tensor) -> torch.Tensor:
@@ -72,6 +89,9 @@ def split_exponent(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 def _recip_raw(x: torch.Tensor) -> torch.Tensor:
     """1/x from the normalised mantissa; tiny inputs cannot overflow the iteration."""
+    ext = _det_ops_ext()
+    if ext is not None and x.is_cuda:
+        return ext.det_recip(x.contiguous())
     mantissa, exponent = split_exponent(x)
     y = 2.0 - mantissa
     for _ in range(6):
@@ -81,6 +101,9 @@ def _recip_raw(x: torch.Tensor) -> torch.Tensor:
 
 def _sqrt_raw(x: torch.Tensor) -> torch.Tensor:
     """sqrt(x) from a normalised mantissa and Newton for the reciprocal square root."""
+    ext = _det_ops_ext()
+    if ext is not None and x.is_cuda:
+        return ext.det_sqrt(x.contiguous())
     mantissa, exponent = split_exponent(x)
     e2 = exponent - 127
     odd = (e2 & 1) == 1
@@ -98,6 +121,12 @@ def _sqrt_raw(x: torch.Tensor) -> torch.Tensor:
 
 def _sum_raw(x: torch.Tensor, dim: int) -> torch.Tensor:
     """Sum one axis in explicit index order; no parallel tree reduction."""
+    ext = _det_ops_ext()
+    if ext is not None and x.is_cuda:
+        if dim == 1:
+            return ext.det_sum_dim1(x.contiguous())
+        if dim == 0:
+            return ext.det_sum_dim0(x.contiguous())
     if dim == 1:
         total = torch.zeros((x.shape[0],), dtype=DTYPE, device=x.device)
         for column in range(x.shape[1]):
@@ -158,6 +187,9 @@ def _sum_batched_dim1(x: torch.Tensor) -> torch.Tensor:
     Same accumulation order as ``_sum_raw(x[b], 1)`` applied per batch slice;
     batching only widens the per-step element-wise tensors.
     """
+    ext = _det_ops_ext()
+    if ext is not None and x.is_cuda:
+        return ext.det_sum_batched_dim1(x.contiguous())
     total = torch.zeros((x.shape[0], x.shape[1]), dtype=DTYPE, device=x.device)
     for column in range(x.shape[2]):
         total = total + x[:, :, column]
@@ -166,6 +198,9 @@ def _sum_batched_dim1(x: torch.Tensor) -> torch.Tensor:
 
 def _exp_raw(x: torch.Tensor) -> torch.Tensor:
     """exp in float32 from range reduction and a Horner polynomial."""
+    ext = _det_ops_ext()
+    if ext is not None and x.is_cuda:
+        return ext.det_exp(x.contiguous())
     x = torch.clamp(x, -20.0, 20.0)
     k = torch.round(x * (1.0 / LN2))
     r = x - k * LN2
@@ -177,6 +212,9 @@ def _exp_raw(x: torch.Tensor) -> torch.Tensor:
 
 def _log_raw(x: torch.Tensor) -> torch.Tensor:
     """Natural log from the exponent split and an atanh series."""
+    ext = _det_ops_ext()
+    if ext is not None and x.is_cuda:
+        return ext.det_log(x.contiguous())
     raw = bits(x)
     exponent = ((raw >> 23) & 0xFF).to(DTYPE) - 127.0
     mantissa = ((raw & 0x007FFFFF) | 0x3F800000).view(DTYPE)
@@ -190,6 +228,9 @@ def _log_raw(x: torch.Tensor) -> torch.Tensor:
 
 
 def _softmax_raw(logits: torch.Tensor) -> torch.Tensor:
+    ext = _det_ops_ext()
+    if ext is not None and logits.is_cuda:
+        return ext.det_softmax_rows(logits.contiguous())
     shifted = logits - logits.max(dim=1, keepdim=True).values
     exps = exp_fixed(shifted)
     total = sum_fixed(exps, 1).unsqueeze(1)
@@ -199,6 +240,12 @@ def _softmax_raw(logits: torch.Tensor) -> torch.Tensor:
 def adamw_step(param, grad, *, lr: float, beta1: float, beta2: float,
                eps: float, weight_decay: float, step: int = 1) -> torch.Tensor:
     """One AdamW update in a fixed order, using only the canonical primitives."""
+    ext = _det_ops_ext()
+    if ext is not None and param.is_cuda:
+        return ext.det_adamw(
+            param.contiguous(), grad.contiguous(),
+            lr, beta1, beta2, eps, weight_decay, step,
+        )
     one_minus_beta1 = 1.0 - beta1
     one_minus_beta2 = 1.0 - beta2
     m = one_minus_beta1 * grad
@@ -358,8 +405,17 @@ class _Embedding(torch.autograd.Function):
     def backward(ctx, grad):
         (indices,) = ctx.saved_tensors
         flat = indices.reshape(-1)
-        accumulated = torch.zeros(ctx.weight_shape, dtype=grad.dtype, device=grad.device)
         grad_flat = grad.detach().reshape(-1, ctx.weight_shape[1])
+        # GPU fast path: sequential scatter via det_embedding_bwd
+        ext = _det_ops_ext()
+        if ext is not None and grad_flat.is_cuda:
+            return ext.det_embedding_bwd(
+                grad_flat.contiguous(),
+                flat.to(torch.int32).contiguous(),
+                ctx.weight_shape[0],
+                ctx.weight_shape[1],
+            ), None
+        accumulated = torch.zeros(ctx.weight_shape, dtype=grad.dtype, device=grad.device)
         for position in range(flat.shape[0]):
             row = int(flat[position].item())
             accumulated[row] = accumulated[row] + grad_flat[position]
