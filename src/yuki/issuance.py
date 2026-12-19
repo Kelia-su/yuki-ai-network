@@ -34,6 +34,11 @@ AUDIT_FEE_RATE = Decimal("0.01")
 NEW_ACCOUNT_SURCHARGE_RATE = Decimal("0.04")
 USER_SHARE = Decimal("0.98")  # retained for older callers; work share is 1 - protocol - audit
 
+# v5 BFT fee split: share of block fees going to validators (voters) collectively.
+# The coordinator (proposer) keeps 1 - VOTER_FEE_SHARE.  When there are no
+# validators (single-producer / v4 mode) this constant is not used.
+VOTER_FEE_SHARE = Decimal("0.20")
+
 
 #: Zero-premine genesis.  No YUKI exists at block 0.
 GENESIS_ALLOCATION = Decimal("0")

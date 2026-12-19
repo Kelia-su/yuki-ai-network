@@ -4916,13 +4916,34 @@ class NativeNode:
             # block's state_json captures the post-distribution one, and the
             # two persisted states diverge at the same height.
             # Single-producer mode: proposer is self.producer_key.
-            # v5 coordinator mode: proposer is always self.producer_key (the coordinator).
+            # v5 coordinator mode: proposer is always self.producer_key (the
+            # coordinator).  Voters (the validator set minus the proposer)
+            # share VOTER_FEE_SHARE of the block fees; the proposer keeps the
+            # rest.  Shares use floor8 rounding and any amount that cannot be
+            # paid (unregistered account) stays in fees_collected and rolls
+            # into the next block, so balances + fees_collected stays invariant.
             fees = registry.fees_collected
             if fees > units.ZERO and self.producer_key is not None:
                 proposer_pubkey = self.producer_key.public_key
                 proposer_addr = address_commitment(proposer_pubkey, network=self.network)
-                if registry.exists(proposer_addr):
-                    registry.distribute_fees(proposer_addr, fees)
+                paid = units.ZERO
+                voters = [v for v in (self.validators or [])
+                          if v != self.producer_public]
+                if voters:
+                    voter_total = units.floor8(fees * issuance.VOTER_FEE_SHARE)
+                    per_voter = units.floor8(voter_total / Decimal(len(voters)))
+                    if per_voter > units.ZERO:
+                        for voter_hex in voters:
+                            voter_key = HybridPublicKey.from_bytes(
+                                bytes.fromhex(voter_hex))
+                            voter_addr = address_commitment(
+                                voter_key, network=self.network)
+                            if registry.exists(voter_addr):
+                                registry.distribute_fees(voter_addr, per_voter)
+                                paid += per_voter
+                proposer_share = fees - paid
+                if proposer_share > units.ZERO and registry.exists(proposer_addr):
+                    registry.distribute_fees(proposer_addr, proposer_share)
             registry_json = canonical.canonical_json(registry.export_state()).decode("utf-8")
             previous = conn.execute(
                 "SELECT hash FROM blocks WHERE canonical = 1 ORDER BY height DESC LIMIT 1"
