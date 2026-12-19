@@ -47,6 +47,11 @@ from .crypto.wallet import Wallet
 from .fileio import atomic_replace, read_text
 
 MINING_JOB_PATH = "/mining/job"
+AUDIT_JOB_PATH = "/text-audit-job"
+AUDIT_PAYLOAD_PREFIX = "/text-audit-payload/"
+AUDIT_VERDICT_PATH = "/text-audit-verdict"
+AUDIT_PAYLOAD_BODY_CAP = 8 * 1024 * 1024
+AUDIT_TIMEOUT = 300.0
 MAX_JOB_BODY = 1024 * 1024
 MAX_BACKUP_BYTES = 1024 * 1024
 MAX_RESULT_REQUEST_BYTES = 128 * 1024 * 1024
@@ -76,7 +81,7 @@ _URI_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 CONFIG_FIELDS = frozenset({
     "url", "wallet", "password_env", "user", "threads", "key_version",
     "allow_lan", "cafile", "lan_token_file", "max_seconds", "max_jobs",
-    "status_interval", "retry_pause", "workdir", "intensity",
+    "status_interval", "retry_pause", "workdir", "intensity", "audit_interval",
 })
 _SECRET_MARKERS = ("password", "passphrase", "secret", "seed", "private", "mnemonic", "credential")
 
@@ -179,6 +184,7 @@ class MinerConfig:
     retry_pause: float
     workdir: Path
     intensity: int
+    audit_interval: int = 3
 
 
 @dataclass(frozen=True)
@@ -232,7 +238,7 @@ def _check_config_types(data: dict) -> None:
         elif name == "lan_token_file":
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise MinerError("lan_token_file must be a path string or null")
-        elif name in {"threads", "key_version", "intensity"}:
+        elif name in {"threads", "key_version", "intensity", "audit_interval"}:
             if not _is_int(value):
                 raise MinerError(f"{name} must be an integer")
         elif name == "max_jobs":
@@ -318,6 +324,7 @@ def build_config(values: dict) -> MinerConfig:
         max_seconds=max_seconds, max_jobs=max_jobs,
         status_interval=float(status_interval), retry_pause=float(retry_pause),
         workdir=workdir, intensity=intensity,
+        audit_interval=int(values.get("audit_interval", 3)),
     )
 
 
@@ -328,6 +335,7 @@ _DEFAULT_VALUES = {
     "max_seconds": None, "max_jobs": None,
     "status_interval": DEFAULT_STATUS_INTERVAL, "retry_pause": DEFAULT_RETRY_PAUSE,
     "workdir": str(DEFAULT_WORKDIR), "intensity": DEFAULT_INTENSITY,
+    "audit_interval": 3,
 }
 
 
@@ -1141,6 +1149,34 @@ class MinerSession:
                 f"elapsed={elapsed:.2f}s rate={self._rate_text()}")
             return
 
+    def _maybe_peer_audit(self) -> None:
+        """After every audit_interval accepted jobs, attempt one peer audit.
+
+        Audit failures never interrupt training: they are logged and dropped.
+        """
+        interval = self.config.audit_interval
+        if interval <= 0 or self.accepted == 0 or self.accepted % interval != 0:
+            return
+        try:
+            extra = {} if self.config.cafile is None else {"cafile": self.config.cafile}
+            if self._lan_token is not None:
+                extra["lan_token"] = self._lan_token
+            result = audit_once(
+                self.base, self.wallet, self.config.workdir / "peer-audits",
+                timeout=self._worker_timeout(), key_version=self.config.key_version,
+                allow_lan=self.config.allow_lan, **extra)
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self.console(f"[audit] attempt failed: {_short_error(exc)}")
+            return
+        if result is None:
+            self.console("[audit] no eligible work to audit right now")
+            return
+        self.console(
+            f"[audit] work_id={result['work_id']} passed={result['passed']} "
+            f"credited={result['credited']} elapsed={result['elapsed']:.2f}s")
+
     def run(self) -> int:
         self._started = self.clock()
         self._deadline = (self._started + self.config.max_seconds
@@ -1219,6 +1255,7 @@ class MinerSession:
                 finally:
                     self._current = None
                 self._maybe_status(force=True)
+                self._maybe_peer_audit()
             return 0
         except KeyboardInterrupt as exc:
             reason = str(exc) or "Ctrl+C"
@@ -1245,6 +1282,135 @@ class MinerSession:
             f"idle_polls={self.total_idle_polls}")
         if self.completed:
             self.console(f"[summary] receipt(s) retained in {self.config.workdir}")
+
+
+def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
+               allow_lan=False, cafile=None, lan_token=None):
+    """Fetch one peer-audit task, replay it, and submit a verdict.
+
+    Returns {"work_id": str, "passed": bool, "credited": bool, "elapsed": float}
+    or raises DispatchError / MinerError on failure.
+    """
+    dispatcher = load_dispatch()
+    url = dispatcher.validate_endpoint(url, allow_lan=allow_lan)
+    base = url.rstrip("/")
+    tls_context = None
+    if cafile is not None:
+        import ssl as _ssl
+        tls_context = _ssl.create_default_context(cafile=str(cafile))
+
+    def _signed_get(path):
+        stamp = int(time.time())
+        sig = wallet.key_pair(key_version).sign(
+            dispatcher.mining_message(path, wallet.address(), stamp),
+            ctx=dispatcher.MINING_CONTEXT)
+        hdrs = {
+            "X-Yuki-Account": wallet.address().hex(),
+            "X-Yuki-Time": str(stamp),
+            "X-Yuki-Signature": sig.to_bytes().hex(),
+        }
+        if lan_token is not None:
+            tok_hdr = getattr(dispatcher, "LAN_TOKEN_HEADER", None)
+            if tok_hdr:
+                hdrs[tok_hdr] = lan_token
+        req = Request(base + path, headers=hdrs, method="GET")
+        with urlopen(req, timeout=timeout, context=tls_context) as resp:
+            data = resp.read(AUDIT_PAYLOAD_BODY_CAP + 1)
+        if len(data) > AUDIT_PAYLOAD_BODY_CAP:
+            raise ProtocolError("audit response body exceeds limit")
+        return json.loads(data)
+
+    t0 = time.time()
+    # 1. Fetch audit job assignment
+    job_resp = _signed_get(AUDIT_JOB_PATH)
+    job = job_resp.get("job")
+    if job is None:
+        return None  # coordinator has no eligible work right now
+    work_id = str(job["work_id"])
+
+    # 2. Fetch evidence + assignment_digest
+    payload_resp = _signed_get(AUDIT_PAYLOAD_PREFIX + work_id)
+    assignment_digest = str(payload_resp["assignment_digest"])
+    import base64 as _b64
+    evidence_bytes = _b64.b64decode(payload_resp["evidence_b64"], validate=True)
+
+    # 3. Fetch task descriptor
+    task_resp = _signed_get("/text-task/" + assignment_digest)
+    assignment = dispatcher.assignment_from_dict(task_resp["assignment"])
+
+    # 4. Download baseline and corpus
+    work_dir = Path(work_dir) / ("peer-audit-" + work_id)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    baseline_path = work_dir / "baseline.pt"
+    corpus_path = work_dir / "corpus.txt"
+    for sha, path in (
+        (assignment.baseline_file_sha256, baseline_path),
+        (assignment.corpus_sha256, corpus_path),
+    ):
+        if not path.exists():
+            blob = _signed_get("/text-input/" + sha)
+            # text-input returns raw bytes, not JSON — refetch with raw response
+            stamp = int(time.time())
+            sig = wallet.key_pair(key_version).sign(
+                dispatcher.mining_message("/text-input/" + sha, wallet.address(), stamp),
+                ctx=dispatcher.MINING_CONTEXT)
+            hdrs = {
+                "X-Yuki-Account": wallet.address().hex(),
+                "X-Yuki-Time": str(stamp),
+                "X-Yuki-Signature": sig.to_bytes().hex(),
+            }
+            if lan_token is not None:
+                tok_hdr = getattr(dispatcher, "LAN_TOKEN_HEADER", None)
+                if tok_hdr:
+                    hdrs[tok_hdr] = lan_token
+            req2 = Request(base + "/text-input/" + sha, headers=hdrs, method="GET")
+            with urlopen(req2, timeout=timeout, context=tls_context) as resp:
+                raw = resp.read(MAX_RESULT_REQUEST_BYTES + 1)
+            if len(raw) > MAX_RESULT_REQUEST_BYTES:
+                raise ProtocolError("input file exceeds size limit")
+            dispatcher.atomic_blob(path, raw)
+
+    # 5. Run replay using text_work
+    from . import text_work as _tw
+    auditor_dir = work_dir / "auditor"
+    auditor_dir.mkdir(parents=True, exist_ok=True)
+    result = _tw.audit_worker_result(
+        assignment,
+        evidence_bytes=evidence_bytes,
+        verify_share=False,
+        baseline_path=baseline_path,
+        corpus_path=corpus_path,
+        auditor_dir=auditor_dir,
+        referee=True,
+    )
+
+    # 6. Submit verdict
+    stamp = int(time.time())
+    sig = wallet.key_pair(key_version).sign(
+        dispatcher.mining_message(AUDIT_VERDICT_PATH, wallet.address(), stamp),
+        ctx=dispatcher.MINING_CONTEXT)
+    verdict_hdrs = {
+        "Content-Type": "application/json",
+        "X-Yuki-Account": wallet.address().hex(),
+        "X-Yuki-Time": str(stamp),
+        "X-Yuki-Signature": sig.to_bytes().hex(),
+    }
+    if lan_token is not None:
+        tok_hdr = getattr(dispatcher, "LAN_TOKEN_HEADER", None)
+        if tok_hdr:
+            verdict_hdrs[tok_hdr] = lan_token
+    verdict_body = json.dumps({"work_id": work_id, "pass": result.passed}).encode()
+    req3 = Request(base + AUDIT_VERDICT_PATH, data=verdict_body, headers=verdict_hdrs)
+    with urlopen(req3, timeout=timeout, context=tls_context) as resp:
+        verdict_resp = json.loads(resp.read(4096))
+
+    elapsed = time.time() - t0
+    return {
+        "work_id": work_id,
+        "passed": result.passed,
+        "credited": bool(verdict_resp.get("credited", False)),
+        "elapsed": elapsed,
+    }
 
 
 def dry_run_summary(config: MinerConfig, base: str, metadata: dict) -> str:

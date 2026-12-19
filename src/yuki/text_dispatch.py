@@ -909,6 +909,55 @@ class TextCoordinator:
             }
         }
 
+    def audit_payload(self, headers, work_id: str) -> dict:
+        """Return evidence bytes and assignment_digest for a peer auditor.
+
+        GET /text-audit-payload/{work_id}
+        Auth: X-Yuki-Account / X-Yuki-Time / X-Yuki-Signature
+        (mining_message("/text-audit-payload", account, stamp), ctx=MINING_CONTEXT)
+        """
+        try:
+            account = bytes.fromhex(headers.get("X-Yuki-Account", ""))
+            stamp = int(headers.get("X-Yuki-Time", "0"))
+            signature = HybridSignature.from_bytes(
+                bytes.fromhex(headers.get("X-Yuki-Signature", "")))
+        except (ValueError, TypeError) as exc:
+            raise DispatchError("invalid audit-payload authorization") from exc
+        if len(account) != 32 or abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
+            raise DispatchError("invalid or expired audit-payload authorization")
+        from .crypto.hybrid import verify
+        with self.node.store.read() as conn:
+            _, registry = self.node._load(conn)
+            if registry.is_revoked(account):
+                raise DispatchError("worker account is revoked")
+            public = registry.account(account).public_key
+        verify(public, mining_message("/text-audit-payload", account, stamp),
+               signature, ctx=MINING_CONTEXT)
+        with self.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT w.result_digest, w.account, t.assignment_digest "
+                "FROM works w "
+                "JOIN text_dispatch_tasks t ON t.task_id = w.task_id "
+                "WHERE w.work_id = ?",
+                (work_id,)).fetchone()
+        if row is None:
+            raise LookupError("unknown work_id")
+        if bytes(row["account"]) == bytes(account):
+            raise DispatchError("cannot self-audit: auditor is the original worker")
+        result_digest = str(row["result_digest"])
+        assignment_digest = str(row["assignment_digest"])
+        evidence_path = self.runtime / "accepted" / result_digest
+        if not evidence_path.exists():
+            raise LookupError("evidence not available")
+        evidence_bytes = evidence_path.read_bytes()
+        if len(evidence_bytes) > 4 * 1024 * 1024:
+            raise DispatchError("evidence exceeds peer-audit size limit")
+        import base64
+        return {
+            "assignment_digest": assignment_digest,
+            "evidence_b64": base64.b64encode(evidence_bytes).decode(),
+        }
+
     def credit_audit_verdict(self, auditor: bytes, work_id: str,
                              claimed_pass: bool) -> dict:
         """Record a peer-audit verdict and credit quota if it matches stored outcome.
@@ -1591,6 +1640,18 @@ class TextDispatchHandler(NativeRequestHandler):
             except RateLimited as exc:
                 return self._too_many(exc.retry_after, str(exc))
             except (ValueError, LookupError, TypeError) as exc:
+                return self.reply({"error": str(exc)}, 400)
+        if self.path.startswith("/text-audit-payload/"):
+            try:
+                work_id = urlsplit(self.path).path.rstrip("/").rsplit("/", 1)[-1]
+                if not work_id or len(work_id) > 128:
+                    return self.reply({"error": "invalid work id"}, 400)
+                return self.reply(coordinator.audit_payload(self.headers, work_id))
+            except RateLimited as exc:
+                return self._too_many(exc.retry_after, str(exc))
+            except (LookupError, FileNotFoundError):
+                return self.reply({"error": "not found"}, 404)
+            except ValueError as exc:
                 return self.reply({"error": str(exc)}, 400)
         if self.path.startswith("/text-bisect-step"):
             try:
