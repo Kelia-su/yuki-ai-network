@@ -1334,6 +1334,19 @@ def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
     import base64 as _b64
     evidence_bytes = _b64.b64decode(payload_resp["evidence_b64"], validate=True)
 
+    # Verify evidence digest matches result_digest from the job response.
+    # Without this check a malicious coordinator could return forged evidence
+    # that causes the auditor to replay a different delta and submit a wrong
+    # verdict, consuming their audit quota credit.
+    import hashlib as _hl
+    actual_digest = _hl.sha256(evidence_bytes).hexdigest()
+    expected_digest = str(job.get("result_digest", ""))
+    if expected_digest and actual_digest != expected_digest:
+        raise ProtocolError(
+            f"audit-payload evidence digest mismatch: "
+            f"got {actual_digest[:16]}… expected {expected_digest[:16]}…"
+        )
+
     # 3. Fetch task descriptor
     task_resp = _signed_get("/text-task/" + assignment_digest)
     assignment = dispatcher.assignment_from_dict(task_resp["assignment"])
