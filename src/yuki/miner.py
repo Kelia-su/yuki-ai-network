@@ -1361,8 +1361,7 @@ def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
         (assignment.corpus_sha256, corpus_path),
     ):
         if not path.exists():
-            blob = _signed_get("/text-input/" + sha)
-            # text-input returns raw bytes, not JSON — refetch with raw response
+            # text-input returns raw bytes, not JSON — fetch with raw response
             stamp = int(time.time())
             sig = wallet.key_pair(key_version).sign(
                 dispatcher.mining_message("/text-input/" + sha, wallet.address(), stamp),

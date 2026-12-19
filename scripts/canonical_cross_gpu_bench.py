@@ -12,7 +12,7 @@ Usage:
     python scripts/canonical_cross_gpu_bench.py          # auto-detect CUDA
     python scripts/canonical_cross_gpu_bench.py cpu      # force CPU
 """
-import sys, time, hashlib, importlib.util, pathlib, os
+import sys, time, hashlib, pathlib
 
 # Allow running from repo root without install
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -61,7 +61,6 @@ def build_params_prod(device):
     }
 
 def one_prod_step(params, device):
-    dim   = params["w_q"].shape[0]
     vocab = params["tok"].shape[0]
     seq   = params["seq"]
     batch = params["batch"]
