@@ -1,7 +1,7 @@
 # Genesis Configuration — Yuki Testnet
 
-> Generated: 2026-12-18  
-> Status: **ACTIVE on yuki-testnet** (VPS 117.55.237.77)
+> Generated: 2026-12-18 / Updated: 2026-12-19
+> Status: **ACTIVE on yuki-testnet** (VPS 117.55.237.77, height > 270, v5 BFT 3-of-3)
 
 ---
 
@@ -85,6 +85,21 @@ height: 0  clock_mode: utc-clock  network: yuki-testnet  ✓
 All 3 nodes serving. VPS auto-blocks at 30s interval; 101 and 154 run as pure validators (no auto-block-interval).
 
 > **Next step:** wire up the consensus p2p layer so 101/154 can receive proposals from VPS and cast votes. Until then, VPS produces v4 (single-producer) blocks; v5 BFT requires all 3 validators connected and voting.
+
+---
+
+## Fee Distribution (v5 BFT mode)
+
+| Recipient | Share | Rule |
+|-----------|-------|------|
+| Coordinator (proposer) | 80% | `1 - VOTER_FEE_SHARE` |
+| Validators (voters, split equally) | 20% | `VOTER_FEE_SHARE = 0.20` |
+| Protocol treasury | 0.9% of gross issuance | Separate from block fees |
+| Founder | 0.1% of gross issuance | Separate from block fees |
+
+> `VOTER_FEE_SHARE` is defined in `src/yuki/issuance.py`. Unregistered validator
+> addresses have their share roll into the next block (fees_collected is never
+> destroyed). Single-producer / v4 mode: 100% to proposer.
 
 ---
 
