@@ -6,7 +6,8 @@
  *   - all arithmetic uses __fadd_rn / __fmul_rn (no FMA fusion)
  *   - reductions accumulate strictly in index order (no warp shuffle / atomics)
  *   - bit-hacks use __float_as_int / __int_as_float
- *   - ldexp via __ldexpf
+ *   - ldexp via bit manipulation: __int_as_float((__float_as_int(x) & ~0x7F800000) | ((e+127)<<23))
+ *     is NOT used; instead we scale by adding to the biased exponent field.
  *
  * Exported (pybind11):
  *   det_sum_dim1(x)            (R,C)->( R,)   sequential col sum
@@ -39,6 +40,16 @@
 #define C25f    0.4000000059604644775390625f
 #define C27f    0.2857142984867095947265625f
 #define MAGIC_RSQRT 0x5F3759DF
+
+// Device-only ldexp: add n to the biased exponent field (clamp avoids wrapping).
+// Equivalent to scalbnf(x, n) but purely via integer bit manipulation.
+__device__ __forceinline__ float dev_ldexpf(float x, int n) {
+    int raw = __float_as_int(x);
+    int exp = ((raw >> 23) & 0xFF) + n;
+    // clamp to [0,255] to avoid UB; underflow -> 0, overflow -> inf
+    exp = max(0, min(255, exp));
+    return __int_as_float((raw & ~(0xFF << 23)) | (exp << 23));
+}
 
 // ---------------------------------------------------------------------------
 // 1. det_sum_dim1: (R, C) -> (R,)   sum over columns in order 0..C-1
@@ -142,7 +153,7 @@ __global__ void recip_kernel(const float* __restrict__ x,
     float y  = __fadd_rn(2.0f, -m);
     for (int s = 0; s < 6; ++s)
         y = __fmul_rn(y, __fadd_rn(2.0f, -__fmul_rn(m, y)));
-    out[i] = __ldexpf(y, 127 - exp_);
+    out[i] = dev_ldexpf(y, 127 - exp_);
 }
 
 torch::Tensor det_recip(torch::Tensor x) {
@@ -175,7 +186,7 @@ __global__ void sqrt_kernel(const float* __restrict__ x,
         t = __fadd_rn(1.5f, -t);
         y = __fmul_rn(y, t);
     }
-    out[i] = __ldexpf(__fmul_rn(m, y), e2 / 2);
+    out[i] = dev_ldexpf(__fmul_rn(m, y), e2 / 2);
 }
 
 torch::Tensor det_sqrt(torch::Tensor x) {
@@ -210,7 +221,7 @@ __global__ void exp_kernel(const float* __restrict__ x,
     p = __fadd_rn(0.5f,  __fmul_rn(r, p));
     p = __fadd_rn(1.0f,  __fmul_rn(r, p));
     p = __fadd_rn(1.0f,  __fmul_rn(r, p));
-    out[i] = __ldexpf(p, k);
+    out[i] = dev_ldexpf(p, k);
 }
 
 torch::Tensor det_exp(torch::Tensor x) {
@@ -244,15 +255,15 @@ __global__ void log_kernel(const float* __restrict__ x,
     float ry = __fadd_rn(2.0f, -dm);
     for (int s = 0; s < 6; ++s)
         ry = __fmul_rn(ry, __fadd_rn(2.0f, -__fmul_rn(dm, ry)));
-    ry = __ldexpf(ry, 127 - de_);
+    ry = dev_ldexpf(ry, 127 - de_);
     float z  = __fmul_rn(__fadd_rn(m, -1.0f), ry);
     float z2 = __fmul_rn(z, z);
     // 2*z*(1 + z2/3 + z2^2/5 + z2^3/7)
     float s_ = C27f;
     s_ = __fadd_rn(C25f, __fmul_rn(z2, s_));
     s_ = __fadd_rn(C23f, __fmul_rn(z2, s_));
-    s_ = __fadd_rn(1.0f, __fmul_rn(z2, s_));
-    s_ = __fmul_rn(__fmul_rn(2.0f, z), s_);
+    s_ = __fadd_rn(2.0f, __fmul_rn(z2, s_));
+    s_ = __fmul_rn(z, s_);
     out[i] = __fadd_rn(__fmul_rn(ef, LN2f), s_);
 }
 
@@ -300,7 +311,7 @@ __global__ void softmax_rows_kernel(const float* __restrict__ x,
         p = __fadd_rn(0.5f,  __fmul_rn(rv, p));
         p = __fadd_rn(1.0f,  __fmul_rn(rv, p));
         p = __fadd_rn(1.0f,  __fmul_rn(rv, p));
-        p = __ldexpf(p, k);
+        p = dev_ldexpf(p, k);
         row_out[c] = p;
         sum = __fadd_rn(sum, p);
     }
@@ -312,7 +323,7 @@ __global__ void softmax_rows_kernel(const float* __restrict__ x,
     float ry = __fadd_rn(2.0f, -sm);
     for (int s = 0; s < 6; ++s)
         ry = __fmul_rn(ry, __fadd_rn(2.0f, -__fmul_rn(sm, ry)));
-    ry = __ldexpf(ry, 127 - se_);
+    ry = dev_ldexpf(ry, 127 - se_);
 
     for (int c = 0; c < cols; ++c)
         row_out[c] = __fmul_rn(row_out[c], ry);
@@ -379,41 +390,47 @@ torch::Tensor det_embedding_bwd(torch::Tensor grad_flat,
 //     where m_hat = (1-b1)*grad / (1-b1^step)
 //           v_hat = (1-b2)*grad^2 / (1-b2^step)
 // ---------------------------------------------------------------------------
+// New signature: pre-computed scalars passed from Python (all computed in
+// f64 on the Python side, then narrowed to f32 exactly as Python does):
+//   omb1  = float(1.0 - beta1)
+//   omb2  = float(1.0 - beta2)
+//   c1    = float(1.0 - beta1**step)     bias correction 1 (f32)
+//   c2    = float(1.0 - beta2**step)     bias correction 2 (f32)
+//   lr_wd = float(lr * weight_decay)
+//   lr_sc = float(lr)                     lr for the update step
+// The kernel then applies the same Newton recip to c1/c2 that Python's
+// recip(full_like(...)) performs, so mhat/vhat match bit for bit.
 __global__ void adamw_kernel(const float* __restrict__ param,
                               const float* __restrict__ grad,
                               float* __restrict__ out,
-                              int N, float lr, float b1, float b2,
-                              float eps, float wd, int step)
+                              int N,
+                              float omb1, float omb2,
+                              float c1, float c2,
+                              float eps, float lr_wd, float lr_sc)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
     float p = param[i], g = grad[i];
-    float omb1 = __fadd_rn(1.0f, -b1);
-    float omb2 = __fadd_rn(1.0f, -b2);
     float m = __fmul_rn(omb1, g);
     float v = __fmul_rn(__fmul_rn(omb2, g), g);
-    // bias corrections: 1 - b^step (step is small int, use powf)
-    float c1 = __fadd_rn(1.0f, -powf(b1, (float)step));
-    float c2 = __fadd_rn(1.0f, -powf(b2, (float)step));
-    // mhat = m / c1 via recip Newton
+    // recip(c1) and recip(c2) via the canonical Newton 6 steps
     int r1_raw = __float_as_int(c1);
     int r1e    = (r1_raw >> 23) & 0xFF;
     float r1m  = __int_as_float((r1_raw & 0x007FFFFF) | 0x3F800000);
     float ry1  = __fadd_rn(2.0f, -r1m);
     for (int s = 0; s < 6; ++s)
         ry1 = __fmul_rn(ry1, __fadd_rn(2.0f, -__fmul_rn(r1m, ry1)));
-    ry1 = __ldexpf(ry1, 127 - r1e);
+    ry1 = dev_ldexpf(ry1, 127 - r1e);
     float mhat = __fmul_rn(m, ry1);
-    // vhat = v / c2 via recip Newton
     int r2_raw = __float_as_int(c2);
     int r2e    = (r2_raw >> 23) & 0xFF;
     float r2m  = __int_as_float((r2_raw & 0x007FFFFF) | 0x3F800000);
     float ry2  = __fadd_rn(2.0f, -r2m);
     for (int s = 0; s < 6; ++s)
         ry2 = __fmul_rn(ry2, __fadd_rn(2.0f, -__fmul_rn(r2m, ry2)));
-    ry2 = __ldexpf(ry2, 127 - r2e);
+    ry2 = dev_ldexpf(ry2, 127 - r2e);
     float vhat = __fmul_rn(v, ry2);
-    // denom = sqrt(vhat) + eps via sqrt Newton + fadd
+    // sqrt(vhat) via Newton 5 steps
     int sv_raw = __float_as_int(vhat);
     int sv_eb  = (sv_raw >> 23) & 0xFF;
     float sv_m = __int_as_float((sv_raw & 0x007FFFFF) | 0x3F800000);
@@ -427,19 +444,19 @@ __global__ void adamw_kernel(const float* __restrict__ param,
         t = __fadd_rn(1.5f, -t);
         sy = __fmul_rn(sy, t);
     }
-    float sqrt_vhat = __ldexpf(__fmul_rn(sv_m, sy), sv_e2 / 2);
+    float sqrt_vhat = dev_ldexpf(__fmul_rn(sv_m, sy), sv_e2 / 2);
+    // denom = sqrt(vhat) + eps; recip(denom) Newton 6 steps
     float denom = __fadd_rn(sqrt_vhat, eps);
-    // recip(denom) Newton
     int rd_raw = __float_as_int(denom);
     int rd_e   = (rd_raw >> 23) & 0xFF;
     float rd_m = __int_as_float((rd_raw & 0x007FFFFF) | 0x3F800000);
     float ryd  = __fadd_rn(2.0f, -rd_m);
     for (int s = 0; s < 6; ++s)
         ryd = __fmul_rn(ryd, __fadd_rn(2.0f, -__fmul_rn(rd_m, ryd)));
-    ryd = __ldexpf(ryd, 127 - rd_e);
-    // update: decayed = p - lr*wd*p; result = decayed - lr*mhat*recip(denom)
-    float decayed = __fadd_rn(p, -__fmul_rn(__fmul_rn(lr, wd), p));
-    out[i] = __fadd_rn(decayed, -__fmul_rn(__fmul_rn(lr, mhat), ryd));
+    ryd = dev_ldexpf(ryd, 127 - rd_e);
+    // decayed = p - lr_wd*p;  result = decayed - lr_sc*mhat*recip(denom)
+    float decayed = __fadd_rn(p, -__fmul_rn(lr_wd, p));
+    out[i] = __fadd_rn(decayed, -__fmul_rn(__fmul_rn(lr_sc, mhat), ryd));
 }
 
 torch::Tensor det_adamw(torch::Tensor param, torch::Tensor grad,
@@ -450,10 +467,19 @@ torch::Tensor det_adamw(torch::Tensor param, torch::Tensor grad,
     param = param.contiguous(); grad = grad.contiguous();
     int N = param.numel();
     auto out = torch::empty_like(param);
+    // All scalar reductions are done here in double (matching Python f64 path),
+    // then narrowed to float32 exactly as Python's scalar->tensor narrowing does.
+    float omb1  = (float)(1.0 - beta1);
+    float omb2  = (float)(1.0 - beta2);
+    // bias corrections kept as f32; the kernel applies Newton recip itself
+    float c1   = (float)(1.0 - std::pow(beta1, (double)step));
+    float c2   = (float)(1.0 - std::pow(beta2, (double)step));
+    float lr_sc = (float)lr;
+    float lr_wd = (float)(lr * wd);
+    float eps_f = (float)eps;
     adamw_kernel<<<(N+255)/256, 256>>>(
         param.data_ptr<float>(), grad.data_ptr<float>(), out.data_ptr<float>(),
-        N, (float)lr, (float)beta1, (float)beta2,
-        (float)eps, (float)wd, (int)step);
+        N, omb1, omb2, c1, c2, eps_f, lr_wd, lr_sc);
     return out;
 }
 

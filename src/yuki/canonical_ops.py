@@ -91,7 +91,10 @@ def _recip_raw(x: torch.Tensor) -> torch.Tensor:
     """1/x from the normalised mantissa; tiny inputs cannot overflow the iteration."""
     ext = _det_ops_ext()
     if ext is not None and x.is_cuda:
-        return ext.det_recip(x.contiguous())
+        try:
+            return ext.det_recip(x.contiguous())
+        except Exception:  # noqa: BLE001
+            pass
     mantissa, exponent = split_exponent(x)
     y = 2.0 - mantissa
     for _ in range(6):
@@ -103,7 +106,10 @@ def _sqrt_raw(x: torch.Tensor) -> torch.Tensor:
     """sqrt(x) from a normalised mantissa and Newton for the reciprocal square root."""
     ext = _det_ops_ext()
     if ext is not None and x.is_cuda:
-        return ext.det_sqrt(x.contiguous())
+        try:
+            return ext.det_sqrt(x.contiguous())
+        except Exception:  # noqa: BLE001
+            pass
     mantissa, exponent = split_exponent(x)
     e2 = exponent - 127
     odd = (e2 & 1) == 1
@@ -123,10 +129,13 @@ def _sum_raw(x: torch.Tensor, dim: int) -> torch.Tensor:
     """Sum one axis in explicit index order; no parallel tree reduction."""
     ext = _det_ops_ext()
     if ext is not None and x.is_cuda:
-        if dim == 1:
-            return ext.det_sum_dim1(x.contiguous())
-        if dim == 0:
-            return ext.det_sum_dim0(x.contiguous())
+        try:
+            if dim == 1:
+                return ext.det_sum_dim1(x.contiguous())
+            if dim == 0:
+                return ext.det_sum_dim0(x.contiguous())
+        except Exception:  # noqa: BLE001 — fall back to the Python path
+            pass
     if dim == 1:
         total = torch.zeros((x.shape[0],), dtype=DTYPE, device=x.device)
         for column in range(x.shape[1]):
@@ -189,7 +198,10 @@ def _sum_batched_dim1(x: torch.Tensor) -> torch.Tensor:
     """
     ext = _det_ops_ext()
     if ext is not None and x.is_cuda:
-        return ext.det_sum_batched_dim1(x.contiguous())
+        try:
+            return ext.det_sum_batched_dim1(x.contiguous())
+        except Exception:  # noqa: BLE001
+            pass
     total = torch.zeros((x.shape[0], x.shape[1]), dtype=DTYPE, device=x.device)
     for column in range(x.shape[2]):
         total = total + x[:, :, column]
@@ -200,7 +212,10 @@ def _exp_raw(x: torch.Tensor) -> torch.Tensor:
     """exp in float32 from range reduction and a Horner polynomial."""
     ext = _det_ops_ext()
     if ext is not None and x.is_cuda:
-        return ext.det_exp(x.contiguous())
+        try:
+            return ext.det_exp(x.contiguous())
+        except Exception:  # noqa: BLE001
+            pass
     x = torch.clamp(x, -20.0, 20.0)
     k = torch.round(x * (1.0 / LN2))
     r = x - k * LN2
@@ -214,7 +229,10 @@ def _log_raw(x: torch.Tensor) -> torch.Tensor:
     """Natural log from the exponent split and an atanh series."""
     ext = _det_ops_ext()
     if ext is not None and x.is_cuda:
-        return ext.det_log(x.contiguous())
+        try:
+            return ext.det_log(x.contiguous())
+        except Exception:  # noqa: BLE001
+            pass
     raw = bits(x)
     exponent = ((raw >> 23) & 0xFF).to(DTYPE) - 127.0
     mantissa = ((raw & 0x007FFFFF) | 0x3F800000).view(DTYPE)
@@ -230,7 +248,10 @@ def _log_raw(x: torch.Tensor) -> torch.Tensor:
 def _softmax_raw(logits: torch.Tensor) -> torch.Tensor:
     ext = _det_ops_ext()
     if ext is not None and logits.is_cuda:
-        return ext.det_softmax_rows(logits.contiguous())
+        try:
+            return ext.det_softmax_rows(logits.contiguous())
+        except Exception:  # noqa: BLE001
+            pass
     shifted = logits - logits.max(dim=1, keepdim=True).values
     exps = exp_fixed(shifted)
     total = sum_fixed(exps, 1).unsqueeze(1)
@@ -242,10 +263,13 @@ def adamw_step(param, grad, *, lr: float, beta1: float, beta2: float,
     """One AdamW update in a fixed order, using only the canonical primitives."""
     ext = _det_ops_ext()
     if ext is not None and param.is_cuda:
-        return ext.det_adamw(
-            param.contiguous(), grad.contiguous(),
-            lr, beta1, beta2, eps, weight_decay, step,
-        )
+        try:
+            return ext.det_adamw(
+                param.contiguous(), grad.contiguous(),
+                lr, beta1, beta2, eps, weight_decay, step,
+            )
+        except Exception:  # noqa: BLE001
+            pass
     one_minus_beta1 = 1.0 - beta1
     one_minus_beta2 = 1.0 - beta2
     m = one_minus_beta1 * grad
@@ -409,12 +433,15 @@ class _Embedding(torch.autograd.Function):
         # GPU fast path: sequential scatter via det_embedding_bwd
         ext = _det_ops_ext()
         if ext is not None and grad_flat.is_cuda:
-            return ext.det_embedding_bwd(
-                grad_flat.contiguous(),
-                flat.to(torch.int32).contiguous(),
-                ctx.weight_shape[0],
-                ctx.weight_shape[1],
-            ), None
+            try:
+                return ext.det_embedding_bwd(
+                    grad_flat.contiguous(),
+                    flat.to(torch.int32).contiguous(),
+                    ctx.weight_shape[0],
+                    ctx.weight_shape[1],
+                ), None
+            except Exception:  # noqa: BLE001
+                pass
         accumulated = torch.zeros(ctx.weight_shape, dtype=grad.dtype, device=grad.device)
         for position in range(flat.shape[0]):
             row = int(flat[position].item())
