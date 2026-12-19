@@ -177,6 +177,17 @@ is interpolated.
    coordinator serve fabricated evidence to make an honest miner submit a false
    verdict, consuming their audit quota credit?
 
+   *Mitigated client-side (commit `df315b2`):* `audit_once()` now verifies
+   `SHA256(evidence_bytes) == result_digest` returned by `/text-audit-job`
+   immediately after decoding the base64 payload from `/text-audit-payload`.
+   A coordinator serving forged evidence receives a `ProtocolError` and the
+   auditor never calls `audit_worker_result` on tampered data. The residual
+   question for the auditor: is `result_digest` itself trustworthy — i.e. could
+   a malicious coordinator collude both the job assignment and the stored
+   evidence to present a consistent but fabricated pair? (The coordinator
+   controls both; the defence is that validators on other nodes can independently
+   replay from the same coordinator and disagree, triggering a dispute.)
+
 6. **`datafetch.py` SSRF**: the URL allowlist is enforced, but are there redirect
    chains that could bypass it? (The code documents it disables ambient
    `HTTP_PROXY` but explicit `opener` construction may still follow 302s.)
