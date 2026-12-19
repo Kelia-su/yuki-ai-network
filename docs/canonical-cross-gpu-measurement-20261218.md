@@ -264,8 +264,31 @@ pairs remain bitwise-identical.
 ### 101 GPU re-verification (torch 2.10.0+cu128)
 
 Re-running after the environment changed: the original torch 2.14 venv was
-lost with the old D: drive; the bench now runs against
+lost with the old D: drive; the bench runs against
 `E:\7320130\Yuki\runtime\py311-torch` (torch 2.10.0+cu128, CUDA available,
-RTX 5060 detected). Result pending — 101 carries an xmrig CPU load, so the
-128-step leg takes roughly 1.5 h wall time. To be recorded here when the
-bench completes.
+RTX 5060 detected). Result (2026-12-19):
+
+| Checkpoint | Reference hash | Measured hash | Match |
+| --- | --- | --- | --- |
+| fixture 1-step | `3abe31d1…` | `3abe31d1…` | ✓ |
+| production 1-step | `90d82c91…` | `90d82c91…` | ✓ (loss 6.238286 identical) |
+| production 128-step | `7058c76b…` | `7058c76b…` | ✓ (loss 19.934160 identical) |
+
+Speed: 58,958 ms single step, 29,864 ms/step average over 128 steps
+(3,822.6 s total) — the box carries a full-time xmrig CPU load, which
+dominates the wall time; GPU compute itself is unchanged.
+
+## Cross-GPU matrix — final state (2026-12-19)
+
+| Machine | GPU | torch/CUDA | fixture | 1-step | 128-step |
+| --- | --- | --- | --- | --- | --- |
+| local | RTX 3070 | 2.10+cu128 | ✓ | ✓ | ✓ |
+| local | RTX 3070 | 2.15+cu132 | ✓ | ✓ | ✓ |
+| 154 | RTX 5060 (CUDA kernels) | 2.10+cu128 | ✓ | ✓ | ✓ |
+| 101 | RTX 5060 | 2.14+cu130 (original), 2.10+cu128 (current) | ✓ | ✓ | ✓ |
+| local CPU | — | 2.15+cpu | ✓ | ✗ | ✗ |
+
+Canonical production-scale hashes are bitwise-identical across every CUDA
+combination tested — GPU model (3070/5060), OS (Windows/Linux), torch
+(2.10/2.14/2.15) and CUDA (12.8/13.0/13.2). CPU diverges at production
+scale and is excluded from arbitration replay (see above).
