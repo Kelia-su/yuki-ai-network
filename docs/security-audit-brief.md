@@ -192,8 +192,41 @@ is interpolated.
    chains that could bypass it? (The code documents it disables ambient
    `HTTP_PROXY` but explicit `opener` construction may still follow 302s.)
 
+   *Internal pre-analysis (verify independently):* the default transport does
+   not use urllib at all — it is a custom `_PinnedHTTPSConnection` that bypasses
+   the system proxy entirely. Redirects are followed manually in `_open_pinned`
+   (up to `_MAX_REDIRECTS = 2`); every hop calls `_validate_and_pin` from
+   scratch, which re-runs the allowlist check and re-pins the address.
+   `HTTP_PROXY`/`HTTPS_PROXY` are explicitly excluded via
+   `urllib.request.ProxyHandler({})` (the legacy opener path). DNS rebinding is
+   closed by pinning: hostname is resolved once, all returned addresses are
+   checked (`_address_is_global`), and the TCP socket dials the pinned IP while
+   TLS SNI uses the hostname. The documented residual risk is the injected
+   `opener` test seam: when an `opener` is supplied, only the initial URL is
+   re-validated — intermediate redirect hops it follows are not inspected by
+   production code, and a hostile opener can bypass every check. The auditor
+   should confirm: (a) no production code path passes a non-`None` `opener`; and
+   (b) the `allow_hosts=None` case (empty tuple) means all hosts are blocked —
+   not all hosts allowed.
+
 7. **Key backup brute-force**: `crypto/backup.py` uses Argon2id; what are the
    KDF parameters and are they sufficient for a 10-character password?
+
+   *Internal pre-analysis (verify independently):* the production profile
+   (defined in `Argon2Params`) was raised in the M4 fix from m=64 MiB, t=3 to
+   **m=256 MiB (262,144 KiB), t=4, p=4**, with a 16-byte random salt and a
+   32-byte derived key (AES-256-GCM). Parameters are authenticated as AES-GCM
+   additional data, so a file whose `kdf` header was weakened by an attacker
+   fails decryption — parameter downgrade is not possible. `MAX_MEMORY_KIB` and
+   `MAX_ITERATIONS` cap untrusted parameters on load. The auditor should: (a)
+   assess whether m=256 MiB, t=4, p=4 provides adequate resistance for a
+   10-character lowercase-alphanum password on 2026 GPU hardware (rule of thumb:
+   256 MiB Argon2id at t=4 costs ~100–300 ms on a modern CPU, and GPU cracking
+   is significantly harder than PBKDF2 due to memory bandwidth); (b) confirm
+   that the KDF import failure path (`argon2-cffi` missing) raises a hard error
+   rather than silently falling through to plaintext; and (c) check whether the
+   `test_profile()` (m=64 KiB, t=1, p=1) is strictly unreachable in production
+   code paths.
 
 ---
 
