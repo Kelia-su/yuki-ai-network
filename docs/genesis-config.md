@@ -103,6 +103,30 @@ All 3 nodes serving. VPS auto-blocks at 30s interval; 101 and 154 run as pure va
 
 ---
 
+## Audit Architecture — Cross-GPU Determinism (confirmed 2026-12-19)
+
+The canonical training path (`canonical_ops.py` / `canonical_model.py`) produces
+**bitwise-identical** weight hashes across every GPU combination tested:
+
+| GPU model | OS | torch/CUDA | 128-step hash |
+|-----------|-----|-----------|---------------|
+| RTX 3070 | Windows | 2.10+cu128 | `7058c76b…` ✓ |
+| RTX 3070 | Windows | 2.15+cu132 | `7058c76b…` ✓ |
+| RTX 5060 | Linux | 2.10+cu128 (CUDA kernels) | `7058c76b…` ✓ |
+| RTX 5060 | Windows | 2.10+cu128 | `7058c76b…` ✓ |
+| CPU | Windows | 2.15+cpu | ✗ (diverges at production scale) |
+
+**Implication for mainnet:** production-scale arbitration replay must run on a
+CUDA device. The CPU referee path (`cpu_referee_audit`, `replay_referee_slot
+(device_override="cpu")`) uses a loose tolerance envelope (atol ≤ 8e-3,
+rel_l2 ≤ 8e-4) calibrated for testnet and must **not** be used for mainnet
+canonical arbitration. The peer-audit path (miners calling
+`audit_worker_result` with `referee=True` and no device_override) already
+replays on the auditor's own GPU and is bitwise-exact — this is the
+production standard.
+
+---
+
 ## Mainnet Migration Notes
 
 When moving to `yuki-mainnet`:
@@ -112,3 +136,5 @@ When moving to `yuki-mainnet`:
 3. Add `--validators <pubkey1>,<pubkey2>,...` for the mainnet validator set
 4. The 4 testnet environment flags (`YUKI_TRUST_UNSAMPLED`, `YUKI_ALLOW_CPU_TRAINING`,
    `YUKI_TRUST_CROSS_BACKEND`, `YUKI_ALLOW_INSECURE_TRUST`) are hard-banned on mainnet startup
+5. The CPU referee path (`cpu_referee_audit`) must be disabled or gated behind
+   `YUKI_TRUST_CROSS_BACKEND`; production arbitration replay uses GPU peer-audit only
