@@ -45,9 +45,11 @@ from .shares import Share, SignedShare
 from .text_protocol import (
     CHALLENGE_CONTEXT, CHALLENGE_WINDOW_BLOCKS, COMMIT_CONTEXT, DispatchError,
     MINING_CONTEXT, PROMOTE_CONTEXT, READ_CONTEXT, RESULT_CONTEXT,
+    AUDIT_VERDICT_CONTEXT,
     check_lan_token, checked_digest,
     challenge_message, commitment_message, digest, mining_message,
     promote_message, read_lan_token, read_message, result_message,
+    audit_verdict_message,
     validate_endpoint, would_sample,
 )
 
@@ -478,6 +480,13 @@ class TextCoordinator:
         self.result_slots = threading.BoundedSemaphore(self.result_slot_count)
         with node.store.transaction() as conn:
             _audit_quota_mod.ensure_table(conn)
+            # audit_quota_verdicts must exist before any /text-audit-job or
+            # /text-audit-verdict handler runs. Create it here alongside the
+            # other tables rather than lazily inside credit_audit_verdict().
+            conn.execute("""CREATE TABLE IF NOT EXISTS audit_quota_verdicts(
+                work_id TEXT NOT NULL, auditor BLOB NOT NULL,
+                claimed_pass INTEGER NOT NULL, matches INTEGER NOT NULL,
+                PRIMARY KEY (work_id, auditor))""")
             conn.execute("""CREATE TABLE IF NOT EXISTS text_dispatch_tasks(
                 assignment_digest TEXT PRIMARY KEY, coordinate TEXT UNIQUE NOT NULL,
                 task_id TEXT UNIQUE NOT NULL, descriptor TEXT NOT NULL,
@@ -987,11 +996,6 @@ class TextCoordinator:
             stored_pass = status in ("audited",)
             matches = (claimed_pass == stored_pass)
 
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS audit_quota_verdicts("
-                "  work_id TEXT NOT NULL, auditor BLOB NOT NULL,"
-                "  claimed_pass INTEGER NOT NULL, matches INTEGER NOT NULL,"
-                "  PRIMARY KEY (work_id, auditor))")
             conn.execute(
                 "INSERT INTO audit_quota_verdicts VALUES(?,?,?,?)",
                 (work_id, bytes(auditor), int(claimed_pass), int(matches)))
@@ -2123,17 +2127,19 @@ class TextDispatchHandler(NativeRequestHandler):
             public = registry.account(account).public_key
         from .crypto.hybrid import verify
         try:
-            verify(public, mining_message("/text-audit-verdict", account, stamp),
-                   signature, ctx=MINING_CONTEXT)
-        except ValueError:
-            return self._reject_unread(401, "audit-verdict signature does not match account key")
-        try:
             raw = self._read_body(length)
             body = json.loads(raw)
             work_id = str(body["work_id"])
-            claimed_pass = bool(body["pass"])
+            if not isinstance(body.get("pass"), bool):
+                raise ValueError("pass must be a JSON boolean (true/false), not a string")
+            claimed_pass = body["pass"]
         except (ValueError, KeyError, TypeError) as exc:
             return self.reply({"error": f"invalid verdict body: {exc}"}, 400)
+        try:
+            verify(public, audit_verdict_message(work_id, claimed_pass, stamp),
+                   signature, ctx=AUDIT_VERDICT_CONTEXT)
+        except ValueError:
+            return self._reject_unread(401, "audit-verdict signature does not match account key")
         try:
             result = coordinator.credit_audit_verdict(account, work_id, claimed_pass)
             return self.reply(result)

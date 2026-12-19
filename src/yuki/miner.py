@@ -1431,11 +1431,12 @@ def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
         referee=True,
     )
 
-    # 6. Submit verdict
+    # 6. Submit verdict — signature binds work_id + outcome + timestamp
     stamp = int(time.time())
+    verdict_body = json.dumps({"work_id": work_id, "pass": result.passed}).encode()
     sig = wallet.key_pair(key_version).sign(
-        dispatcher.mining_message(AUDIT_VERDICT_PATH, wallet.address(), stamp),
-        ctx=dispatcher.MINING_CONTEXT)
+        dispatcher.audit_verdict_message(work_id, result.passed, stamp),
+        ctx=dispatcher.AUDIT_VERDICT_CONTEXT)
     verdict_hdrs = {
         "Content-Type": "application/json",
         "X-Yuki-Account": wallet.address().hex(),

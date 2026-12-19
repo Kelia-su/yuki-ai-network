@@ -14,6 +14,7 @@ RESULT_CONTEXT = b"YUKI/v1/text-result"
 COMMIT_CONTEXT = b"YUKI/v1/text-commit"
 PROMOTE_CONTEXT = b"YUKI/v1/promote-pending"
 CHALLENGE_CONTEXT = b"yuki-challenge-v1"
+AUDIT_VERDICT_CONTEXT = b"YUKI/v1/text-audit-verdict"
 CHALLENGE_WINDOW_BLOCKS = 2
 LAN_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -69,6 +70,17 @@ def result_message(assignment_digest, timestamp, content_length, body_sha256):
         "path": "/text-result", "assignment_digest": assignment_digest,
         "timestamp": timestamp, "content_length": content_length,
         "body_sha256": body_sha256}))
+
+
+def audit_verdict_message(work_id, passed, timestamp):
+    """Bind the verdict signature to the exact work_id and outcome.
+
+    Replaying a captured authorization header against a different work_id or
+    an opposite verdict must fail: both fields are part of the signed message.
+    """
+    return canonical.tagged(AUDIT_VERDICT_CONTEXT, canonical.canonical_json({
+        "path": "/text-audit-verdict", "work_id": str(work_id),
+        "passed": bool(passed), "timestamp": int(timestamp)}))
 
 
 def validate_endpoint(url, allow_lan=False):

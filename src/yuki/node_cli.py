@@ -764,8 +764,14 @@ def _v5_proposer_loop(node: NativeNode, state, interval: float,
                 block = node.produce_block(commit_cert=cert)
                 mode = "v5-quorum"
             else:
-                block = node.produce_block()
-                mode = "v4-fallback"
+                # Timeout: not enough votes. In mainnet this must retry the
+                # next round rather than silently downgrade to v4. For now log
+                # the stall and skip; the next interval will re-run the round.
+                print(json.dumps(
+                    {"event": "v5-stall", "height": height,
+                     "votes": len(precommits), "quorum": quorum},
+                    sort_keys=True), file=sys.stderr, flush=True)
+                continue
             print(json.dumps(
                 {"event": "auto-block", "height": block.get("height"),
                  "mode": mode, "votes": len(precommits)},
