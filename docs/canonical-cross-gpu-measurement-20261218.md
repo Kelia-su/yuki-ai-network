@@ -16,9 +16,9 @@ Script: `scripts/canonical_cross_gpu_bench.py` (commit `66ed221`)
 
 | Machine | GPU | OS | torch | CUDA |
 | --- | --- | --- | --- | --- |
-| local | RTX 3070 Laptop | Windows (win32) | 2.10.0+cu128 | 12.8 |
+| local | RTX 3070 Laptop | Windows (win32) | 2.10.0+cu128; re-verified on 2.15.0+cu132 (2026-12-19) | 12.8 / 13.2 |
 | 154 | RTX 5060 | Linux (linux) | 2.10.0+cu128 | 12.8 |
-| 101 | RTX 5060 | Windows (win32) | 2.14.1+cu130 | 13.0 |
+| 101 | RTX 5060 | Windows (win32) | 2.14.1+cu130 (original venv since lost with old D: drive); current torch on the box is 2.10.0+cu128 via E:\Yuki\runtime\py311-torch | 13.0 / 12.8 |
 
 Pairs tested:
 - **local vs 154**: different GPU model, different OS, same torch/CUDA
@@ -222,3 +222,50 @@ inside the original 100–250 ms/step target band and roughly 5–6× of cuBLAS.
   kernel build.
 - Next: compile both extensions for the other GPUs, re-run the three
   checkpoints on each, and record the kernel-path hash table here.
+
+## Re-verification — 2026-12-19
+
+### Local RTX 3070, torch 2.15.0+cu132 (CUDA path)
+
+New torch/CUDA axis (2.15 / CUDA 13.2, newer than any previously recorded):
+
+| Checkpoint | Reference hash | Measured hash | Match |
+| --- | --- | --- | --- |
+| fixture 1-step | `3abe31d1…` | `3abe31d1…` | ✓ |
+| production 1-step | `90d82c91…` | `90d82c91…` | ✓ |
+| production 128-step | `7058c76b…` | `7058c76b…` | ✓ |
+
+Speed: 6,240 ms single step, 6,059 ms/step average over 128 steps
+(775.6 s total). The CUDA kernel extensions are not compiled locally
+(sm_86 build pending), so this run used the Python fallback path —
+which also confirms the fallback path is bitwise-stable on this axis.
+Cross-torch-version equality now spans 2.10, 2.14 (original 101 run)
+and 2.15.
+
+### Local CPU path (torch 2.15.0+cpu) — production-scale divergence
+
+| Checkpoint | Reference hash | CPU hash | Match |
+| --- | --- | --- | --- |
+| fixture 1-step | `3abe31d1…` | `3abe31d1…` | ✓ |
+| production 1-step | `90d82c91…` | `e4b64fe3cce7d70fcb5c823b875a4d3c4bbb00b5f4134646b77bb5de09af2eaf` | ✗ |
+| production 128-step | `7058c76b…` (loss 19.934160) | `301a284ef7c95f42537a24d38100ed08c5bdb7971cabb7de43cf35ff029c8d90` (loss 19.973463) | ✗ |
+
+The production-scale 1-step loss is identical (6.238286), so the forward
+pass agrees and the divergence enters through ulp-level differences in the
+backward/AdamW path at d_model=256 scale; over 128 steps it accumulates
+into a visible loss drift. The fixture scale (d_model=16) still matches.
+
+**Implication:** canonical production-scale replay arbitration must run on
+CUDA devices. CPU nodes may verify fixture-scale checkpoints but must not
+be assigned production-scale arbitration replays. This boundary is a
+documented design decision, not a regression: all previously recorded GPU
+pairs remain bitwise-identical.
+
+### 101 GPU re-verification (torch 2.10.0+cu128)
+
+Re-running after the environment changed: the original torch 2.14 venv was
+lost with the old D: drive; the bench now runs against
+`E:\7320130\Yuki\runtime\py311-torch` (torch 2.10.0+cu128, CUDA available,
+RTX 5060 detected). Result pending — 101 carries an xmrig CPU load, so the
+128-step leg takes roughly 1.5 h wall time. To be recorded here when the
+bench completes.
