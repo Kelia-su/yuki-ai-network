@@ -1,0 +1,196 @@
+# Yuki AI Network — Security Audit Brief
+
+> Version: 2026-12-19  
+> Codebase: `github.com/Kelia-su/yuki-ai-network` (commit `4dcef38` and later)  
+> Scope: pre-mainnet security review  
+> Status: **DRAFT — not yet sent to auditor**
+
+---
+
+## 1. What Yuki Is
+
+Yuki is an AI training incentive network. Workers train language models on
+fixed assignments; a coordinator node verifies training results and issues
+YUKI tokens as rewards. The chain is a single-producer (or v5 BFT 3-of-3)
+append-only ledger backed by SQLite. All token arithmetic is exact
+eight-decimal fixed-point; no floats in the ledger.
+
+The audit covers the protocol implementation, not the trained model weights
+or the token's economic value.
+
+---
+
+## 2. Scope
+
+### In scope
+
+| Component | File(s) | Priority |
+|-----------|---------|---------|
+| Account registry, nonces, transfers | `accounts.py` | **Critical** |
+| Block production and validation | `native_node.py` | **Critical** |
+| Issuance schedule, fee split | `issuance.py`, `native_node.py:4920` | **Critical** |
+| HTTP coordinator (task dispatch, results, audit) | `text_dispatch.py` | **High** |
+| Cryptographic primitives (Ed25519 + ML-DSA-44 hybrid) | `crypto/` | **High** |
+| v5 BFT consensus (votes, certificates, quorum) | `consensus/` | **High** |
+| Settlement (daily manifests, Merkle commitments) | `settlement.py`, `accounts.py` | **High** |
+| Node key backup / wallet derivation | `crypto/backup.py`, `crypto/wallet.py` | **High** |
+| Peer-audit loop, audit quota enforcement | `miner.py`, `audit_quota.py`, `text_dispatch.py` | **Medium** |
+| Canonical training path (hash determinism) | `canonical_ops.py`, `canonical_model.py` | **Medium** |
+| Datafetch (URL allowlist, SSRF) | `datafetch.py` | **Medium** |
+
+### Out of scope
+
+- PyTorch model training correctness (not a security property)
+- Mining economics / token price
+- VPS network infrastructure (firewall, DDoS)
+- The `exchange_sandbox.py` module (testnet only, never deployed)
+- Any file under `tests/`
+
+---
+
+## 3. Known Design Decisions (not bugs)
+
+1. **Testnet env flags** — `YUKI_TRUST_UNSAMPLED`, `YUKI_ALLOW_CPU_TRAINING`,
+   `YUKI_TRUST_CROSS_BACKEND`, `YUKI_ALLOW_INSECURE_TRUST` are **hard-banned on
+   mainnet** (`native_node.py:596-608`). The ban is enforced at node startup and
+   cannot be bypassed at runtime. These are intentional testnet shortcuts.
+
+2. **SQLite concurrency** — the node uses `IMMEDIATE` transactions and a Python
+   threading lock (`_lock`) to serialize writes. There is no distributed locking.
+   The design is single-process by intent.
+
+3. **p2p is unauthenticated** — `consensus/p2p.py:5` documents this. All BFT
+   messages are individually signed; the transport layer is not authenticated.
+   Acceptable for LAN deployment; mainnet requires TLS on p2p connections.
+
+4. **Voter fee rolling** — when a validator account is not registered, its fee
+   share rolls into `fees_collected` for the next block. This is intentional
+   to avoid destroying value.
+
+5. **`referee_daemon.py:load_resolver`** — `__import__` takes a `module:function`
+   string. This string comes from the operator config file, not from network
+   input. It is intentional operator extensibility, not a remote code path.
+
+---
+
+## 4. Attack Surface Map
+
+### 4.1 HTTP Coordinator (`text_dispatch.py`)
+
+Exposed endpoints on the coordinator (default port 38025):
+
+| Path | Auth | Input size | Notes |
+|------|------|------------|-------|
+| `GET /mining/job` | Hybrid sig + timestamp | — | Rate-limited |
+| `POST /text-result` | Hybrid sig + body SHA | 64 MB | Replay-audited before accept |
+| `POST /text-commit` | Hybrid sig | 4 KB | Commitment before result |
+| `GET /text-task/{digest}` | Hybrid sig | — | 64-hex digest key |
+| `GET /text-input/{sha256}` | Hybrid sig | — | Serves baseline/corpus blobs |
+| `GET /text-audit-job` | Hybrid sig + timestamp | — | Peer-audit task assignment |
+| `GET /text-audit-payload/{work_id}` | Hybrid sig + timestamp | — | Evidence for peer auditor |
+| `POST /text-audit-verdict` | Hybrid sig + timestamp | 4 KB | Peer verdict submission |
+| `POST /challenge` | Hybrid sig | 4 KB | On-chain challenge |
+| `GET /health` | None | — | Public |
+| `GET /yuki-api/*` | LAN token | — | Internal operator API |
+
+Replay protection: `MAX_CLOCK_SKEW = 120` s window + `_seen` LRU cache for
+`2 * MAX_CLOCK_SKEW + 1` s. A replayed request within the window that was
+already seen is rejected.
+
+### 4.2 Account / Transfer Layer (`accounts.py`)
+
+- Envelopes carry an exact sequential nonce; a used nonce is rejected immediately
+- Chain-id binding prevents cross-chain replay
+- Key rotation: old key signs the rotation, new key proof-of-possession required
+- ML-DSA-44 (Dilithium) + Ed25519 hybrid; both must verify
+
+### 4.3 Block Production (`native_node.py`)
+
+- v4: single producer; signature verified against stored `producer_public`
+- v5: quorum `= ceil(2n/3) + 1`, commit certificate required; certificate hash
+  is verified against the block content hash
+- `params_hash` binds model weights to the block; mismatch fails validation
+- Issuance cap enforced per-day; overflow goes to pending, never silently lost
+
+### 4.4 SQL (`native_node.py`, `node_store.py`, `accounts.py`)
+
+All `conn.execute()` calls use parameterized queries (`?` placeholders).
+The one apparent f-string SQL (`native_node.py:234`) builds only a
+`WHERE id IN (?,?,?)` placeholder string from Python integers — no user input
+is interpolated.
+
+---
+
+## 5. Specific Questions for the Auditor
+
+1. **Double-spend via concurrent submit**: can two concurrent `POST /text-result`
+   requests for the same `assignment_digest` both pass and both earn a reward?
+   The `_audit_gate` semaphore serializes replays but does the DB upsert also
+   prevent double-credit under concurrent HTTP threads?
+
+2. **Reward overflow across day boundary**: if a block is produced exactly at
+   midnight UTC, could a reward credited at height H land in day D while the
+   block records day D+1?
+
+3. **v5 commit certificate binding**: the certificate carries `block_hash` which
+   excludes the cert itself (circular dependency prevention). Is this exclusion
+   safe — could an adversary substitute a different valid cert for the same block
+   content to cause a split view?
+
+4. **Fee arithmetic under floor8**: `per_voter = floor8(voter_total / n)`.
+   With n=2, voter_total=0.00000001, `floor8(0.000000005)` = 0. Proposer gets
+   everything. Is this acceptable (yes, by design) or should there be a minimum
+   voter share?
+
+5. **Peer-audit verdict without replay**: `audit_once()` calls
+   `audit_worker_result(verify_share=False, referee=True)`. The auditor never
+   verifies the original worker's signature on the share. Could a malicious
+   coordinator serve fabricated evidence to make an honest miner submit a false
+   verdict, consuming their audit quota credit?
+
+6. **`datafetch.py` SSRF**: the URL allowlist is enforced, but are there redirect
+   chains that could bypass it? (The code documents it disables ambient
+   `HTTP_PROXY` but explicit `opener` construction may still follow 302s.)
+
+7. **Key backup brute-force**: `crypto/backup.py` uses Argon2id; what are the
+   KDF parameters and are they sufficient for a 10-character password?
+
+---
+
+## 6. Test Coverage Summary
+
+```
+1541 passed, 2 skipped  (as of 2026-12-19)
+```
+
+Key test files:
+- `test_native_node.py` — block production, reward, settlement
+- `test_accounts.py` — nonce, transfer, rotation
+- `test_text_dispatch.py` — HTTP coordinator flows
+- `test_audit*.py` — audit quota, peer verdict
+- `test_issuance.py` — daily cap, monthly decay
+
+---
+
+## 7. Environment
+
+| Node | Role | OS | Chain height |
+|------|------|-----|-------------|
+| VPS `117.55.237.77` | Coordinator + BFT proposer | Debian | ~2000+ |
+| LAN `192.168.1.154` | Validator | Debian 13 | synced |
+| LAN `192.168.1.101` | Validator | Windows 11 | synced |
+
+Network: `yuki-testnet`, `chain_id = 0x59554B01`.  
+Soak test started 2026-12-18, 7-day target ending 2026-12-25.
+
+---
+
+## 8. Deliverables Requested
+
+- Finding report with severity (critical / high / medium / low / info)
+- PoC for any critical or high severity finding
+- Remediation suggestions
+- Re-review of fixes before mainnet launch
+
+Estimated scope: **~36,000 lines of Python**, primary focus on the
+~12,000 lines covering accounts, native_node, text_dispatch, and crypto.
