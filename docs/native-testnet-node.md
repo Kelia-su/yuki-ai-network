@@ -251,7 +251,7 @@ normal `text_lm`, `node_cli`, `text_dispatch` and `miner` command lines with a
 bundled public-domain corpus; it is not a substitute for the two-hour soak.
 
 For a directly reachable private LAN endpoint, opt in explicitly on both sides:
-`node_cli serve --text-dispatch --allow-lan --host 192.168.1.107 --port 8001`
+`node_cli serve --text-dispatch --allow-lan --host <LAN_107_IP> --port 8001`
 and miner `--allow-lan`. Wildcard, public and non-HTTP endpoints remain refused.
 An SSH reverse forward is another supported test transport; it allows two
 physical machines to exchange tasks without changing whole-machine firewall or

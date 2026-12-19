@@ -2,12 +2,12 @@
 
 ## Topology
 
-- RTX 3070 host (192.168.1.103): NativeNode + replica mTLS server on port 9443
-- RTX 5060 host (192.168.1.101): worker client over SSH-launched process
+- RTX 3070 host (<LAN_103_IP>): NativeNode + replica mTLS server on port 9443
+- RTX 5060 host (<LAN_101_IP>): worker client over SSH-launched process
 
 ## Certificates
 
-Generated test CA, server cert with SAN 192.168.1.103, operator cert OU
+Generated test CA, server cert with SAN <LAN_103_IP>, operator cert OU
 `yuki-replica-operator`, worker cert OU `yuki-replica-worker`. The 5060 worker
 connected with the worker certificate; plaintext is impossible on the listener.
 

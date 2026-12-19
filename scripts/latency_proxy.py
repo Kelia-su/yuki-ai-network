@@ -4,7 +4,7 @@ Adds a fixed one-way delay per direction and an optional bandwidth cap, so a
 loopback or LAN link behaves like a remote server link.  Everything is
 application-level: no tc, no firewall rules, no root.
 
-    python scripts/latency_proxy.py --listen 9100 --target 192.168.1.154:18472 \
+    python scripts/latency_proxy.py --listen 9100 --target <LAN_154_IP>:18472 \
         --delay-ms 40 --rate-mbps 20
 
 Then point the miner (or an SSH tunnel) at 127.0.0.1:9100 instead of the target.

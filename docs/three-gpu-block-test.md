@@ -4,9 +4,9 @@
 
 | Card | Host | OS | Role |
 | --- | --- | --- | --- |
-| RTX 3070 Laptop | 192.168.1.100 | Windows | coordinator + worker 0 |
-| RTX 5060 | 192.168.1.101 | Windows | worker 1 |
-| RTX 5060 | 192.168.1.154 | Linux | worker 2 |
+| RTX 3070 Laptop | <LAN_100_IP> | Windows | coordinator + worker 0 |
+| RTX 5060 | <LAN_101_IP> | Windows | worker 1 |
+| RTX 5060 | <LAN_154_IP> | Linux | worker 2 |
 
 Each worker ran a 16-step text segment (2 layers, width 256, context 64, batch 32) from
 its own one-step baseline and corpus, over the LAN dispatch server on port 18501 with a

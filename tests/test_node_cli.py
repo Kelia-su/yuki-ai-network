@@ -549,7 +549,7 @@ def test_lan_serve_requires_token_file_and_status_uses_it(tmp_path):
     token_file.write_text(token + "\n", encoding="ascii")
 
     refusals = [
-        ("--allow-lan", "--text-dispatch", "--host", "192.168.1.154"),
+        ("--allow-lan", "--text-dispatch", "--host", "10.0.0.9"),
         ("--lan-token-file", str(token_file), "--text-dispatch"),
         ("--allow-lan", "--text-dispatch", "--host", "0.0.0.0", "--lan-token-file", str(token_file)),
     ]

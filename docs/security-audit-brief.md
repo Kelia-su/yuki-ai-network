@@ -249,9 +249,9 @@ Key test files:
 
 | Node | Role | OS | Chain height |
 |------|------|-----|-------------|
-| VPS `117.55.237.77` | Coordinator + BFT proposer | Debian | ~2000+ |
-| LAN `192.168.1.154` | Validator | Debian 13 | synced |
-| LAN `192.168.1.101` | Validator | Windows 11 | synced |
+| VPS `<VPS_PUBLIC_IP>` | Coordinator + BFT proposer | Debian | ~2000+ |
+| LAN `<LAN_154_IP>` | Validator | Debian 13 | synced |
+| LAN `<LAN_101_IP>` | Validator | Windows 11 | synced |
 
 Network: `yuki-testnet`, `chain_id = 0x59554B01`.  
 Soak test started 2026-12-18, 7-day target ending 2026-12-25.

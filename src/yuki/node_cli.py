@@ -1352,7 +1352,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help=(
             "comma-separated list of host:port peers to poll for v5 block proposals "
-            "(e.g. '117.55.237.77:38025'). Only used when validators are configured "
+            "(e.g. '<VPS_PUBLIC_IP>:38025'). Only used when validators are configured "
             "and auto-block-interval is 0 (pure validator/follower mode)."
         ),
     )

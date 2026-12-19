@@ -186,7 +186,7 @@ the token proves the caller, and neither replaces the other.
 ## TLS was then run end to end over the LAN
 
 Unit tests prove the mechanism; this proves the deployment. A certificate for
-192.168.1.154 was generated on 154, the coordinator served HTTPS through it, and
+<LAN_154_IP> was generated on 154, the coordinator served HTTPS through it, and
 the miner trusted it with `--cafile`: **11 rounds accepted in 6.53 minutes**, no
 failure, with the intentional coordinator restarts still recovering.
 

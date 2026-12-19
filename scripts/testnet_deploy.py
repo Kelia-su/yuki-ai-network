@@ -17,7 +17,7 @@ Usage:
 
 The coordinator runs on 127.0.0.1:38025 on the VPS.
 Workers connect via the SSH relay: run testnet_ssh_relay.py on the
-relay host (192.168.1.103) to forward port 18765 → VPS 127.0.0.1:38025.
+relay host (<LAN_103_IP>) to forward port 18765 → VPS 127.0.0.1:38025.
 """
 from __future__ import annotations
 
@@ -494,10 +494,10 @@ def _start_worker(machine: str, ssh_worker, ssh_vps,
     print(f"    {n} files")
 
     # validate_endpoint requires loopback or RFC1918.
-    # Workers connect through the SSH relay (testnet_ssh_relay.py on 192.168.1.103)
+    # Workers connect through the SSH relay (testnet_ssh_relay.py on <LAN_103_IP>)
     # which forwards their requests to VPS 127.0.0.1:38025.
     # The miner --allow-lan flag and URL point at the relay's LAN address.
-    relay_host = os.environ.get("YUKI_RELAY_HOST", "192.168.1.103")
+    relay_host = os.environ.get("YUKI_RELAY_HOST", "<LAN_103_IP>")
     relay_port = int(os.environ.get("YUKI_RELAY_PORT", "18765"))
     lan_url = f"http://{relay_host}:{relay_port}"
 

@@ -3,7 +3,7 @@
 
 The coordinator's endpoint validator only accepts loopback or RFC1918
 IPv4, and the VPS has no RFC1918 address, so GPU workers can never point
-at it directly.  This relay runs on a LAN host (192.168.1.103), listens
+at it directly.  This relay runs on a LAN host (<LAN_103_IP>), listens
 on an RFC1918 interface and forwards every connection through an SSH
 direct-tcpip channel to the coordinator's loopback port on the VPS.
 

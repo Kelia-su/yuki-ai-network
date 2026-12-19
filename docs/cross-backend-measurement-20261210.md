@@ -3,7 +3,7 @@
 ## Setup
 
 - Coordinator/worker A: RTX 3070 Laptop, Windows
-- Worker B: RTX 5060, Windows (`192.168.1.101`)
+- Worker B: RTX 5060, Windows (`<LAN_101_IP>`)
 - Same `TextWorkAssignment`: `d_model=64`, `n_layer=1`, `n_head=4`,
   `batch=16`, `context=64`, fp32, 32 steps, seed `20261210`
 - Both workers executed on CUDA after `2e8bf41` (real device, no CPU

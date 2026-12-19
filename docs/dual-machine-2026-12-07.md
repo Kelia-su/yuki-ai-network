@@ -25,7 +25,7 @@ operator intervention.
 ## Shape of a round
 
 1. coordinator stopped, new task registered against the previous checkpoint
-2. coordinator started on 192.168.1.154:18472, miner reconnects
+2. coordinator started on <LAN_154_IP>:18472, miner reconnects
 3. miner trains 1024 steps, uploads result
 4. coordinator replays the segment and audits it
 5. window sealed, four blocks produced, reward confirmed
@@ -47,6 +47,7 @@ exposure, or anything about the deployment/inference pool. Those remain open.
 
 The driver lives outside the repository at
 D:\YukiRuntime\dual-2026-12-07\driver\run45.py; it drives 154 over SSH and the
-local miner, and writes un45c/summary.json. 154 holds /home/administrator/dual45c
+local miner, and writes 
+un45c/summary.json. 154 holds /home/administrator/dual45c
 which is listed for removal. The coordinator needs --allow-lan plus a token
 file; the miner needs llow_lan: true and the same token.

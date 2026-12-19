@@ -332,12 +332,12 @@ def test_mining_discovery_auth_and_accepted_job_exclusion(tmp_path, fixture):
 
 
 def test_lan_requires_opt_in_and_never_accepts_public_or_wildcard():
-    for url in ("http://0.0.0.0:8000", "http://8.8.8.8:8000", "http://user:pass@192.168.1.101:8000", "http://192.168.1.101:8000/else", "http://169.254.1.1:8000"):
+    for url in ("http://0.0.0.0:8000", "http://8.8.8.8:8000", "http://user:pass@192.168.1.5:8000", "http://192.168.1.5:8000/else", "http://169.254.1.1:8000"):
         with pytest.raises(ValueError):
             validate_endpoint(url, allow_lan=True)
     with pytest.raises(ValueError):
-        validate_endpoint("http://192.168.1.101:8000")
-    assert validate_endpoint("http://192.168.1.101:8000/", allow_lan=True) == "http://192.168.1.101:8000"
+        validate_endpoint("http://192.168.1.5:8000")
+    assert validate_endpoint("http://192.168.1.5:8000/", allow_lan=True) == "http://192.168.1.5:8000"
 
 
 def test_result_slots_refuse_excess_submitters_with_retryable_429(tmp_path, fixture):
@@ -514,7 +514,7 @@ def _status_of(url, headers=None, data=None):
 def test_default_server_stays_loopback_only_and_takes_no_token(tmp_path):
     node, coordinator = _bare_coordinator(tmp_path)
     try:
-        for host in ("192.168.1.154", "10.0.0.5", "0.0.0.0"):
+        for host in ("10.0.0.9", "10.0.0.5", "0.0.0.0"):
             with pytest.raises(ValueError):
                 make_server(coordinator, host=host)
         with pytest.raises(ValueError):
@@ -544,7 +544,7 @@ def test_lan_mode_refuses_to_start_without_a_valid_token(tmp_path):
 
 
 def test_explicit_lan_mode_binds_an_rfc1918_address_and_warns(tmp_path, monkeypatch, capsys):
-    # The test host does not own 192.168.1.154; record the bind instead of opening it.
+    # The test host does not own 10.0.0.9; record the bind instead of opening it.
     import yuki.text_dispatch as module
 
     class RecordingServer:
@@ -556,9 +556,9 @@ def test_explicit_lan_mode_binds_an_rfc1918_address_and_warns(tmp_path, monkeypa
     monkeypatch.setattr(module, "ThreadingHTTPServer", RecordingServer)
     node, coordinator = _bare_coordinator(tmp_path)
     try:
-        server = make_server(coordinator, host="192.168.1.154", port=18333,
+        server = make_server(coordinator, host="10.0.0.9", port=18333,
                              allow_lan=True, lan_token=LAN_TOKEN)
-        assert server.server_address == ("192.168.1.154", 18333)
+        assert server.server_address == ("10.0.0.9", 18333)
         assert server.lan_token == LAN_TOKEN
         warning = capsys.readouterr().err
         assert "plaintext HTTP" in warning and "trusted" in warning
