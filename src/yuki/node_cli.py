@@ -716,7 +716,7 @@ def _v5_proposer_loop(node: NativeNode, state, interval: float,
                     sort_keys=True), file=sys.stderr, flush=True)
                 continue
             try:
-                height, block_hash = node.v5_proposal_hash()
+                height, block_hash, proposal_pin = node.v5_proposal_hash()
             except Exception as exc:
                 # Draft/rollback failure must not stall block production.
                 block = node.produce_block()
@@ -761,7 +761,19 @@ def _v5_proposer_loop(node: NativeNode, state, interval: float,
                     "block_hash": block_hash,
                     "votes": precommits,
                 }
-                block = node.produce_block(commit_cert=cert)
+                try:
+                    block = node.produce_block(commit_cert=cert,
+                                               pin=proposal_pin)
+                except Exception as exc:
+                    # Content drifted between proposal and production (a new
+                    # transaction or reward landed).  The certificate is now
+                    # unusable: validators signed the old hash.  Drop the
+                    # round; the next interval re-proposes with fresh content.
+                    print(json.dumps(
+                        {"event": "v5-round-drop", "height": height,
+                         "reason": str(exc)},
+                        sort_keys=True), file=sys.stderr, flush=True)
+                    continue
                 mode = "v5-quorum"
             else:
                 # Timeout: not enough votes. In mainnet this must retry the

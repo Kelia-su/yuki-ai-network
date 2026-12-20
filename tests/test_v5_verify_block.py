@@ -121,12 +121,9 @@ def test_v5_produce_and_verify(tmp_path: Path):
 
     node = _open_node(tmp_path / "node.db", proposer_key, hexes)
     try:
-        # Step 1: placeholder-cert production reveals the proposal hash.
-        draft = node.produce_block(commit_cert=dict(_PLACEHOLDER_CERT))
-        proposal_hash = draft["hash"]
-        height = draft["height"]
+        # Step 1: v5_proposal_hash() reveals the hash and content snapshot.
+        height, proposal_hash, pin = node.v5_proposal_hash()
         assert height == 1
-        assert draft["version"] == NATIVE_BLOCK_VERSION_V5
 
         # Step 2: build the real certificate signing that hash.
         cert = _build_cert(proposal_hash, height, CHAIN_ID, keys, validator_ids)
@@ -145,9 +142,8 @@ def test_v5_produce_and_verify(tmp_path: Path):
                                 validator_public_keys=vset), \
             "pre-flight cert check failed"
 
-        # Step 3: roll back the draft and produce the final v5 block.
-        node.rollback_to(0)
-        v5_block = node.produce_block(commit_cert=cert)
+        # Step 3: produce the final v5 block pinning to the proposal snapshot.
+        v5_block = node.produce_block(commit_cert=cert, pin=pin)
     finally:
         node.store.close()
 
@@ -180,13 +176,9 @@ def test_v5_tampered_cert_rejected(tmp_path: Path):
 
     node = _open_node(tmp_path / "node.db", proposer_key, hexes)
     try:
-        draft = node.produce_block(commit_cert=dict(_PLACEHOLDER_CERT))
-        proposal_hash = draft["hash"]
-        height = draft["height"]
-
+        height, proposal_hash, pin = node.v5_proposal_hash()
         cert = _build_cert(proposal_hash, height, CHAIN_ID, keys, validator_ids)
-        node.rollback_to(0)
-        v5_block = node.produce_block(commit_cert=cert)
+        v5_block = node.produce_block(commit_cert=cert, pin=pin)
     finally:
         node.store.close()
 
@@ -216,5 +208,51 @@ def test_v5_wrong_proposer_rejected(tmp_path: Path):
     try:
         with pytest.raises(BlockValidationError, match="validator set"):
             node.produce_block(commit_cert=dict(_PLACEHOLDER_CERT))
+    finally:
+        node.store.close()
+
+
+def test_v5_pin_mismatch_rejected(tmp_path: Path):
+    """produce_block with a pin that doesn't match current content is refused.
+
+    This guards the TOCTOU window between v5_proposal_hash() and
+    produce_block(): a new transaction arriving after the proposal means the
+    real block hash would differ from what validators signed.
+    """
+    keys, hexes = _make_cluster(3)
+    proposer_key = keys[1]
+    validator_ids = [validator_id(k.public_key) for k in keys]
+
+    node = _open_node(tmp_path / "node.db", proposer_key, hexes)
+    try:
+        height, proposal_hash, pin = node.v5_proposal_hash()
+        cert = _build_cert(proposal_hash, height, CHAIN_ID, keys, validator_ids)
+
+        # Forge a pin that claims different txids — simulates content drift.
+        bad_pin = {**pin, "txids": ["ab" * 32]}
+        with pytest.raises(BlockValidationError, match="pin mismatch"):
+            node.produce_block(commit_cert=cert, pin=bad_pin)
+    finally:
+        node.store.close()
+
+
+def test_v5_cert_hash_mismatch_rejected(tmp_path: Path):
+    """produce_block refuses if cert.block_hash doesn't match assembled block.
+
+    This is the fail-closed layer: even without a pin, assembling a block
+    whose hash differs from what the certificate claims is refused.
+    """
+    keys, hexes = _make_cluster(3)
+    proposer_key = keys[1]
+    validator_ids = [validator_id(k.public_key) for k in keys]
+
+    node = _open_node(tmp_path / "node.db", proposer_key, hexes)
+    try:
+        height, proposal_hash, pin = node.v5_proposal_hash()
+        # Build a cert that signs a *wrong* (all-zeros) block hash.
+        bad_hash = "00" * 32
+        cert = _build_cert(bad_hash, height, CHAIN_ID, keys, validator_ids)
+        with pytest.raises(BlockValidationError, match="block_hash mismatch"):
+            node.produce_block(commit_cert=cert, pin=pin)
     finally:
         node.store.close()

@@ -1092,6 +1092,7 @@ class NativeNode:
         reward_ids: list[int],
         reward_refs: list[str] | None = None,
         commit_cert: dict | None = None,
+        _draft: bool = False,
     ) -> NativeBlock:
         registry_json = canonical.canonical_json(registry.export_state()).decode("utf-8")
         ledger_root = native_state.ledger_root_hex(conn)
@@ -1127,7 +1128,12 @@ class NativeNode:
                     "commit_cert requires the local key to be in the validator set")
             proposer = self.producer_public
             cert_json = json.dumps(commit_cert, sort_keys=True)
-            unsigned = NativeBlock(
+            # Fail-closed: the certificate commits validators to a specific
+            # block hash.  If the assembled block's own hash differs (content
+            # drifted between proposal and production), refuse to write rather
+            # than store a block whose stored certificate contradicts it.
+            cert_block_hash = str(commit_cert.get("block_hash", ""))
+            unsigned_probe = NativeBlock(
                 height=height,
                 previous_hash=previous_hash,
                 state_root=_state_root(registry_json),
@@ -1143,6 +1149,13 @@ class NativeNode:
                 app_hash=app_hash,
                 commit_cert_json=cert_json,
             )
+            if not _draft and cert_block_hash and unsigned_probe.hash != cert_block_hash:
+                raise BlockValidationError(
+                    f"v5 block {height} certificate block_hash mismatch: "
+                    f"assembled hash {unsigned_probe.hash[:16]}… != cert "
+                    f"{cert_block_hash[:16]}…; refusing to commit")
+            # unsigned_probe already has the correct fields; reuse it.
+            unsigned = unsigned_probe
             signature = self.producer_key.sign(
                 unsigned.signing_message(), ctx=DOMAIN_NATIVE_BLOCK_SIGN_V5
             )
@@ -4841,7 +4854,8 @@ class NativeNode:
     # -- blocks and rollback ----------------------------------------------
 
     def produce_block(self, *, commit_cert: dict | None = None,
-                      _draft: bool = False) -> dict:
+                      _draft: bool = False,
+                      pin: dict | None = None) -> dict:
         """Confirm eligible rewards and append one signed native block.
 
         Without ``commit_cert`` a v4 single-producer block is written.  With a
@@ -4852,6 +4866,16 @@ class NativeNode:
 
         With ``_draft=True`` every mutation is rolled back, so callers can
         compute the deterministic next-block hash without committing it.
+
+        ``pin`` is an optional snapshot dict ``{"txids": [...], "reward_ids":
+        [...]}`` returned by ``v5_proposal_hash()``.  When supplied the
+        assembler must produce exactly those txids and reward_ids; if any new
+        transaction or reward has arrived since the proposal was drafted the
+        block is not written and ``BlockValidationError`` is raised.  This
+        closes the TOCTOU window between ``v5_proposal_hash`` and
+        ``produce_block(commit_cert=cert)``: validators signed a specific block
+        content hash and the proposer guarantees that hash matches the final
+        block.
         """
         if commit_cert is not None:
             if self.producer_key is None:
@@ -4979,6 +5003,24 @@ class NativeNode:
                     (height, int(payout["id"])),
                 )
             reward_ids = [int(row["id"]) for row in due]
+            # TOCTOU guard: when a proposal pin is supplied (v5 path) the
+            # assembled content must be exactly what validators signed.  A new
+            # transaction or a reward that became due after the proposal was
+            # drafted changes the block hash; refuse to write so the round
+            # retries with a fresh proposal instead of storing a block whose
+            # certificate block_hash does not match its own hash.
+            if pin is not None:
+                pinned_txids = [str(t) for t in pin.get("txids", [])]
+                pinned_reward_ids = [int(r) for r in pin.get("reward_ids", [])]
+                if (txids != pinned_txids
+                        or reward_ids != pinned_reward_ids):
+                    raise BlockValidationError(
+                        f"v5 proposal pin mismatch at height {height}: block "
+                        f"content changed since the proposal was drafted "
+                        f"(txids {len(txids)} vs pinned {len(pinned_txids)}, "
+                        f"reward_ids {len(reward_ids)} vs pinned "
+                        f"{len(pinned_reward_ids)}); refusing to produce a "
+                        f"block whose certificate hash would diverge")
             reward_refs = compute_reward_refs(conn, reward_ids)
             block = self._write_block(
                 conn,
@@ -4989,6 +5031,7 @@ class NativeNode:
                 reward_ids=reward_ids,
                 reward_refs=reward_refs,
                 commit_cert=commit_cert,
+                _draft=_draft,
             )
             return block.to_dict()
 
@@ -5000,16 +5043,21 @@ class NativeNode:
     }
 
     def v5_proposal_hash(self) -> tuple:
-        """Return (height, block_hash) for the next v5 block without committing.
+        """Return (height, block_hash, snapshot) for the next v5 block.
 
-        Uses produce_block(_draft=True) to run the full block-assembly path
-        inside a transaction that is always rolled back.  The cert is excluded
-        from NativeBlock.payload(), so the hash is stable regardless of which
-        cert the proposer ultimately attaches.
+        Runs produce_block(_draft=True) so the full block-assembly path
+        executes inside a rolled-back transaction. Returns the content hash
+        validators must sign plus a snapshot dict the proposer passes back
+        to produce_block(pin=snapshot) to guarantee the final block is
+        bitwise-identical to what was voted on.
         """
         draft = self.produce_block(
             commit_cert=dict(self._V5_PLACEHOLDER_CERT), _draft=True)
-        return int(draft["height"]), str(draft["hash"])
+        snapshot = {
+            "txids": draft["txids"],
+            "reward_ids": draft["reward_ids"],
+        }
+        return int(draft["height"]), str(draft["hash"]), snapshot
 
     def rollback_to(self, height: int) -> dict:
         """Restore a prior canonical snapshot and revert dependent activity.
