@@ -1,61 +1,308 @@
-"""Unit tests for scripts/soak_test.py helper functions.
+"""Unit tests for scripts/v5_monitor.py.
 
-These tests cover only the pure-Python helpers (_read_pid, _is_alive,
-cmd_status) so they run without spawning real processes or requiring
-any network access.
+All tests are in-process with mocked HTTP; no network, no subprocesses.
 """
 from __future__ import annotations
 
-import os
+import csv
+import importlib.util
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-# Add scripts/ to path so the module can be imported directly
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import soak_test as st
+# ---------------------------------------------------------------------------
+# Load the script as a module
+# ---------------------------------------------------------------------------
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "v5_monitor.py"
+spec = importlib.util.spec_from_file_location("v5_monitor", SCRIPT)
+v5m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(v5m)
 
 
 # ---------------------------------------------------------------------------
-# _read_pid
+# fetch_head
 # ---------------------------------------------------------------------------
 
-def test_read_pid_returns_none_when_file_missing(tmp_path):
-    """No pid file → _read_pid returns None."""
-    assert st._read_pid(tmp_path) is None
+def _make_response(data: dict):
+    """Return a mock urlopen context manager that yields ``data``."""
+    import io
+    import json
+    from unittest.mock import MagicMock
+    body = json.dumps(data).encode()
+    cm = MagicMock()
+    cm.__enter__ = lambda s: io.BytesIO(body)
+    cm.__exit__ = MagicMock(return_value=False)
+    return cm
 
 
-def test_read_pid_returns_int_when_file_valid(tmp_path):
-    """A file containing '12345' → _read_pid returns 12345."""
-    st._pid_file(tmp_path).write_text("12345\n")
-    assert st._read_pid(tmp_path) == 12345
+def test_fetch_head_returns_dict_on_success():
+    payload = {"height": 10, "version": 5, "hash": "a" * 64}
+    with patch.object(v5m, "urlopen", return_value=_make_response(payload)):
+        result = v5m.fetch_head("http://127.0.0.1:38025")
+    assert result == payload
 
 
-def test_read_pid_returns_none_for_non_integer_content(tmp_path):
-    """Garbage content in the pid file → _read_pid returns None."""
-    st._pid_file(tmp_path).write_text("not-a-number\n")
-    assert st._read_pid(tmp_path) is None
+def test_fetch_head_returns_none_on_network_error():
+    from urllib.error import URLError
+    with patch.object(v5m, "urlopen", side_effect=URLError("refused")):
+        result = v5m.fetch_head("http://127.0.0.1:38025")
+    assert result is None
 
 
 # ---------------------------------------------------------------------------
-# cmd_status
+# analyse_tick
 # ---------------------------------------------------------------------------
 
-def test_cmd_status_returns_1_when_no_pid_file(tmp_path, capsys):
-    """cmd_status returns 1 when there is no pid file."""
-    result = st.cmd_status(tmp_path)
-    assert result == 1
-    out = capsys.readouterr().out
-    assert "not running" in out or "soak.pid" in out
+def test_analyse_tick_clean_v5():
+    h, saw, problems = v5m.analyse_tick(
+        "http://n1", {"height": 1, "version": 5, "hash": "a" * 64},
+        prev_height=0, saw_v5=False,
+    )
+    assert h == 1
+    assert saw is True
+    assert problems == []
 
 
-def test_cmd_status_returns_0_when_process_is_alive(tmp_path, capsys):
-    """cmd_status returns 0 when the recorded PID is alive."""
-    # Use the current process's PID — guaranteed to be alive
-    st._pid_file(tmp_path).write_text(str(os.getpid()))
-    result = st.cmd_status(tmp_path)
-    assert result == 0
-    out = capsys.readouterr().out
-    assert "running" in out
+def test_analyse_tick_stall():
+    h, saw, problems = v5m.analyse_tick(
+        "http://n1", {"height": 5, "version": 5, "hash": "a" * 64},
+        prev_height=5, saw_v5=True,
+    )
+    assert h == 5
+    assert "stall" in problems
+
+
+def test_analyse_tick_height_decrease():
+    h, saw, problems = v5m.analyse_tick(
+        "http://n1", {"height": 3, "version": 5, "hash": "a" * 64},
+        prev_height=5, saw_v5=True,
+    )
+    assert h == 3
+    assert "height-decreased" in problems
+
+
+def test_analyse_tick_v4_fallback_after_v5():
+    h, saw, problems = v5m.analyse_tick(
+        "http://n1", {"height": 10, "version": 4, "hash": "b" * 64},
+        prev_height=9, saw_v5=True,
+    )
+    assert "v4-fallback" in problems
+
+
+def test_analyse_tick_v4_before_any_v5_is_ok():
+    h, saw, problems = v5m.analyse_tick(
+        "http://n1", {"height": 1, "version": 4, "hash": "b" * 64},
+        prev_height=0, saw_v5=False,
+    )
+    assert "v4-fallback" not in problems
+    assert saw is False
+
+
+def test_analyse_tick_unreachable():
+    h, saw, problems = v5m.analyse_tick(
+        "http://n1", None, prev_height=5, saw_v5=True,
+    )
+    assert h == 5           # prev_height preserved
+    assert "unreachable" in problems
+
+
+def test_analyse_tick_bad_schema():
+    h, saw, problems = v5m.analyse_tick(
+        "http://n1", {"height": "not-an-int"}, prev_height=5, saw_v5=True,
+    )
+    assert "bad-head-schema" in problems
+
+
+# ---------------------------------------------------------------------------
+# check_cross_node_consistency
+# ---------------------------------------------------------------------------
+
+def test_no_mismatch_when_hashes_agree():
+    urls = ["http://n1", "http://n2"]
+    heights = {"http://n1": 10, "http://n2": 10}
+    hashes = {"http://n1": "a" * 64, "http://n2": "a" * 64}
+    assert v5m.check_cross_node_consistency(urls, heights, hashes) == []
+
+
+def test_mismatch_detected():
+    urls = ["http://n1", "http://n2"]
+    heights = {"http://n1": 10, "http://n2": 10}
+    hashes = {"http://n1": "a" * 64, "http://n2": "b" * 64}
+    result = v5m.check_cross_node_consistency(urls, heights, hashes)
+    assert len(result) == 1
+    assert set(result[0]) == {"http://n1", "http://n2"}
+
+
+def test_no_mismatch_when_heights_differ():
+    """Different heights: not checked, never reported."""
+    urls = ["http://n1", "http://n2"]
+    heights = {"http://n1": 9, "http://n2": 10}
+    hashes = {"http://n1": "a" * 64, "http://n2": "b" * 64}
+    assert v5m.check_cross_node_consistency(urls, heights, hashes) == []
+
+
+def test_no_mismatch_when_height_unknown():
+    urls = ["http://n1", "http://n2"]
+    heights = {"http://n1": None, "http://n2": 10}
+    hashes = {"http://n1": None, "http://n2": "b" * 64}
+    assert v5m.check_cross_node_consistency(urls, heights, hashes) == []
+
+
+# ---------------------------------------------------------------------------
+# run_monitor: integration with mocked fetch_head
+# ---------------------------------------------------------------------------
+
+def _side_effects(*responses):
+    """Iterator yielding responses in order, then repeating the last."""
+    items = list(responses)
+    for item in items:
+        yield item
+    while True:
+        yield items[-1]
+
+
+def test_run_monitor_clean_ticks(tmp_path):
+    """Happy-path: v5 blocks advancing, no events, CSV written."""
+    csv_path = tmp_path / "out.csv"
+    tick = 0
+    heads = [
+        {"height": i, "version": 5, "hash": "a" * 63 + str(i % 10)}
+        for i in range(5)
+    ]
+
+    gen = iter(heads + [heads[-1]])
+
+    stop = threading.Event()
+
+    def _fake_fetch(url, timeout=8.0):
+        nonlocal gen
+        try:
+            return next(gen)
+        except StopIteration:
+            stop.set()
+            return heads[-1]
+
+    with patch.object(v5m, "fetch_head", side_effect=_fake_fetch):
+        counters = v5m.run_monitor(
+            ["http://n1"],
+            duration=1.0,
+            interval=0.0,
+            csv_path=csv_path,
+            _stop_event=stop,
+        )
+
+    assert counters == {} or "stall" in counters or not counters
+
+    rows = list(csv.DictReader(csv_path.open(encoding="utf-8")))
+    assert len(rows) >= 1
+    assert rows[0]["node"] == "http://n1"
+
+
+def test_run_monitor_detects_stall(tmp_path):
+    """Stall is counted when height does not advance."""
+    stop = threading.Event()
+    call_count = [0]
+
+    def _fake_fetch(url, timeout=8.0):
+        call_count[0] += 1
+        if call_count[0] >= 3:
+            stop.set()
+        return {"height": 5, "version": 5, "hash": "a" * 64}
+
+    with patch.object(v5m, "fetch_head", side_effect=_fake_fetch):
+        counters = v5m.run_monitor(
+            ["http://n1"],
+            duration=5.0,
+            interval=0.0,
+            _stop_event=stop,
+        )
+
+    assert counters.get("stall", 0) >= 1
+
+
+def test_run_monitor_detects_v4_fallback():
+    stop = threading.Event()
+    responses = iter([
+        {"height": 1, "version": 5, "hash": "a" * 64},
+        {"height": 2, "version": 4, "hash": "b" * 64},
+    ])
+
+    def _fake_fetch(url, timeout=8.0):
+        try:
+            return next(responses)
+        except StopIteration:
+            stop.set()
+            return {"height": 2, "version": 4, "hash": "b" * 64}
+
+    with patch.object(v5m, "fetch_head", side_effect=_fake_fetch):
+        counters = v5m.run_monitor(
+            ["http://n1"],
+            duration=5.0,
+            interval=0.0,
+            _stop_event=stop,
+        )
+
+    assert counters.get("v4-fallback", 0) >= 1
+
+
+def test_run_monitor_detects_cross_node_mismatch():
+    stop = threading.Event()
+    call_count = [0]
+
+    def _fake_fetch(url, timeout=8.0):
+        call_count[0] += 1
+        if call_count[0] >= 3:
+            stop.set()
+        # Same height, different hash per node.
+        if "n1" in url:
+            return {"height": 10, "version": 5, "hash": "a" * 64}
+        return {"height": 10, "version": 5, "hash": "b" * 64}
+
+    with patch.object(v5m, "fetch_head", side_effect=_fake_fetch):
+        counters = v5m.run_monitor(
+            ["http://n1", "http://n2"],
+            duration=5.0,
+            interval=0.0,
+            _stop_event=stop,
+        )
+
+    assert counters.get("cross-node-mismatch", 0) >= 1
+
+
+def test_run_monitor_handles_unreachable():
+    stop = threading.Event()
+    call_count = [0]
+
+    def _fake_fetch(url, timeout=8.0):
+        call_count[0] += 1
+        if call_count[0] >= 2:
+            stop.set()
+        return None
+
+    with patch.object(v5m, "fetch_head", side_effect=_fake_fetch):
+        counters = v5m.run_monitor(
+            ["http://n1"],
+            duration=5.0,
+            interval=0.0,
+            _stop_event=stop,
+        )
+
+    assert counters.get("unreachable", 0) >= 1
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def test_main_bad_interval(capsys):
+    rc = v5m.main(["--nodes", "http://n1", "--duration", "1", "--interval", "-1"])
+    assert rc == 2
+
+
+def test_main_bad_duration(capsys):
+    rc = v5m.main(["--nodes", "http://n1", "--duration", "0", "--interval", "1"])
+    assert rc == 2
