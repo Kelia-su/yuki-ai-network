@@ -147,7 +147,8 @@ def _post_commit(url, wallet, assignment_digest, checkpoint_sha, evidence_sha,
                  delta_commitment=None):
     stamp = int(time.time())
     signature = wallet.key_pair().sign(
-        commitment_message(assignment_digest, checkpoint_sha, evidence_sha, stamp),
+        commitment_message(assignment_digest, checkpoint_sha, evidence_sha, stamp,
+                           delta_commitment=delta_commitment or ""),
         ctx=COMMIT_CONTEXT,
     )
     body = {

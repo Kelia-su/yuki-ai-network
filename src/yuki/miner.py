@@ -1382,11 +1382,73 @@ def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
             f"got {actual_digest[:16]}… expected {expected_digest[:16]}…"
         )
 
-    # 3. Fetch task descriptor
-    task_resp = _signed_get("/text-task/" + assignment_digest)
+    # Decode the worker checkpoint from the payload.  audit_worker_result
+    # requires result_checkpoint_path; a missing checkpoint_b64 means the
+    # coordinator cannot support this peer-audit flow.
+    if "checkpoint_b64" not in payload_resp:
+        checkpoint_error = payload_resp.get("checkpoint_error", "field absent")
+        raise ProtocolError(
+            f"audit payload missing worker checkpoint: {checkpoint_error}")
+    checkpoint_bytes_audit = _b64.b64decode(payload_resp["checkpoint_b64"],
+                                            validate=True)
+    expected_cp_sha = str(payload_resp.get("checkpoint_sha256", ""))
+    actual_cp_sha = _hl.sha256(checkpoint_bytes_audit).hexdigest()
+    if expected_cp_sha and actual_cp_sha != expected_cp_sha:
+        raise ProtocolError(
+            f"audit-payload checkpoint digest mismatch: "
+            f"got {actual_cp_sha[:16]}… expected {expected_cp_sha[:16]}…")
+
+    def _signed_audit_read_json(path):
+        """GET with AUDIT_READ_CONTEXT headers; returns parsed JSON."""
+        stamp = int(time.time())
+        sig = wallet.key_pair(key_version).sign(
+            dispatcher.audit_read_message(path, wallet.address(), stamp, work_id),
+            ctx=dispatcher.AUDIT_READ_CONTEXT)
+        hdrs = {
+            "X-Yuki-Account": wallet.address().hex(),
+            "X-Yuki-Time": str(stamp),
+            "X-Yuki-Signature": sig.to_bytes().hex(),
+            "X-Yuki-Audit-Work": work_id,
+        }
+        if lan_token is not None:
+            tok_hdr = getattr(dispatcher, "LAN_TOKEN_HEADER", None)
+            if tok_hdr:
+                hdrs[tok_hdr] = lan_token
+        req = Request(base + path, headers=hdrs, method="GET")
+        with urlopen(req, timeout=timeout, context=tls_context) as resp:
+            data = resp.read(AUDIT_PAYLOAD_BODY_CAP + 1)
+        if len(data) > AUDIT_PAYLOAD_BODY_CAP:
+            raise ProtocolError("audit task response body exceeds limit")
+        return json.loads(data)
+
+    def _signed_audit_read_raw(path):
+        """GET with AUDIT_READ_CONTEXT headers; returns raw bytes."""
+        stamp = int(time.time())
+        sig = wallet.key_pair(key_version).sign(
+            dispatcher.audit_read_message(path, wallet.address(), stamp, work_id),
+            ctx=dispatcher.AUDIT_READ_CONTEXT)
+        hdrs = {
+            "X-Yuki-Account": wallet.address().hex(),
+            "X-Yuki-Time": str(stamp),
+            "X-Yuki-Signature": sig.to_bytes().hex(),
+            "X-Yuki-Audit-Work": work_id,
+        }
+        if lan_token is not None:
+            tok_hdr = getattr(dispatcher, "LAN_TOKEN_HEADER", None)
+            if tok_hdr:
+                hdrs[tok_hdr] = lan_token
+        req2 = Request(base + path, headers=hdrs, method="GET")
+        with urlopen(req2, timeout=timeout, context=tls_context) as resp:
+            raw = resp.read(MAX_RESULT_REQUEST_BYTES + 1)
+        if len(raw) > MAX_RESULT_REQUEST_BYTES:
+            raise ProtocolError("input file exceeds size limit")
+        return raw
+
+    # 3. Fetch task descriptor using peer-audit signed read headers
+    task_resp = _signed_audit_read_json("/text-task/" + assignment_digest)
     assignment = dispatcher.assignment_from_dict(task_resp["assignment"])
 
-    # 4. Download baseline and corpus
+    # 4. Download baseline and corpus using peer-audit signed read headers
     work_dir = Path(work_dir) / ("peer-audit-" + work_id)
     work_dir.mkdir(parents=True, exist_ok=True)
     baseline_path = work_dir / "baseline.pt"
@@ -1396,26 +1458,12 @@ def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
         (assignment.corpus_sha256, corpus_path),
     ):
         if not path.exists():
-            # text-input returns raw bytes, not JSON — fetch with raw response
-            stamp = int(time.time())
-            sig = wallet.key_pair(key_version).sign(
-                dispatcher.mining_message("/text-input/" + sha, wallet.address(), stamp),
-                ctx=dispatcher.MINING_CONTEXT)
-            hdrs = {
-                "X-Yuki-Account": wallet.address().hex(),
-                "X-Yuki-Time": str(stamp),
-                "X-Yuki-Signature": sig.to_bytes().hex(),
-            }
-            if lan_token is not None:
-                tok_hdr = getattr(dispatcher, "LAN_TOKEN_HEADER", None)
-                if tok_hdr:
-                    hdrs[tok_hdr] = lan_token
-            req2 = Request(base + "/text-input/" + sha, headers=hdrs, method="GET")
-            with urlopen(req2, timeout=timeout, context=tls_context) as resp:
-                raw = resp.read(MAX_RESULT_REQUEST_BYTES + 1)
-            if len(raw) > MAX_RESULT_REQUEST_BYTES:
-                raise ProtocolError("input file exceeds size limit")
+            raw = _signed_audit_read_raw("/text-input/" + sha)
             dispatcher.atomic_blob(path, raw)
+
+    # Write the worker checkpoint so audit_worker_result can verify it
+    checkpoint_path_audit = work_dir / "worker-checkpoint.pt"
+    dispatcher.atomic_blob(checkpoint_path_audit, checkpoint_bytes_audit)
 
     # 5. Run replay using text_work
     from . import text_work as _tw
@@ -1428,6 +1476,7 @@ def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
         baseline_path=baseline_path,
         corpus_path=corpus_path,
         auditor_dir=auditor_dir,
+        result_checkpoint_path=checkpoint_path_audit,
         referee=True,
     )
 

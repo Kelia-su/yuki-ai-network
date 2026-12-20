@@ -15,6 +15,8 @@ transport-level authorization binding.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import threading
 import time
@@ -29,6 +31,7 @@ from yuki import SIGNATURE_SUITE, canonical
 from yuki.accounts import registration_message
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.crypto.wallet import Wallet
+from yuki.miner import ProtocolError, audit_once
 from yuki.native_node import NativeNode
 from yuki.text_dispatch import TextCoordinator, make_server
 from yuki.text_protocol import AUDIT_VERDICT_CONTEXT, audit_verdict_message

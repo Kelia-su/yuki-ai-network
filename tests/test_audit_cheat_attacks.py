@@ -39,6 +39,7 @@ from yuki import text_lm, text_work
 from yuki.text_work import (
     TextWorkAssignment,
     TextWorkAudit,
+    TextWorkerResult,
     audit_worker_result,
     encode_evidence,
     parse_evidence,
@@ -134,6 +135,7 @@ def _forge_checkpoint_and_evidence(
     tampered_delta: dict[str, np.ndarray],
     *,
     honest_optimizer_state: dict | None = None,
+    honest_result: TextWorkerResult | None = None,
 ) -> tuple[Path, bytes]:
     """Build a self-consistent (checkpoint, evidence) pair for a tampered delta.
 
@@ -183,11 +185,25 @@ def _forge_checkpoint_and_evidence(
     )
     ckpt_sha = text_lm.checkpoint_sha256(ckpt_path)
 
+    # Claim the honest run's losses and step Merkle root: the audit path now
+    # verifies both against its own replay, so a forgery must at least match
+    # the honest per-step trace to reach the optimizer/delta gates the tests
+    # below target.
+    if honest_result is not None:
+        forged_losses = [float(v) for v in honest_result.losses]
+        merkle_root_bytes = (
+            bytes.fromhex(honest_result.step_merkle_root)
+            if honest_result.step_merkle_root else None)
+    else:
+        forged_losses = [1.0] * assignment.steps
+        merkle_root_bytes = None
+
     evidence = encode_evidence(
         assignment,
         delta=tampered_delta,
         result_checkpoint_sha256=ckpt_sha,
-        losses=[1.0] * assignment.steps,
+        losses=forged_losses,
+        step_merkle_root=merkle_root_bytes,
     )
     return ckpt_path, evidence
 
@@ -277,6 +293,7 @@ def _run_attack(
     ckpt_path, evidence = _forge_checkpoint_and_evidence(
         assignment, baseline_path, corpus, work_dir, tampered_delta,
         honest_optimizer_state=honest_opt,
+        honest_result=cheat_fixture["honest"],
     )
 
     if referee:
@@ -471,7 +488,8 @@ def test_attack_a5_wrong_steps(cheat_fixture, tmp_path):
     # Forge full evidence with half delta + half checkpoint
     work_dir = root / "a5_forged"
     ckpt_path, evidence = _forge_checkpoint_and_evidence(
-        assignment, baseline_path, corpus, work_dir, half_delta
+        assignment, baseline_path, corpus, work_dir, half_delta,
+        honest_result=cheat_fixture["honest"],
     )
     # The forged checkpoint has step=end_step but model=baseline+half_delta
     # So the replay comparison will catch the mismatch.
@@ -510,7 +528,8 @@ def test_attack_a6_optimizer_skip(cheat_fixture, tmp_path):
     honest_delta = _get_honest_delta(cheat_fixture)
     work_dir = root / "a6_opt_skip"
     ckpt_path, evidence = _forge_checkpoint_and_evidence(
-        assignment, baseline_path, corpus, work_dir, honest_delta
+        assignment, baseline_path, corpus, work_dir, honest_delta,
+        honest_result=cheat_fixture["honest"],
     )
 
     result = audit_worker_result(
@@ -612,6 +631,7 @@ def test_bonus_fp16_vs_referee_tolerances(cheat_fixture):
     ckpt_path, evidence = _forge_checkpoint_and_evidence(
         assignment, baseline_path, corpus, work_dir, fp16_delta,
         honest_optimizer_state=honest_opt,
+        honest_result=cheat_fixture["honest"],
     )
 
     # With _reject_fp16_quantised in parse_evidence, audit_worker_result

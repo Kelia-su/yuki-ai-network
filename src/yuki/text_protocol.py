@@ -15,6 +15,7 @@ COMMIT_CONTEXT = b"YUKI/v1/text-commit"
 PROMOTE_CONTEXT = b"YUKI/v1/promote-pending"
 CHALLENGE_CONTEXT = b"yuki-challenge-v1"
 AUDIT_VERDICT_CONTEXT = b"YUKI/v1/text-audit-verdict"
+AUDIT_READ_CONTEXT = b"YUKI/v1/text-audit-read"
 CHALLENGE_WINDOW_BLOCKS = 2
 LAN_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -48,11 +49,19 @@ def mining_message(path, account, timestamp):
 
 
 def commitment_message(assignment_digest: str, checkpoint_sha256: str,
-                       evidence_sha256: str, timestamp: int) -> bytes:
+                       evidence_sha256: str, timestamp: int,
+                       delta_commitment: str = "") -> bytes:
+    """Bind the commit signature to the delta commitment when commit-reveal is on.
+
+    ``delta_commitment`` defaults to the empty string so legacy commits (no
+    delta commitment) keep signing a deterministic message; the server and the
+    worker both pass the same value, so signatures still verify.
+    """
     return canonical.tagged(COMMIT_CONTEXT, canonical.canonical_json({
         "path": "/text-commit", "assignment_digest": assignment_digest,
         "checkpoint_sha256": checkpoint_sha256,
-        "evidence_sha256": evidence_sha256, "timestamp": int(timestamp)}))
+        "evidence_sha256": evidence_sha256, "timestamp": int(timestamp),
+        "delta_commitment": str(delta_commitment)}))
 
 
 def promote_message(timestamp: int) -> bytes:
@@ -85,6 +94,18 @@ def audit_verdict_message(work_id, passed, timestamp, assignment_digest=""):
         "path": "/text-audit-verdict", "work_id": str(work_id),
         "passed": bool(passed), "timestamp": int(timestamp),
         "assignment_digest": str(assignment_digest)}))
+
+
+def audit_read_message(path, account, timestamp, work_id):
+    """Bind a peer-auditor's read request to the exact work being audited.
+
+    The signed message covers the request path, the auditor's account, the
+    timestamp and the work_id, so a captured authorization header cannot be
+    replayed against a different path or a different work.
+    """
+    return canonical.tagged(AUDIT_READ_CONTEXT, canonical.canonical_json({
+        "path": path, "account": bytes(account).hex(),
+        "timestamp": int(timestamp), "work_id": str(work_id)}))
 
 
 def validate_endpoint(url, allow_lan=False):

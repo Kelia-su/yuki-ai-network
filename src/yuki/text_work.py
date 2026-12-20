@@ -1237,6 +1237,56 @@ def audit_worker_result(
             atol=atol,
         )
 
+    # Verify evidence losses against replayed losses.  Missing or mismatched
+    # losses indicate either a dishonest evidence header or a non-deterministic
+    # replay; both fail the audit.
+    # _AUDIT_LOSS_TOL is the strictest tolerable floating-point deviation for
+    # same-backend CPU replays (expected bitwise equal); the constant is kept
+    # explicit so cross-platform noise can be documented here when found.
+    _AUDIT_LOSS_TOL = 1e-12
+    evidence_losses_raw = header.get("losses")
+    if evidence_losses_raw is None:
+        return _failed_audit(
+            assignment, evidence=evidence_bytes,
+            reason="evidence is missing required losses field",
+            worker_checkpoint_sha256=worker_checkpoint_sha, rtol=rtol, atol=atol)
+    recomputed_losses = recomputed.get("losses", [])
+    evidence_losses = [float(v) for v in evidence_losses_raw]
+    if len(evidence_losses) != len(recomputed_losses):
+        return _failed_audit(
+            assignment, evidence=evidence_bytes,
+            reason=(
+                f"evidence losses length {len(evidence_losses)} "
+                f"does not match replay ({len(recomputed_losses)})"),
+            worker_checkpoint_sha256=worker_checkpoint_sha, rtol=rtol, atol=atol)
+    for _i, (_ev_l, _re_l) in enumerate(zip(evidence_losses, recomputed_losses)):
+        if abs(float(_ev_l) - float(_re_l)) > _AUDIT_LOSS_TOL:
+            return _failed_audit(
+                assignment, evidence=evidence_bytes,
+                reason=(
+                    f"evidence losses do not match replay "
+                    f"(step {_i}: evidence={_ev_l}, replay={_re_l})"),
+                worker_checkpoint_sha256=worker_checkpoint_sha, rtol=rtol, atol=atol)
+
+    # Verify step Merkle root.  The root is required in the audit path: legacy
+    # evidence (pre-step-cert) will fail here, which is intentional — settleable
+    # training must commit to per-step state for bisection auditing.
+    evidence_merkle_hex = header.get("step_merkle_root")
+    if evidence_merkle_hex is None:
+        return _failed_audit(
+            assignment, evidence=evidence_bytes,
+            reason="evidence is missing required step_merkle_root field",
+            worker_checkpoint_sha256=worker_checkpoint_sha, rtol=rtol, atol=atol)
+    recomputed_merkle_hex = recomputed.get("step_merkle_root", "")
+    if str(evidence_merkle_hex) != str(recomputed_merkle_hex):
+        return _failed_audit(
+            assignment, evidence=evidence_bytes,
+            reason=(
+                f"step merkle root mismatch: "
+                f"evidence {str(evidence_merkle_hex)[:16]}… "
+                f"!= replay {str(recomputed_merkle_hex)[:16]}…"),
+            worker_checkpoint_sha256=worker_checkpoint_sha, rtol=rtol, atol=atol)
+
     # Select the Delta-W guard from the backend this auditor actually resolved
     # for the replay (device_override if provided, else assignment.device).  A
     # worker that claims ``device=cuda`` in the untrusted evidence header must

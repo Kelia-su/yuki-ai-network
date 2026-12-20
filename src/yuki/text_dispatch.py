@@ -45,11 +45,11 @@ from .shares import Share, SignedShare
 from .text_protocol import (
     CHALLENGE_CONTEXT, CHALLENGE_WINDOW_BLOCKS, COMMIT_CONTEXT, DispatchError,
     MINING_CONTEXT, PROMOTE_CONTEXT, READ_CONTEXT, RESULT_CONTEXT,
-    AUDIT_VERDICT_CONTEXT,
+    AUDIT_VERDICT_CONTEXT, AUDIT_READ_CONTEXT,
     check_lan_token, checked_digest,
     challenge_message, commitment_message, digest, mining_message,
     promote_message, read_lan_token, read_message, result_message,
-    audit_verdict_message,
+    audit_verdict_message, audit_read_message,
     validate_endpoint, would_sample,
 )
 
@@ -428,6 +428,10 @@ class TextCoordinator:
         # digest, and the reveal (/text-result) is only accepted after the
         # reveal delay has elapsed since the commitment height.
         self.commit_reveal_required = os.environ.get("YUKI_COMMIT_REVEAL", "0") == "1"
+        # Mainnet requires commit-reveal unconditionally to prevent result
+        # substitution without an on-chain delta commitment.
+        if getattr(node, "network", None) == "yuki-mainnet":
+            self.commit_reveal_required = True
         try:
             reveal_delay = int(os.environ.get("YUKI_REVEAL_DELAY_BLOCKS", "2"))
         except (TypeError, ValueError) as exc:
@@ -486,6 +490,16 @@ class TextCoordinator:
             conn.execute("""CREATE TABLE IF NOT EXISTS audit_quota_verdicts(
                 work_id TEXT NOT NULL, auditor BLOB NOT NULL,
                 claimed_pass INTEGER NOT NULL, matches INTEGER NOT NULL,
+                PRIMARY KEY (work_id, auditor))""")
+            # Peer-audit read grants: audit_job() issues one row per
+            # (work_id, auditor) inside its own transaction; the verdict
+            # path consumes it.  /text-task and /text-input accept a
+            # peer-auditor authorization only while a live grant exists,
+            # and only for that work's own descriptor and input blobs.
+            conn.execute("""CREATE TABLE IF NOT EXISTS audit_grants(
+                work_id TEXT NOT NULL,
+                auditor BLOB NOT NULL,
+                issued_at INTEGER NOT NULL,
                 PRIMARY KEY (work_id, auditor))""")
             conn.execute("""CREATE TABLE IF NOT EXISTS text_dispatch_tasks(
                 assignment_digest TEXT PRIMARY KEY, coordinate TEXT UNIQUE NOT NULL,
@@ -910,6 +924,15 @@ class TextCoordinator:
                 (bytes(account), bytes(account))).fetchone()
         if row is None:
             return {"job": None, "reason": "no eligible work to audit"}
+        # Issue a read grant so the peer auditor can fetch the task descriptor
+        # and input blobs for this specific work via the signed audit-read path.
+        # INSERT OR IGNORE is idempotent: re-polling the same work does not
+        # duplicate the grant.
+        with self.node.store.transaction() as txconn:
+            txconn.execute(
+                "INSERT OR IGNORE INTO audit_grants(work_id, auditor, issued_at) "
+                "VALUES (?, ?, ?)",
+                (str(row["work_id"]), bytes(account), int(time.time())))
         return {
             "job": {
                 "work_id": str(row["work_id"]),
@@ -962,10 +985,93 @@ class TextCoordinator:
         if len(evidence_bytes) > 4 * 1024 * 1024:
             raise DispatchError("evidence exceeds peer-audit size limit")
         import base64
-        return {
+        # Peer-audit replay requires the worker checkpoint: audit_worker_result
+        # refuses any audit without a result_checkpoint_path whose digest matches
+        # the evidence header.  Serve it alongside the evidence so a peer
+        # auditor can run the real replay.  Missing or oversized checkpoints
+        # are reported explicitly so the client can distinguish the failure
+        # from a generic audit error.
+        checkpoint_b64 = None
+        checkpoint_sha = None
+        checkpoint_error = None
+        try:
+            header, _ = text_work.parse_evidence(evidence_bytes)
+            header_checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
+        except Exception as exc:  # noqa: BLE001 - malformed evidence is an explicit error
+            raise DispatchError(f"stored evidence cannot be parsed: {exc}") from exc
+        if header_checkpoint_sha:
+            try:
+                checkpoint_blob = self._accepted_blob(header_checkpoint_sha)
+                if len(checkpoint_blob) > 4 * 1024 * 1024:
+                    checkpoint_error = "checkpoint exceeds peer-audit size limit"
+                else:
+                    checkpoint_b64 = base64.b64encode(checkpoint_blob).decode()
+                    checkpoint_sha = header_checkpoint_sha
+            except (DispatchError, OSError) as exc:
+                checkpoint_error = f"worker checkpoint is unavailable: {exc}"
+        response = {
             "assignment_digest": assignment_digest,
             "evidence_b64": base64.b64encode(evidence_bytes).decode(),
         }
+        if checkpoint_b64 is not None:
+            response["checkpoint_b64"] = checkpoint_b64
+            response["checkpoint_sha256"] = checkpoint_sha
+        if checkpoint_error is not None:
+            response["checkpoint_error"] = checkpoint_error[:200]
+        return response
+
+    def authorize_audit_read(self, path, headers):
+        """Verify a peer-auditor's signed read request and return the account.
+
+        Requires the standard mining-style header trio plus an
+        ``X-Yuki-Audit-Work`` header naming the work under audit.  The
+        signature is verified under AUDIT_READ_CONTEXT against the message
+        built by :func:`audit_read_message`, so it is bound to the exact path,
+        account, timestamp and work_id.  A live grant row in ``audit_grants``
+        must exist for (work_id, auditor); the requested path must be the
+        work's own task descriptor or one of that assignment's input blobs.
+        """
+        try:
+            account = bytes.fromhex(headers.get("X-Yuki-Account", ""))
+            stamp = int(headers.get("X-Yuki-Time", "0"))
+            signature = HybridSignature.from_bytes(
+                bytes.fromhex(headers.get("X-Yuki-Signature", "")))
+            work_id = str(headers.get("X-Yuki-Audit-Work", ""))
+        except (ValueError, TypeError) as exc:
+            raise DispatchError("invalid audit-read authorization") from exc
+        if len(account) != 32 or abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
+            raise DispatchError("invalid or expired audit-read authorization")
+        if not work_id or len(work_id) > 128:
+            raise DispatchError("X-Yuki-Audit-Work header is required for peer-audit reads")
+        from .crypto.hybrid import verify
+        with self.node.store.read() as conn:
+            _, registry = self.node._load(conn)
+            if registry.is_revoked(account):
+                raise DispatchError("auditor account is revoked")
+            public = registry.account(account).public_key
+            grant = conn.execute(
+                "SELECT 1 FROM audit_grants WHERE work_id=? AND auditor=?",
+                (work_id, bytes(account))).fetchone()
+            task_row = conn.execute(
+                "SELECT t.assignment_digest, t.baseline_sha, t.corpus_sha "
+                "FROM works w "
+                "JOIN text_dispatch_tasks t ON t.task_id = w.task_id "
+                "WHERE w.work_id = ?",
+                (work_id,)).fetchone()
+        verify(public, audit_read_message(path, account, stamp, work_id),
+               signature, ctx=AUDIT_READ_CONTEXT)
+        if grant is None:
+            raise DispatchError("no active audit grant for this work")
+        if task_row is None:
+            raise LookupError("unknown work for audit grant")
+        allowed = {
+            "/text-task/" + str(task_row["assignment_digest"]),
+            "/text-input/" + str(task_row["baseline_sha"]),
+            "/text-input/" + str(task_row["corpus_sha"]),
+        }
+        if path not in allowed:
+            raise DispatchError("path is not part of this audit grant")
+        return account
 
     def credit_audit_verdict(self, auditor: bytes, work_id: str,
                              claimed_pass: bool) -> dict:
@@ -999,6 +1105,12 @@ class TextCoordinator:
             conn.execute(
                 "INSERT INTO audit_quota_verdicts VALUES(?,?,?,?)",
                 (work_id, bytes(auditor), int(claimed_pass), int(matches)))
+            # Consume the peer-audit read grant: once a verdict is recorded,
+            # the auditor must no longer be able to read the work's task
+            # descriptor or input blobs through the audit-read path.
+            conn.execute(
+                "DELETE FROM audit_grants WHERE work_id=? AND auditor=?",
+                (work_id, bytes(auditor)))
             if matches and self.audit_quota_ratio > 0:
                 self._audit_quota_mod.record_audit(conn, auditor)
         return {
@@ -1677,6 +1789,32 @@ class TextDispatchHandler(NativeRequestHandler):
             except ValueError as exc:
                 return self.reply({"error": str(exc)}, 400)
         if self.path.startswith("/text-bisect-step"):
+            # Require a signed account header trio before serving step data.
+            # Unauthenticated access to the bisect endpoint would let anyone
+            # enumerate auditor leaf hashes without registering.
+            try:
+                _bsacct = bytes.fromhex(self.headers.get("X-Yuki-Account", ""))
+                _bsstamp = int(self.headers.get("X-Yuki-Time", "0"))
+                _bssig = HybridSignature.from_bytes(
+                    bytes.fromhex(self.headers.get("X-Yuki-Signature", "")))
+            except (TypeError, ValueError):
+                return self.reply(
+                    {"error": "missing or invalid bisect-step authorization"}, 401)
+            if abs(int(time.time()) - _bsstamp) > MAX_CLOCK_SKEW:
+                return self.reply({"error": "expired bisect-step authorization"}, 401)
+            try:
+                with coordinator.node.store.read() as _bsconn:
+                    _, _bsreg = coordinator.node._load(_bsconn)
+                    if _bsreg.is_revoked(_bsacct):
+                        return self.reply({"error": "account is revoked"}, 403)
+                    _bspub = _bsreg.account(_bsacct).public_key
+                from .crypto.hybrid import verify as _bsverify
+                _bsverify(_bspub,
+                          mining_message(urlsplit(self.path).path, _bsacct, _bsstamp),
+                          _bssig, ctx=MINING_CONTEXT)
+            except (ValueError, LookupError) as exc:
+                return self.reply(
+                    {"error": f"bisect-step authorization failed: {exc}"}, 401)
             try:
                 return self._get_bisect_step()
             except RateLimited as exc:
@@ -1691,7 +1829,15 @@ class TextDispatchHandler(NativeRequestHandler):
                 super().do_GET()
             return
         try:
-            account = coordinator.authorize_read(urlsplit(self.path).path, self.headers)
+            if self.headers.get("X-Yuki-Audit-Work"):
+                # Peer-auditor read path: signature under AUDIT_READ_CONTEXT
+                # bound to this work_id, valid only for the granted work's own
+                # task descriptor and input blobs (authorize_audit_read checks
+                # the path against the assignment before returning).
+                account = coordinator.authorize_audit_read(
+                    urlsplit(self.path).path, self.headers)
+            else:
+                account = coordinator.authorize_read(urlsplit(self.path).path, self.headers)
             limits.admit_account(account)
             if parts[0] == "text-task":
                 return self.reply(coordinator.task(parts[1]))
@@ -1754,6 +1900,11 @@ class TextDispatchHandler(NativeRequestHandler):
         """
         coordinator = self.server.coordinator
         runtime = coordinator.runtime
+        # On mainnet the CPU referee is disabled: GPU evidence cannot be
+        # attested by a CPU-only replay and must wait for a matching-backend
+        # auditor.  Passing cpu_referee=False prevents the promote sweep
+        # from silently promoting work via the cross-backend tolerance path.
+        _is_mainnet = getattr(coordinator.node, "network", None) == "yuki-mainnet"
         with coordinator.node.store.read() as conn:
             rows = conn.execute(
                 "SELECT work_id, task_id, result_digest FROM works "
@@ -1794,7 +1945,8 @@ class TextDispatchHandler(NativeRequestHandler):
                     signed_share=signed, public_key=public,
                     baseline_path=baseline_path, corpus_path=corpus_path,
                     auditor_dir=run / "auditor",
-                    result_checkpoint_path=checkpoint_path)
+                    result_checkpoint_path=checkpoint_path,
+                    cpu_referee=(not _is_mainnet))
                 if outcome.get("promoted"):
                     promoted.append({
                         "work_id": work_id,
@@ -1805,9 +1957,9 @@ class TextDispatchHandler(NativeRequestHandler):
                     skipped.append({"work_id": work_id,
                                     "reason": str(outcome.get("reason", "not promoted"))})
             except text_work.BackendMismatch as exc:
-                # cpu_referee=True is the default; getting here means the
-                # referee path itself failed (uncalibrated steps or CPU not
-                # available).  Log and skip — do not mark the work as failed.
+                # cpu_referee=True is the default for testnet; on mainnet
+                # cpu_referee=False is passed so BackendMismatch propagates
+                # here instead of being retried — the work stays pending.
                 skipped.append({"work_id": work_id,
                                  "reason": f"cpu_referee unavailable: {exc}"[:200]})
             except Exception as exc:  # noqa: BLE001 - one bad work must not stop the sweep
@@ -2044,7 +2196,8 @@ class TextDispatchHandler(NativeRequestHandler):
         from .crypto.hybrid import verify
         try:
             verify(public, commitment_message(assignment_digest, checkpoint_sha,
-                                               evidence_sha, stamp),
+                                               evidence_sha, stamp,
+                                               delta_commitment=delta_commitment or ""),
                    signature, ctx=COMMIT_CONTEXT)
         except ValueError:
             return self.reply({"error": "commitment signature does not match the account key"}, 401)
@@ -2419,10 +2572,18 @@ def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_
     atomic_blob(result_path, json.dumps(payload, sort_keys=True).encode())
     evidence_bytes = base64.b64decode(payload["evidence"], validate=True)
     checkpoint_bytes = base64.b64decode(payload["checkpoint"], validate=True)
+    # Commit-reveal: compute delta_commitment when YUKI_COMMIT_REVEAL=1 so the
+    # commitment signature covers the exact delta the worker will reveal.
+    _cr_dc = None
+    if os.environ.get("YUKI_COMMIT_REVEAL") == "1":
+        _, _cr_delta = text_work.parse_evidence(evidence_bytes)
+        from . import audit as _audit_mod
+        _cr_dc = _audit_mod.delta_digest(_cr_delta)
     commit_stamp = int(time.time())
     commit_signature = wallet.key_pair(key_version).sign(
         commitment_message(assignment_digest, digest(checkpoint_bytes),
-                           digest(evidence_bytes), commit_stamp), ctx=COMMIT_CONTEXT)
+                           digest(evidence_bytes), commit_stamp,
+                           delta_commitment=_cr_dc or ""), ctx=COMMIT_CONTEXT)
     commit_headers = {
         "Content-Type": "application/json",
         "X-Yuki-Account": wallet.address().hex(),
@@ -2431,11 +2592,14 @@ def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_
     }
     if lan_token is not None:
         commit_headers[LAN_TOKEN_HEADER] = lan_token
+    _commit_body: dict = {"assignment_digest": assignment_digest,
+                          "checkpoint_sha256": digest(checkpoint_bytes),
+                          "evidence_sha256": digest(evidence_bytes)}
+    if _cr_dc is not None:
+        _commit_body["delta_commitment"] = _cr_dc
     commit_request = Request(
         base + "/text-commit",
-        data=json.dumps({"assignment_digest": assignment_digest,
-                         "checkpoint_sha256": digest(checkpoint_bytes),
-                         "evidence_sha256": digest(evidence_bytes)}).encode(),
+        data=json.dumps(_commit_body).encode(),
         headers=commit_headers)
     with urlopen(commit_request, timeout=timeout, context=tls_context) as response:
         json.loads(response.read())

@@ -18,6 +18,9 @@ import base64
 import hashlib
 import os
 import threading
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,7 +36,8 @@ from yuki.accounts import registration_message
 from yuki.native_node import NativeNode
 from yuki.text_dispatch import (
     TextCoordinator, DispatchConflict, DispatchAuthError, DispatchError,
-    make_server,
+    make_server, mining_message, MINING_CONTEXT,
+    audit_read_message, AUDIT_READ_CONTEXT,
 )
 
 
@@ -463,5 +467,310 @@ def test_malformed_evidence_precheck_rejected(adv_fixture, tmp_path):
         }
         with pytest.raises((DispatchError, DispatchConflict)):
             _post(ctx, payload)
+    finally:
+        _stop(ctx)
+
+
+# ---------------------------------------------------------------------------
+# Helpers for the peer-audit flow tests below
+# ---------------------------------------------------------------------------
+
+import json
+import time
+
+from yuki.crypto.wallet import Wallet
+from yuki.text_dispatch import (mining_message, MINING_CONTEXT,
+                                 audit_read_message, AUDIT_READ_CONTEXT)
+
+
+def _submit_honest_work(ctx, f, tmp_path, segment_name):
+    produced = text_work.run_worker_segment(
+        ctx.assignment,
+        baseline_path=f.baseline_path,
+        corpus_path=f.corpus_path,
+        work_dir=tmp_path / segment_name,
+    )
+    ev = Path(produced.evidence_path).read_bytes()
+    ck = Path(produced.checkpoint_path).read_bytes()
+    signed = text_work.build_signed_share(
+        ctx.assignment,
+        evidence_digest=hashlib.sha256(ev).hexdigest(),
+        key_pair=f.worker_wallet.key_pair(),
+    )
+    payload = {
+        "assignment_digest": ctx.assignment.digest,
+        "evidence": base64.b64encode(ev).decode(),
+        "checkpoint": base64.b64encode(ck).decode(),
+        "signature": signed.signature.to_bytes().hex(),
+    }
+    receipt = _post(ctx, payload)
+    assert receipt.get("status") in ("audited_pass", "pending_review")
+    wid = receipt.get("work_id") or ("wu-" + ctx.coordinator._native_key(ctx.assignment))
+    return wid, {"evidence": ev, "checkpoint": ck}
+
+
+def _fresh_peer(ctx, f):
+    peer = Wallet.generate(account="adv-peer", network="yuki-testnet")
+    _register(ctx.node, peer)
+    return peer
+
+
+def _signed_get_json(ctx, peer, path, *, work_id=None):
+    stamp = int(time.time())
+    if work_id is None:
+        msg = mining_message(path, peer.address(), stamp)
+        ctx_name = MINING_CONTEXT
+    else:
+        msg = audit_read_message(path, peer.address(), stamp, work_id)
+        ctx_name = AUDIT_READ_CONTEXT
+    sig = peer.key_pair().sign(msg, ctx=ctx_name)
+    headers = {
+        "X-Yuki-Account": peer.address().hex(),
+        "X-Yuki-Time": str(stamp),
+        "X-Yuki-Signature": sig.to_bytes().hex(),
+    }
+    if work_id is not None:
+        headers["X-Yuki-Audit-Work"] = work_id
+    req = urllib.request.Request(ctx.url + path, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read(16 * 1024 * 1024)
+            try:
+                return resp.status, json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                # /text-input/ returns raw binary blobs, not JSON.
+                return resp.status, {"_raw_len": len(raw)}
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, json.loads(exc.read(16 * 1024))
+        except Exception:
+            return exc.code, {}
+
+
+# ---------------------------------------------------------------------------
+# Test 7: audit payload carries the worker checkpoint
+# ---------------------------------------------------------------------------
+
+def test_audit_payload_includes_checkpoint_and_sha(adv_fixture, tmp_path):
+    """audit_payload returns checkpoint_b64 + checkpoint_sha256."""
+    f = adv_fixture
+    ctx = _fresh_ctx(tmp_path / "t7", f, task_id="adv-task-ckpt-payload",
+                     extra_env={"YUKI_TRUST_UNSAMPLED": "0", "YUKI_AUDIT_RATE": "1"})
+    try:
+        peer = _fresh_peer(ctx, f)
+        wid, blobs = _submit_honest_work(ctx, f, tmp_path / "t7", "seg7")
+        code, body = _signed_get_json(ctx, peer, "/text-audit-payload/" + wid)
+        assert code == 200, body
+        assert "checkpoint_b64" in body, f"missing checkpoint_b64: {sorted(body)}"
+        assert "checkpoint_sha256" in body
+        decoded = base64.b64decode(body["checkpoint_b64"], validate=True)
+        assert hashlib.sha256(decoded).hexdigest() == body["checkpoint_sha256"]
+        assert body["checkpoint_sha256"] == hashlib.sha256(
+            blobs["checkpoint"]).hexdigest()
+    finally:
+        _stop(ctx)
+
+
+# ---------------------------------------------------------------------------
+# Test 8: peer-audit read grants scope /text-task and /text-input
+# ---------------------------------------------------------------------------
+
+def test_peer_audit_read_grant_allows_task_and_input_only(adv_fixture, tmp_path):
+    """Grant holder may read the granted work's task+inputs; alien paths refused.
+    After verdict the grant is consumed and further reads are refused."""
+    f = adv_fixture
+    ctx = _fresh_ctx(tmp_path / "t8", f, task_id="adv-task-grants",
+                     extra_env={"YUKI_TRUST_UNSAMPLED": "0", "YUKI_AUDIT_RATE": "1"})
+    try:
+        peer = _fresh_peer(ctx, f)
+        wid, _ = _submit_honest_work(ctx, f, tmp_path / "t8", "seg8")
+        assignment_digest = ctx.assignment.digest
+
+        # No grant yet -> refused.
+        code0, _ = _signed_get_json(ctx, peer,
+                                    "/text-task/" + assignment_digest,
+                                    work_id=wid)
+        assert code0 in (400, 401, 403, 404), f"expected refusal, got {code0}"
+
+        # Issue grant exactly as audit_job() does.
+        with ctx.node.store.transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO audit_grants(work_id, auditor, issued_at) "
+                "VALUES (?, ?, ?)",
+                (wid, bytes(peer.address()), int(time.time())))
+
+        with ctx.node.store.read() as conn:
+            row = conn.execute(
+                "SELECT baseline_sha, corpus_sha FROM text_dispatch_tasks "
+                "WHERE task_id = ?", (ctx.assignment.task_id,)).fetchone()
+
+        # Granted: task descriptor and both input blobs.
+        code_t, task_body = _signed_get_json(
+            ctx, peer, "/text-task/" + assignment_digest, work_id=wid)
+        assert code_t == 200, task_body
+        assert task_body["assignment"]["account"] == f.assignment.account.hex()
+        for sha in (str(row["baseline_sha"]), str(row["corpus_sha"])):
+            code_i, _ = _signed_get_json(ctx, peer, "/text-input/" + sha,
+                                         work_id=wid)
+            assert code_i == 200
+
+        # Alien digest refused even with grant.
+        code_alien, _ = _signed_get_json(
+            ctx, peer, "/text-task/" + "e" * 64, work_id=wid)
+        assert code_alien in (400, 401, 403, 404)
+
+        # Verdict consumes grant; further reads are refused.
+        ctx.coordinator.credit_audit_verdict(bytes(peer.address()), wid, True)
+        code_post, _ = _signed_get_json(
+            ctx, peer, "/text-task/" + assignment_digest, work_id=wid)
+        assert code_post in (400, 401, 403, 404), (
+            f"expected refusal after verdict, got {code_post}")
+    finally:
+        _stop(ctx)
+
+
+# ---------------------------------------------------------------------------
+# Test 9: bisect-step endpoint requires signed account headers
+# ---------------------------------------------------------------------------
+
+def test_bisect_step_without_headers_is_401(adv_fixture, tmp_path):
+    """/text-bisect-step without authorization returns 401."""
+    f = adv_fixture
+    ctx = _fresh_ctx(tmp_path / "t9", f, task_id="adv-task-bisect-auth",
+                     extra_env={"YUKI_TRUST_UNSAMPLED": "0", "YUKI_AUDIT_RATE": "1"})
+    try:
+        peer = _fresh_peer(ctx, f)
+        wid, _ = _submit_honest_work(ctx, f, tmp_path / "t9", "seg9")
+        url = f"{ctx.url}/text-bisect-step?work_id={wid}&lo=0&hi=0"
+        # No headers -> 401
+        try:
+            with urllib.request.urlopen(
+                    urllib.request.Request(url, method="GET"), timeout=10):
+                raise AssertionError("bisect without headers must fail")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401, f"expected 401, got {exc.code}"
+        # With valid signed headers the endpoint responds with something other
+        # than 401 (200 or a 4xx for missing step leaf data is fine).
+        stamp = int(time.time())
+        sig = peer.key_pair().sign(
+            mining_message("/text-bisect-step", peer.address(), stamp),
+            ctx=MINING_CONTEXT)
+        req2 = urllib.request.Request(url, headers={
+            "X-Yuki-Account": peer.address().hex(),
+            "X-Yuki-Time": str(stamp),
+            "X-Yuki-Signature": sig.to_bytes().hex(),
+        }, method="GET")
+        try:
+            with urllib.request.urlopen(req2, timeout=10):
+                pass
+        except urllib.error.HTTPError as exc:
+            assert exc.code != 401, (
+                f"valid headers must not produce 401, got {exc.code}")
+    finally:
+        _stop(ctx)
+
+
+# ---------------------------------------------------------------------------
+# Tests 10-12: replay verifies losses and step_merkle_root (P0-6a)
+# ---------------------------------------------------------------------------
+
+def _audit_direct(f, ctx, evidence, checkpoint, work_dir_name):
+    run = Path(f.root) / work_dir_name
+    run.mkdir(parents=True, exist_ok=True)
+    ckpt_path = run / "worker.pt"
+    ckpt_path.write_bytes(checkpoint)
+    return text_work.audit_worker_result(
+        ctx.assignment,
+        evidence_bytes=evidence,
+        verify_share=False,
+        baseline_path=f.baseline_path,
+        corpus_path=f.corpus_path,
+        auditor_dir=run / "auditor",
+        result_checkpoint_path=ckpt_path,
+    )
+
+
+def test_tampered_losses_fail_audit(adv_fixture, tmp_path):
+    """Evidence whose losses differ from the replay fails the audit."""
+    f = adv_fixture
+    ctx = _fresh_ctx(tmp_path / "t10", f, task_id="adv-task-loss-tamper",
+                     extra_env={"YUKI_TRUST_UNSAMPLED": "0", "YUKI_AUDIT_RATE": "1"})
+    try:
+        header, delta = text_work.parse_evidence(f.honest_evidence)
+        checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
+        merkle_hex = header.get("step_merkle_root", "")
+        losses = [float(v) for v in header.get("losses", [])]
+        losses[0] = losses[0] + 1.0
+        tampered = text_work.encode_evidence(
+            ctx.assignment,
+            delta=delta,
+            result_checkpoint_sha256=checkpoint_sha,
+            losses=losses,
+            step_merkle_root=bytes.fromhex(merkle_hex) if merkle_hex else None,
+        )
+        result = _audit_direct(f, ctx, tampered, f.honest_checkpoint, "t10_run")
+        assert not result.passed
+        assert "losses do not match replay" in result.reason, result.reason
+    finally:
+        _stop(ctx)
+
+
+def test_tampered_step_merkle_root_fails_audit(adv_fixture, tmp_path):
+    """Evidence with a wrong step Merkle root fails the audit."""
+    f = adv_fixture
+    ctx = _fresh_ctx(tmp_path / "t11", f, task_id="adv-task-merkle-tamper",
+                     extra_env={"YUKI_TRUST_UNSAMPLED": "0", "YUKI_AUDIT_RATE": "1"})
+    try:
+        header, delta = text_work.parse_evidence(f.honest_evidence)
+        checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
+        losses = [float(v) for v in header.get("losses", [])]
+        tampered = text_work.encode_evidence(
+            ctx.assignment,
+            delta=delta,
+            result_checkpoint_sha256=checkpoint_sha,
+            losses=losses,
+            step_merkle_root=bytes(32),
+        )
+        result = _audit_direct(f, ctx, tampered, f.honest_checkpoint, "t11_run")
+        assert not result.passed
+        assert "merkle root mismatch" in result.reason, result.reason
+        # Honest control: re-encode under ctx.assignment so task_id matches.
+        header, delta = text_work.parse_evidence(f.honest_evidence)
+        checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
+        losses = [float(v) for v in header.get("losses", [])]
+        merkle_hex = header.get("step_merkle_root", "")
+        honest_ev = text_work.encode_evidence(
+            ctx.assignment,
+            delta=delta,
+            result_checkpoint_sha256=checkpoint_sha,
+            losses=losses,
+            step_merkle_root=bytes.fromhex(merkle_hex) if merkle_hex else None,
+        )
+        honest_r = _audit_direct(
+            f, ctx, honest_ev, f.honest_checkpoint, "t11b_run")
+        assert honest_r.passed, honest_r.reason
+    finally:
+        _stop(ctx)
+
+
+def test_audit_missing_step_merkle_root_fails(adv_fixture, tmp_path):
+    """Legacy evidence without step_merkle_root is rejected (required in audit)."""
+    f = adv_fixture
+    ctx = _fresh_ctx(tmp_path / "t12", f, task_id="adv-task-no-root",
+                     extra_env={"YUKI_TRUST_UNSAMPLED": "0", "YUKI_AUDIT_RATE": "1"})
+    try:
+        header, delta = text_work.parse_evidence(f.honest_evidence)
+        checkpoint_sha = str(header.get("result_checkpoint_sha256", ""))
+        losses = [float(v) for v in header.get("losses", [])]
+        legacy = text_work.encode_evidence(
+            ctx.assignment,
+            delta=delta,
+            result_checkpoint_sha256=checkpoint_sha,
+            losses=losses,
+            # step_merkle_root deliberately omitted
+        )
+        result = _audit_direct(f, ctx, legacy, f.honest_checkpoint, "t12_run")
+        assert not result.passed
+        assert "step_merkle_root" in result.reason, result.reason
     finally:
         _stop(ctx)
