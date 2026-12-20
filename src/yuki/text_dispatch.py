@@ -923,7 +923,7 @@ class TextCoordinator:
 
         GET /text-audit-payload/{work_id}
         Auth: X-Yuki-Account / X-Yuki-Time / X-Yuki-Signature
-        (mining_message("/text-audit-payload", account, stamp), ctx=MINING_CONTEXT)
+        (mining_message("/text-audit-payload/{work_id}", account, stamp), ctx=MINING_CONTEXT)
         """
         try:
             account = bytes.fromhex(headers.get("X-Yuki-Account", ""))
@@ -940,7 +940,7 @@ class TextCoordinator:
             if registry.is_revoked(account):
                 raise DispatchError("worker account is revoked")
             public = registry.account(account).public_key
-        verify(public, mining_message("/text-audit-payload", account, stamp),
+        verify(public, mining_message("/text-audit-payload/" + work_id, account, stamp),
                signature, ctx=MINING_CONTEXT)
         with self.node.store.read() as conn:
             row = conn.execute(
