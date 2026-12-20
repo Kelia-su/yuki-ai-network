@@ -134,6 +134,7 @@ class SettlementEntry:
             "manifest_version": manifest_version,
             "account": self.account.hex(),
             "work_unit_id": self.work_unit_id,
+            "weight": units.format_amount(self.weight),
             "evidence_digest": self.evidence_digest.hex(),
             "eligible": self.eligible,
             "allocation": units.format_amount(self.allocation),
@@ -253,15 +254,12 @@ class SettlementManifest:
             "digest": self.digest.hex(),
             "frozen_at_height": self.frozen_at_height,
             "entries": [
-                {
-                    **entry.leaf_payload(
-                        chain_id=self.chain_id,
-                        day=self.day,
-                        pool=self.pool,
-                        manifest_version=self.manifest_version,
-                    ),
-                    "weight": units.format_amount(entry.weight),
-                }
+                entry.leaf_payload(
+                    chain_id=self.chain_id,
+                    day=self.day,
+                    pool=self.pool,
+                    manifest_version=self.manifest_version,
+                )
                 for entry in self.entries
             ],
         }
@@ -275,6 +273,7 @@ def _manifest_digest(manifest: SettlementManifest) -> bytes:
         "pool": manifest.pool,
         "manifest_version": manifest.manifest_version,
         "cap": units.format_amount(manifest.cap),
+        "frozen_at_height": manifest.frozen_at_height,
         "gross_budget": units.format_amount(manifest.gross_budget),
         "denominator": units.format_amount(manifest.denominator),
         "fee_rate": units.format_amount(manifest.fee_rate),
