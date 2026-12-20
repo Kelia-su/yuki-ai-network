@@ -195,3 +195,42 @@ def test_audit_verdict_no_assignment_digest_accepted_for_compat(ctx):
     assert mock_cav.call_count == 1
     assert mock_cav.call_args[0][1] == work_id
     assert mock_cav.call_args[0][2] is False
+
+
+# ---------------------------------------------------------------------------
+# Test 4: pass field is a string -> 400 before signature check
+# ---------------------------------------------------------------------------
+
+def test_audit_verdict_pass_field_must_be_bool(ctx):
+    """A non-boolean 'pass' field is rejected with 400 before the signature is checked."""
+    work_id = "wu-e2e-bind-4"
+    stamp = int(time.time())
+    kp = ctx.auditor.key_pair()
+    # Build a valid signature so the only failure is the type check.
+    sig = kp.sign(
+        audit_verdict_message(work_id, True, stamp, assignment_digest=""),
+        ctx=AUDIT_VERDICT_CONTEXT,
+    )
+    body_dict = {"work_id": work_id, "pass": "true"}  # string, not JSON boolean
+    body_bytes = json.dumps(body_dict).encode()
+    req = urllib.request.Request(
+        ctx.url + "/text-audit-verdict",
+        data=body_bytes,
+        headers={
+            "Content-Type": "application/json",
+            "Content-Length": str(len(body_bytes)),
+            "X-Yuki-Account": ctx.auditor.address().hex(),
+            "X-Yuki-Time": str(stamp),
+            "X-Yuki-Signature": sig.to_bytes().hex(),
+        },
+        method="POST",
+    )
+    with patch.object(ctx.coordinator, "credit_audit_verdict") as mock_cav:
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                code, body = resp.status, json.loads(resp.read(4096))
+        except urllib.error.HTTPError as exc:
+            code, body = exc.code, json.loads(exc.read(4096))
+
+    assert code == 400, f"expected 400, got {code}: {body}"
+    assert mock_cav.call_count == 0

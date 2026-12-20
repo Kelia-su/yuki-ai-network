@@ -129,7 +129,8 @@ CREATE TABLE IF NOT EXISTS works (
     audit_mode TEXT NOT NULL DEFAULT 'replayed'
         CHECK (audit_mode IN ('replayed', 'replicated', 'trusted', 'pending')),
     pool TEXT NOT NULL DEFAULT 'training' CHECK (pool IN ('training', 'deployment')),
-    step_leaf_digest TEXT
+    step_leaf_digest TEXT,
+    canonical_path_hash TEXT
 );
 
 CREATE TABLE IF NOT EXISTS replica_groups (
