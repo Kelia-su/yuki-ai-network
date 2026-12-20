@@ -553,8 +553,8 @@
           return `
             <div class="node-row" data-node-id="${n.id}" title="点击切换节点状态">
               <div>
-                <div class="node-name">${n.name} <span class="font-mono" style="font-size:0.78rem; color:var(--ink-soft);">(${n.gpu})</span></div>
-                <div class="node-meta font-mono">${n.balance} tYUKI · ${n.status === "standby" ? "0.0" : n.tflops.toFixed(1)} TFLOPS</div>
+                <div class="node-name">${escapeHtml(n.name)} <span class="font-mono" style="font-size:0.78rem; color:var(--ink-soft);">(${escapeHtml(n.gpu)})</span></div>
+                <div class="node-meta font-mono">${escapeHtml(n.balance)} tYUKI · ${n.status === "standby" ? "0.0" : n.tflops.toFixed(1)} TFLOPS</div>
               </div>
               <span class="node-badge ${meta.cls}">${meta.text}</span>
             </div>
@@ -566,10 +566,10 @@
           const meta = statusMeta[n.status];
           return `
             <tr>
-              <td><strong>${n.name}</strong></td>
+              <td><strong>${escapeHtml(n.name)}</strong></td>
               <td class="font-mono" style="font-size:0.78rem;">${n.address ? formatDisplayAddress(n.address, true) : "本地新节点"}</td>
-              <td class="font-mono">${n.gpu}</td>
-              <td class="font-mono" style="color:var(--green); font-weight:800;">${n.balance} tYUKI</td>
+              <td class="font-mono">${escapeHtml(n.gpu)}</td>
+              <td class="font-mono" style="color:var(--green); font-weight:800;">${escapeHtml(n.balance)} tYUKI</td>
               <td><span class="node-badge ${meta.cls}">${meta.text}</span></td>
             </tr>
           `;
@@ -582,12 +582,12 @@
         const tbody = document.getElementById("jobsTableBody");
         tbody.innerHTML = state.jobs.map((j) => `
           <tr>
-            <td class="font-mono"><strong>${j.id}</strong></td>
-            <td>${j.model}</td>
-            <td class="font-mono">${j.progress}</td>
-            <td class="font-mono">${j.vram}</td>
-            <td class="font-mono"><strong>${j.reward}</strong></td>
-            <td><span class="node-badge ${j.status === "训练中" ? "training" : "online"}">${j.status}</span></td>
+            <td class="font-mono"><strong>${escapeHtml(j.id)}</strong></td>
+            <td>${escapeHtml(j.model)}</td>
+            <td class="font-mono">${escapeHtml(j.progress)}</td>
+            <td class="font-mono">${escapeHtml(j.vram)}</td>
+            <td class="font-mono"><strong>${escapeHtml(j.reward)}</strong></td>
+            <td><span class="node-badge ${j.status === "训练中" ? "training" : "online"}">${escapeHtml(j.status)}</span></td>
           </tr>
         `).join("");
       }
@@ -596,11 +596,11 @@
         const tbody = document.getElementById("ledgerTableBody");
         tbody.innerHTML = state.rewardsList.map((r) => `
           <tr>
-            <td class="font-mono"><strong>${r.window_id}</strong></td>
-            <td class="font-mono">Day ${r.day}</td>
+            <td class="font-mono"><strong>${escapeHtml(r.window_id)}</strong></td>
+            <td class="font-mono">Day ${escapeHtml(String(r.day))}</td>
             <td class="font-mono" style="font-size:0.78rem;">${formatDisplayAddress(r.account, true)}</td>
-            <td class="font-mono" style="color:var(--green); font-weight:800;">+${r.amount} tYUKI</td>
-            <td><span class="node-badge ${r.status === "confirmed" ? "online" : "frozen"}">${r.status}</span></td>
+            <td class="font-mono" style="color:var(--green); font-weight:800;">+${escapeHtml(r.amount)} tYUKI</td>
+            <td><span class="node-badge ${r.status === "confirmed" ? "online" : "frozen"}">${escapeHtml(r.status)}</span></td>
           </tr>
         `).join("");
       }

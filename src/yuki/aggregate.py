@@ -49,6 +49,16 @@ def _validate(deltas: Sequence[dict[str, np.ndarray]]) -> list[str]:
                 raise AggregationError(
                     f"delta {i} tensor {k!r} has shape {d[k].shape}, "
                     f"expected {deltas[0][k].shape}")
+    # Reject deltas containing non-finite values: a single NaN or Inf can
+    # poison the entire aggregation round (median or trimmed-mean both
+    # propagate NaN).  Reject before the aggregation call so the error is
+    # attributed to the submitting delta, not to the aggregator.
+    for i, d in enumerate(deltas):
+        for k in keys:
+            arr = d[k]
+            if not np.all(np.isfinite(arr)):
+                raise AggregationError(
+                    f"delta {i} tensor {k!r} contains NaN or Inf")
     return keys
 
 

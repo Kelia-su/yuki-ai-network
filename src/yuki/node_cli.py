@@ -718,11 +718,11 @@ def _v5_proposer_loop(node: NativeNode, state, interval: float,
             try:
                 height, block_hash, proposal_pin = node.v5_proposal_hash()
             except Exception as exc:
-                # Draft/rollback failure must not stall block production.
-                block = node.produce_block()
+                # Draft failure must not silently downgrade to v4.
+                # Log the stall and retry at the next interval.
                 print(json.dumps(
-                    {"event": "auto-block", "height": block.get("height"),
-                     "mode": "v4-fallback", "draft_error": str(exc)},
+                    {"event": "v5-stall", "height": "?",
+                     "reason": str(exc), "detail": "proposal_hash_failed"},
                     sort_keys=True), file=sys.stderr, flush=True)
                 continue
             quorum = (2 * len(validators)) // 3 + 1

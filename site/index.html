@@ -1279,7 +1279,7 @@ const _apiParam = (() => {
   try { return new URLSearchParams(location.search).get('api'); } catch (_) { return null; }
 })();
 const API_BASE = window.YUKI_API_BASE
-  || _apiParam
+  || (typeof _apiParam === 'string' && /^https?:\/\//.test(_apiParam) ? _apiParam : null)
   || ((location.protocol === 'http:' || location.protocol === 'https:') && location.origin && location.origin !== 'null'
       ? (location.origin + '/yuki-api')
       : null);

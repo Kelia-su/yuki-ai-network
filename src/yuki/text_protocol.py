@@ -72,15 +72,19 @@ def result_message(assignment_digest, timestamp, content_length, body_sha256):
         "body_sha256": body_sha256}))
 
 
-def audit_verdict_message(work_id, passed, timestamp):
-    """Bind the verdict signature to the exact work_id and outcome.
+def audit_verdict_message(work_id, passed, timestamp, assignment_digest=""):
+    """Bind the verdict signature to the exact work_id, outcome, and assignment.
 
-    Replaying a captured authorization header against a different work_id or
-    an opposite verdict must fail: both fields are part of the signed message.
+    Replaying a captured authorization header against a different work_id,
+    an opposite verdict, or a different assignment must fail: all three fields
+    are part of the signed message.  assignment_digest defaults to "" for
+    backward compatibility with callers that do not have it; new callers
+    should always supply it so the auditor proves they received the payload.
     """
     return canonical.tagged(AUDIT_VERDICT_CONTEXT, canonical.canonical_json({
         "path": "/text-audit-verdict", "work_id": str(work_id),
-        "passed": bool(passed), "timestamp": int(timestamp)}))
+        "passed": bool(passed), "timestamp": int(timestamp),
+        "assignment_digest": str(assignment_digest)}))
 
 
 def validate_endpoint(url, allow_lan=False):

@@ -893,6 +893,10 @@ class NativeNode:
                     block_hash=cert_data["block_hash"],
                     votes=votes,
                 )
+                # Always verify the certificate commits to the correct block.
+                if cert.block_hash != block.hash:
+                    raise BlockValidationError(
+                        f"v5 block {block.height} certificate block_hash mismatch")
                 if not skip_cert_quorum:
                     if cert.height != block.height:
                         raise BlockValidationError(
@@ -907,9 +911,6 @@ class NativeNode:
                                               validator_public_keys=_validator_public_keys):
                         raise BlockValidationError(
                             f"v5 block {block.height} commit certificate lacks 2/3 quorum")
-                    if cert.block_hash != block.hash:
-                        raise BlockValidationError(
-                            f"v5 block {block.height} certificate block_hash mismatch")
             except (KeyError, TypeError, ValueError) as exc:
                 raise BlockValidationError(
                     f"v5 block {block.height} commit_cert_json invalid: {exc}") from exc
@@ -956,6 +957,7 @@ class NativeNode:
         previous_hash = GENESIS_PREVIOUS
         seen_v3 = False
         seen_v4 = False
+        seen_v5 = False
         for expected, row in enumerate(rows):
             if int(row["height"]) != expected:
                 raise BlockValidationError("canonical block heights are not contiguous")
@@ -1048,9 +1050,14 @@ class NativeNode:
                             f"block {expected} v4 reward_refs do not match rewards table"
                         )
                     seen_v4 = True
+                    if block.version == NATIVE_BLOCK_VERSION_V5:
+                        seen_v5 = True
             elif seen_v4 or seen_v3:
                 raise BlockValidationError(
                     f"block {expected} downgrades a v3 chain to v2")
+            if seen_v5 and block.version < NATIVE_BLOCK_VERSION_V5:
+                raise BlockValidationError(
+                    f"block {expected} downgrades a v5 chain")
             if block.previous_hash != previous_hash:
                 raise BlockValidationError(f"block {expected} does not link to its predecessor")
             if block.tx_root != _tx_root(block.txids):

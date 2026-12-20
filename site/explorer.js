@@ -3,7 +3,11 @@
 
   // ── Config ──────────────────────────────────────────────────────────────────
   const params = new URLSearchParams(location.search);
-  const API = (params.get("api") || (location.origin + "/yuki-api")).replace(/\/+$/, "");
+  const rawApi = params.get("api") || "";
+  const API = (/^https?:\/\//.test(rawApi)
+    ? rawApi
+    : (location.origin + "/yuki-api")
+  ).replace(/\/+$/, "");
 
   document.getElementById("headApi").textContent = API;
 

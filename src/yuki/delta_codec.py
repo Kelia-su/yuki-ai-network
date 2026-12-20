@@ -79,6 +79,9 @@ MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MB
 _DTYPE_FP32 = 0
 _DTYPE_INT8_SCALED = 1
 
+_MAX_TENSOR_NDIM = 8                   # prevent stack-overflow in shape unpacking
+_MAX_TENSOR_ELEMENTS = 128 * 1024 * 1024  # 128M elements ≈ 512 MB at fp32
+
 
 class DeltaCodecError(ValueError):
     """Raised for malformed or unsupported codec blobs."""
@@ -152,9 +155,15 @@ def _decode_tensor(data: bytes, offset: int) -> tuple[str, np.ndarray, int]:
         offset += name_len
         ndim = struct.unpack_from("<I", data, offset)[0]
         offset += 4
+        if ndim > _MAX_TENSOR_NDIM:
+            raise DeltaCodecError(
+                f"tensor ndim {ndim} exceeds maximum {_MAX_TENSOR_NDIM}")
         shape = struct.unpack_from(f"<{ndim}I", data, offset)
         offset += 4 * ndim
         total = math.prod(shape) if shape else 1
+        if total > _MAX_TENSOR_ELEMENTS:
+            raise DeltaCodecError(
+                f"tensor element count {total} exceeds maximum {_MAX_TENSOR_ELEMENTS}")
         dtype_tag = struct.unpack_from("<B", data, offset)[0]
         offset += 1
     except struct.error as exc:
@@ -176,6 +185,9 @@ def _decode_tensor(data: bytes, offset: int) -> tuple[str, np.ndarray, int]:
         try:
             scale = struct.unpack_from("<d", data, offset)[0]
             offset += 8
+            if not math.isfinite(scale) or scale < 0:
+                raise DeltaCodecError(
+                    f"int8 scale must be finite and non-negative, got {scale!r}")
             k = struct.unpack_from("<I", data, offset)[0]
             offset += 4
             indices = np.frombuffer(data, dtype=np.uint32, count=k, offset=offset)

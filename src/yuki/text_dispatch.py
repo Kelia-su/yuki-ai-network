@@ -2133,10 +2133,14 @@ class TextDispatchHandler(NativeRequestHandler):
             if not isinstance(body.get("pass"), bool):
                 raise ValueError("pass must be a JSON boolean (true/false), not a string")
             claimed_pass = body["pass"]
+            # assignment_digest is optional for backward compat; new clients
+            # must include it so the signature proves payload receipt.
+            claimed_assignment_digest = str(body.get("assignment_digest", ""))
         except (ValueError, KeyError, TypeError) as exc:
             return self.reply({"error": f"invalid verdict body: {exc}"}, 400)
         try:
-            verify(public, audit_verdict_message(work_id, claimed_pass, stamp),
+            verify(public, audit_verdict_message(work_id, claimed_pass, stamp,
+                                                  assignment_digest=claimed_assignment_digest),
                    signature, ctx=AUDIT_VERDICT_CONTEXT)
         except ValueError:
             return self._reject_unread(401, "audit-verdict signature does not match account key")

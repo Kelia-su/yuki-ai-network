@@ -1431,11 +1431,15 @@ def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
         referee=True,
     )
 
-    # 6. Submit verdict — signature binds work_id + outcome + timestamp
+    # 6. Submit verdict — signature binds work_id + outcome + assignment + timestamp
     stamp = int(time.time())
-    verdict_body = json.dumps({"work_id": work_id, "pass": result.passed}).encode()
+    verdict_body = json.dumps({
+        "work_id": work_id, "pass": result.passed,
+        "assignment_digest": assignment_digest,
+    }).encode()
     sig = wallet.key_pair(key_version).sign(
-        dispatcher.audit_verdict_message(work_id, result.passed, stamp),
+        dispatcher.audit_verdict_message(work_id, result.passed, stamp,
+                                          assignment_digest=assignment_digest),
         ctx=dispatcher.AUDIT_VERDICT_CONTEXT)
     verdict_hdrs = {
         "Content-Type": "application/json",
