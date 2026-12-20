@@ -58,6 +58,7 @@ class V5State:
         self.pending_height: int | None = None
         self.pending_hash: str | None = None
         self.chain_id: int | None = None
+        self.pending_snapshot: dict | None = None  # full draft content for /v5/proposal/content
         self.votes: dict = {}  # validator_id -> vote dict
 
 
@@ -178,6 +179,26 @@ class NativeRequestHandler(BaseHTTPRequestHandler):
                     "block_hash": block_hash,
                     "chain_id": chain_id,
                     "proposer_vid": proposer_vid,
+                })
+            elif parts == ["v5", "proposal", "content"]:
+                state = getattr(self.server, "v5_state", None)
+                if state is None:
+                    self.reply({"error": "v5 not active"}, 404)
+                    return
+                with state.lock:
+                    height = state.pending_height
+                    block_hash = state.pending_hash
+                    snapshot = state.pending_snapshot
+                if height is None or block_hash is None or snapshot is None:
+                    self.reply({"error": "no pending proposal"}, 404)
+                    return
+                self.reply({
+                    "height": height,
+                    "block_hash": block_hash,
+                    "txids": snapshot.get("txids", []),
+                    "reward_ids": snapshot.get("reward_ids", []),
+                    "previous_hash": snapshot.get("previous_hash", ""),
+                    "state_root": snapshot.get("state_root", ""),
                 })
             else:
                 self.reply({"error": "not found"}, 404)

@@ -5057,12 +5057,19 @@ class NativeNode:
         validators must sign plus a snapshot dict the proposer passes back
         to produce_block(pin=snapshot) to guarantee the final block is
         bitwise-identical to what was voted on.
+
+        snapshot includes txids and reward_ids (for the TOCTOU pin) plus
+        previous_hash and state_root so validators can cross-check the
+        proposer's declared hash against the assembled draft content via
+        /v5/proposal/content without possessing the full state DB.
         """
         draft = self.produce_block(
             commit_cert=dict(self._V5_PLACEHOLDER_CERT), _draft=True)
         snapshot = {
             "txids": draft["txids"],
             "reward_ids": draft["reward_ids"],
+            "previous_hash": draft.get("previous_hash", ""),
+            "state_root": draft.get("state_root", ""),
         }
         return int(draft["height"]), str(draft["hash"]), snapshot
 

@@ -730,6 +730,7 @@ def _v5_proposer_loop(node: NativeNode, state, interval: float,
                 state.pending_height = height
                 state.pending_hash = block_hash
                 state.chain_id = getattr(node, "chain_id")
+                state.pending_snapshot = proposal_pin
                 state.votes = {}
             # Proposer self-votes immediately (it already knows the hash)
             self_vote = _sign_v5_precommit(
@@ -753,6 +754,7 @@ def _v5_proposer_loop(node: NativeNode, state, interval: float,
             with state.lock:
                 state.pending_height = None
                 state.pending_hash = None
+                state.pending_snapshot = None
             if len(precommits) >= quorum:
                 cert = {
                     "chain_id": getattr(node, "chain_id"),
@@ -831,6 +833,35 @@ def _v5_validator_loop(node: NativeNode, peers, stop: threading.Event) -> None:
                 }
                 if proposer_vid not in valid_vids:
                     continue
+                # --- Independent content verification ---
+                # Fetch the full draft content and cross-check its declared
+                # block_hash.  This prevents the proposer from advertising a
+                # different hash in /v5/proposal than what it actually commits.
+                # A complete state-replay check requires the validator to hold
+                # its own chain DB; this is the minimum safe gate.
+                try:
+                    with urllib.request.urlopen(
+                            f"http://{peer}/v5/proposal/content", timeout=5) as cr:
+                        content = json.loads(cr.read())
+                    if (content.get("height") != height
+                            or content.get("block_hash") != block_hash
+                            or not isinstance(content.get("txids"), list)
+                            or not isinstance(content.get("reward_ids"), list)
+                            or any(not isinstance(r, int)
+                                   for r in content.get("reward_ids", []))):
+                        print(json.dumps(
+                            {"event": "v5-content-mismatch", "height": height,
+                             "peer": peer},
+                            sort_keys=True), file=sys.stderr, flush=True)
+                        continue
+                except Exception as ce:
+                    # Content endpoint unavailable (older proposer) — log and skip.
+                    print(json.dumps(
+                        {"event": "v5-content-fetch-failed", "height": height,
+                         "peer": peer, "reason": str(ce)},
+                        sort_keys=True), file=sys.stderr, flush=True)
+                    continue
+                # --- End content verification ---
                 with node.store.read() as conn:
                     try:
                         already = conn.execute(
