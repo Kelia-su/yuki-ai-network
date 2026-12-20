@@ -89,6 +89,51 @@ REGISTER_RATE, REGISTER_BURST = 0.2, 5
 # is reached; eviction only by "has refilled" let a flood of fresh keys grow the
 # map without bound.
 MAX_TRACKED_BUCKETS = 4096
+
+
+def _trusted_proxies_from_env():
+    """Parse YUKI_TRUSTED_PROXY (comma-separated IP literals) at startup.
+
+    When the dispatch server sits behind a reverse proxy (Caddy, nginx), the
+    direct TCP peer of every request is the proxy itself.  Listing the proxy
+    address(es) here tells the handler that ``X-Real-IP`` may be trusted on
+    connections from those addresses only, so per-IP rate limiting keys on the
+    real client address instead of collapsing every client into one bucket.
+    """
+    raw = os.environ.get("YUKI_TRUSTED_PROXY", "").strip()
+    if not raw:
+        return None
+    entries = frozenset(
+        part.strip() for part in raw.replace(";", ",").split(",") if part.strip())
+    if not entries:
+        return None
+    import ipaddress
+    for entry in entries:
+        try:
+            ipaddress.ip_address(entry)
+        except ValueError as exc:
+            raise DispatchError(
+                f"YUKI_TRUSTED_PROXY entries must be IP literals: {entry!r}") from exc
+    return entries
+
+
+def _real_client_ip(headers, direct_peer: str, trusted_proxies) -> str:
+    """Return the client IP to use for rate limiting.
+
+    On connections from a trusted proxy, the first entry of ``X-Real-IP`` (or
+    ``X-Forwarded-For`` when the proxy only sets that) identifies the actual
+    client.  Anything else — untrusted peers, spoofed headers from outside the
+    proxy, missing headers — falls back to the socket address, so a client can
+    never pick its own rate-limit key.
+    """
+    if trusted_proxies and direct_peer in trusted_proxies:
+        forwarded = headers.get("X-Real-IP", "").strip()
+        if not forwarded:
+            forwarded = headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        forwarded = forwarded.split(",")[0].strip()
+        if forwarded:
+            return forwarded[:64]
+    return direct_peer
 # /promote-pending replays every pending work, which is operator maintenance,
 # not a worker action.  Only the registered accounts named here may trigger it.
 # The value is a comma or whitespace separated list of 32-byte hex account
@@ -1720,7 +1765,9 @@ class TextDispatchHandler(NativeRequestHandler):
 
     def do_GET(self):
         limits = self.server.limits
-        if not self._admit(limits.ip, self.client_address[0]):
+        if not self._admit(limits.ip, _real_client_ip(
+                self.headers, self.client_address[0],
+                getattr(self.server, "trusted_proxies", None))):
             return
         coordinator = self.server.coordinator
         if self.path == "/runtime":
@@ -1868,7 +1915,9 @@ class TextDispatchHandler(NativeRequestHandler):
 
     def do_POST(self):
         limits = self.server.limits
-        client = self.client_address[0]
+        client = _real_client_ip(
+            self.headers, self.client_address[0],
+            getattr(self.server, "trusted_proxies", None))
         if not self._admit(limits.ip, client):
             return
         if self.path == "/challenge":
@@ -2456,6 +2505,10 @@ def make_server(coordinator, host="127.0.0.1", port=0, *, allow_lan=False, lan_t
         server.limits = limits or RequestLimits()
         server.require_result_auth = (
             allow_lan if require_result_auth is None else bool(require_result_auth))
+        # Trusted proxy support: when behind Caddy/nginx the real client IP is
+        # carried in X-Real-IP; a spoofed header from an untrusted connection is
+        # ignored, so the proxy address itself must be listed here.
+        server.trusted_proxies = _trusted_proxies_from_env()
         if tls_cert is not None:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.minimum_version = ssl.TLSVersion.TLSv1_2

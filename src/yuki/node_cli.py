@@ -799,6 +799,10 @@ def _v5_validator_loop(node: NativeNode, peers, stop: threading.Event) -> None:
 
     Votes are hybrid-signed with the local producer key and persisted in a
     v5_votes_cast table so a restart never double-votes for a height/round.
+
+    Set ``YUKI_V5_TLS=1`` to use ``https://`` for all peer connections.  On a
+    production network this must be set; plain HTTP exposes the vote payload
+    and the validator ID on the wire.
     """
     import urllib.request
     from .consensus.signing import VOTE_CTX, validator_id
@@ -810,11 +814,26 @@ def _v5_validator_loop(node: NativeNode, peers, stop: threading.Event) -> None:
     if producer_key is None or not validators:
         return
     my_vid = validator_id(producer_key.public_key)
+    _v5_scheme = "https" if os.environ.get("YUKI_V5_TLS") == "1" else "http"
+    if _v5_scheme == "http":
+        import ipaddress as _ipa
+        for _peer in peers:
+            _host = _peer.split(":")[0]
+            try:
+                _addr = _ipa.ip_address(_host)
+                if not _addr.is_loopback:
+                    print(json.dumps(
+                        {"event": "v5-tls-warning",
+                         "peer": _peer,
+                         "reason": "YUKI_V5_TLS=1 not set; v5 traffic is unencrypted"},
+                        sort_keys=True), file=sys.stderr, flush=True)
+            except ValueError:
+                pass
     while not stop.wait(1.0):
         for peer in peers:
             try:
                 with urllib.request.urlopen(
-                        f"http://{peer}/v5/proposal", timeout=5) as response:
+                        f"{_v5_scheme}://{peer}/v5/proposal", timeout=5) as response:
                     proposal = json.loads(response.read())
                 height = proposal.get("height")
                 block_hash = proposal.get("block_hash")
@@ -841,7 +860,7 @@ def _v5_validator_loop(node: NativeNode, peers, stop: threading.Event) -> None:
                 # its own chain DB; this is the minimum safe gate.
                 try:
                     with urllib.request.urlopen(
-                            f"http://{peer}/v5/proposal/content", timeout=5) as cr:
+                            f"{_v5_scheme}://{peer}/v5/proposal/content", timeout=5) as cr:
                         content = json.loads(cr.read())
                     if (content.get("height") != height
                             or content.get("block_hash") != block_hash
@@ -893,7 +912,7 @@ def _v5_validator_loop(node: NativeNode, peers, stop: threading.Event) -> None:
                         "VALUES(?, 0, ?)", (height, block_hash))
                 body = json.dumps({"vote": signed.to_dict()}).encode("utf-8")
                 request = urllib.request.Request(
-                    f"http://{peer}/v5/vote", data=body,
+                    f"{_v5_scheme}://{peer}/v5/vote", data=body,
                     headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(request, timeout=5):
                     pass

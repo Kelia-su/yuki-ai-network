@@ -113,6 +113,14 @@ $DOMAIN {
 		-Server
 	}
 
+	# Block node-internal management paths that belong only on the
+	# dispatch server (never served by this dashboard app).  Listed
+	# here as defence-in-depth: even if the two services share a vhost
+	# or Caddy is reconfigured to also proxy the dispatch port, these
+	# paths are never publicly reachable.
+	@management path /runtime /bonds /runtime/* /bonds/*
+	respond @management 404
+
 	reverse_proxy 127.0.0.1:$PORT
 }
 EOF

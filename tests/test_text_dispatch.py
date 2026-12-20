@@ -2021,3 +2021,55 @@ def test_cpu_training_is_refused_for_settlement(tmp_path, fixture, monkeypatch):
                 corpus_path=fixture.corpus, settlement_day=0, window_id="w-cpu")
     finally:
         stop(context)
+
+
+# ---------------------------------------------------------------------------
+# Trusted-proxy real-IP extraction (P0-7): rate limiting must key on the
+# actual client address behind Caddy/nginx, and must ignore spoofed
+# X-Real-IP / X-Forwarded-For headers from untrusted connections.
+# ---------------------------------------------------------------------------
+
+class _HeaderBag(dict):
+    """dict with case-insensitive .get() semantics like http.client headers."""
+
+    def get(self, key, default=None):
+        for k, v in self.items():
+            if k.lower() == key.lower():
+                return v
+        return default
+
+
+def test_real_client_ip_ignores_headers_from_untrusted_peers():
+    from yuki.text_dispatch import _real_client_ip
+    trusted = frozenset({"127.0.0.1"})
+    headers = _HeaderBag({"X-Real-IP": "6.6.6.6",
+                          "X-Forwarded-For": "6.6.6.6"})
+    assert _real_client_ip(headers, "203.0.113.9", trusted) == "203.0.113.9"
+    assert _real_client_ip(headers, "203.0.113.9", None) == "203.0.113.9"
+
+
+def test_real_client_ip_honours_forwarded_headers_from_trusted_proxy():
+    from yuki.text_dispatch import _real_client_ip
+    trusted = frozenset({"10.0.0.5"})
+    assert _real_client_ip(
+        _HeaderBag({"X-Real-IP": "198.51.100.7"}), "10.0.0.5", trusted) == "198.51.100.7"
+    assert _real_client_ip(
+        _HeaderBag({"X-Forwarded-For": "198.51.100.8, 10.0.0.5"}),
+        "10.0.0.5", trusted) == "198.51.100.8"
+    # Comma list in X-Real-IP itself: only the first entry is used.
+    assert _real_client_ip(
+        _HeaderBag({"X-Real-IP": "198.51.100.9, 10.0.0.9"}),
+        "10.0.0.5", trusted) == "198.51.100.9"
+    # Trusted proxy but no headers: socket address wins.
+    assert _real_client_ip(_HeaderBag(), "10.0.0.5", trusted) == "10.0.0.5"
+
+
+def test_trusted_proxy_env_parses_and_fails_closed(monkeypatch):
+    from yuki.text_dispatch import _trusted_proxies_from_env, DispatchError
+    monkeypatch.delenv("YUKI_TRUSTED_PROXY", raising=False)
+    assert _trusted_proxies_from_env() is None
+    monkeypatch.setenv("YUKI_TRUSTED_PROXY", "10.0.0.5, 10.0.0.6")
+    assert _trusted_proxies_from_env() == frozenset({"10.0.0.5", "10.0.0.6"})
+    monkeypatch.setenv("YUKI_TRUSTED_PROXY", "not-an-ip")
+    with pytest.raises(DispatchError):
+        _trusted_proxies_from_env()
