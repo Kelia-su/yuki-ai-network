@@ -6,12 +6,9 @@ from __future__ import annotations
 
 import csv
 import importlib.util
-import sys
 import threading
 from pathlib import Path
 from unittest.mock import patch
-
-import pytest
 
 # ---------------------------------------------------------------------------
 # Load the script as a module
@@ -168,7 +165,6 @@ def _side_effects(*responses):
 def test_run_monitor_clean_ticks(tmp_path):
     """Happy-path: v5 blocks advancing, no events, CSV written."""
     csv_path = tmp_path / "out.csv"
-    tick = 0
     heads = [
         {"height": i, "version": 5, "hash": "a" * 63 + str(i % 10)}
         for i in range(5)
@@ -179,7 +175,6 @@ def test_run_monitor_clean_ticks(tmp_path):
     stop = threading.Event()
 
     def _fake_fetch(url, timeout=8.0):
-        nonlocal gen
         try:
             return next(gen)
         except StopIteration:

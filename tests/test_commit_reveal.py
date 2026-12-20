@@ -244,7 +244,10 @@ def test_submit_before_reveal_delay_raises_conflict(tmp_path, fixture):
         )
         with pytest.raises(HTTPError) as exc:
             _post_result(ctx.url, fixture.payload)
-        assert exc.value.code == 409
+        # The reveal delay is a transient state, not a permanent rejection:
+        # the coordinator must answer 429 so the worker retries instead of
+        # abandoning the submission.
+        assert exc.value.code == 429
         body = json.loads(exc.value.read())
         assert "reveal window has not opened yet" in body["error"]
     finally:

@@ -35,6 +35,8 @@ def referenced_digests(db_path: Path) -> set[str]:
     needed: set[str] = set()
     uri = f"file:{db_path}?mode=ro"
     with sqlite3.connect(uri, uri=True) as conn:
+        # Core references: these queries exist on every schema version the
+        # dispatcher can open, so a failure here still aborts the prune.
         for sql, column in (
             ("SELECT baseline_sha FROM text_dispatch_tasks", 0),
             ("SELECT corpus_sha FROM text_dispatch_tasks", 0),
@@ -45,6 +47,28 @@ def referenced_digests(db_path: Path) -> set[str]:
                 needed.update(row[column] for row in conn.execute(sql) if row[column])
             except sqlite3.DatabaseError as exc:
                 raise SystemExit(f"cannot read {db_path}: {exc}") from exc
+        # Live-work references: evidence and checkpoints that still belong to
+        # unsettled work must survive pruning even when they are older than
+        # the threshold.  Pruning them would make a pending_review work
+        # un-replayable — exactly the artefact the promote sweep and a later
+        # challenge need.  These tables/columns appeared in later migrations,
+        # so an older database simply contributes nothing instead of aborting.
+        for sql, column in (
+            ("SELECT step_leaf_digest FROM works WHERE status = 'pending_review'", 0),
+            ("SELECT share_digest FROM work_shares", 0),
+            ("SELECT checkpoint_sha256 FROM text_commitments", 0),
+            ("SELECT evidence_sha256 FROM text_commitments", 0),
+            ("SELECT evidence_digest FROM replica_evidence", 0),
+            ("SELECT checkpoint_sha256 FROM replica_slots", 0),
+            ("SELECT evidence_digest FROM replica_slots", 0),
+            ("SELECT share_digest FROM challenges", 0),
+        ):
+            try:
+                needed.update(row[column] for row in conn.execute(sql) if row[column])
+            except sqlite3.DatabaseError:
+                # Missing table/column on a pre-migration database: nothing to
+                # protect from that source; other sources above still apply.
+                continue
     return needed
 
 

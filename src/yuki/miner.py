@@ -667,7 +667,12 @@ def parse_job(payload: dict) -> MiningJob | None:
 def receipt_weight(receipt: dict, assignment_digest: str) -> Decimal:
     if not isinstance(receipt, dict):
         raise ProtocolError("worker receipt must be an object")
-    if receipt.get("status") != "audited_pass":
+    # pending_review is a valid accepted status: the work is in the pool and
+    # will be promoted once a matching auditor confirms it.  Rejecting it here
+    # causes the miner to retry the submission as if it had not been accepted,
+    # leading to a "different result occupies this coordinate" conflict and
+    # stopping the job loop.
+    if receipt.get("status") not in ("audited_pass", "pending_review"):
         raise ProtocolError("worker receipt is not audited_pass")
     returned_digest = receipt.get("assignment_digest")
     if returned_digest is not None and returned_digest != assignment_digest:
