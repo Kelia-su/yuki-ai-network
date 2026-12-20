@@ -29,3 +29,8 @@ runs/
 # The research model artifact is an explicit release, not a cache.
 !release/**/*.pt
 dist/
+
+# Per-machine benchmark snapshots (GPU type, training losses, weight snapshots).
+# These are reproducible measurement files and must not be committed.
+local.json
+remote.json

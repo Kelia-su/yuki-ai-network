@@ -1,4 +1,4 @@
-﻿# Status: what works, what is pending, what is research
+# Status: what works, what is pending, what is research
 
 
 

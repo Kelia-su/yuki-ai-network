@@ -1,4 +1,4 @@
-﻿# Yuki replica audit 鈥?external review package
+# Yuki replica audit 鈥?external review package
 
 Status: release candidate. This document defines what an independent reviewer
 should inspect and what is explicitly out of scope.

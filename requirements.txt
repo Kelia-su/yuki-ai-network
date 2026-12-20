@@ -11,7 +11,9 @@
 #
 # CPU-only training works without torch (synthetic-delta mode).
 
-cryptography>=42.0,<51
+# Upper bound tracks the newest major whose wheels we have audited CI runs
+# against; constraints.txt pins the exact CI version (currently 51.0.1).
+cryptography>=42.0,<52
 numpy>=1.26,<3
 argon2-cffi>=23.1,<26
 dilithium-py>=1.5,<2

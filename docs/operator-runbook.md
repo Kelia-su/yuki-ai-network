@@ -133,6 +133,9 @@ token alike; the token check remains as a second factor.
 | `YUKI_REQUIRE_COMMITMENT` | 0 | require a signed `/text-commit` before a result (set 1 in production) |
 | `YUKI_HTTP_MAX_CONCURRENCY` | 16 | concurrent HTTP request handlers per dispatch/RPC server, clamped to 1..256; excess connections get a retryable 503 without spawning a thread |
 | `YUKI_PROMOTE_ACCOUNTS` | unset | comma/whitespace separated 32-byte hex accounts allowed to call `POST /promote-pending`; unset or empty disables the route (403) |
+| `YUKI_TRUSTED_PROXY` | unset | comma-separated list of **IP literals** for reverse-proxy peers (e.g. `127.0.0.1`); when the TCP connection arrives from one of these addresses the dispatcher reads the real client IP from `X-Real-IP` (or the first entry of `X-Forwarded-For`) for per-IP rate limiting — headers from other connections are ignored to prevent spoofing |
+| `YUKI_COMMIT_REVEAL` | 0 | require a `delta_commitment` field in `/text-commit`; mainnet forces this on unconditionally |
+| `YUKI_V5_TLS` | 0 | set to `1` to use `https://` for all v5 consensus peer connections (`/v5/proposal`, `/v5/proposal/content`, `/v5/vote`); a warning is logged at startup when non-loopback peers are used without TLS |
 
 | `YUKI_LAN_TOKEN_FILE` | unset | required for LAN mode; the server refuses to start without it |
 
