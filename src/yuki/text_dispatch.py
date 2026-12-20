@@ -1039,6 +1039,13 @@ class TextCoordinator:
             header, _ = text_work.parse_evidence(evidence)
             checkpoint_sha = digest(checkpoint)
             evidence_sha = digest(evidence)
+            # Optional canonical path hash from the evidence header: lets
+            # settlement dedup works that share one corpus+baseline path.
+            # Legacy evidence omits the field entirely; malformed values are
+            # rejected rather than silently stored.
+            canonical_path_hash = ""
+            if header.get("canonical_path_hash") is not None:
+                canonical_path_hash = checked_digest(header["canonical_path_hash"])
             if header["result_checkpoint_sha256"] != checkpoint_sha:
                 raise DispatchError("checkpoint does not match signed evidence")
             commitment = self.commitment_for(assignment.digest)
@@ -1168,6 +1175,12 @@ class TextCoordinator:
                 share_sha = digest(share_bytes)
                 self._put_object(archive, share_sha, share_bytes)
                 self.node.record_work_share(result["work"]["work_id"], share_sha)
+                if canonical_path_hash:
+                    with self.node.store.transaction() as _cph_conn:
+                        _cph_conn.execute(
+                            "UPDATE works SET canonical_path_hash = ? "
+                            "WHERE work_id = ? AND canonical_path_hash IS NULL",
+                            (canonical_path_hash, result["work"]["work_id"]))
                 return self._receipt(result["work"], key, checkpoint_sha,
                                      status="audited_pass")
             if self.audit_budget_seconds and not self.audit_budget_remaining(assignment.account):
@@ -1221,6 +1234,12 @@ class TextCoordinator:
                 share_sha = digest(share_bytes)
                 self._put_object(archive, share_sha, share_bytes)
                 self.node.record_work_share(result["work"]["work_id"], share_sha)
+                if canonical_path_hash:
+                    with self.node.store.transaction() as _cph_conn:
+                        _cph_conn.execute(
+                            "UPDATE works SET canonical_path_hash = ? "
+                            "WHERE work_id = ? AND canonical_path_hash IS NULL",
+                            (canonical_path_hash, result["work"]["work_id"]))
                 status = ("pending_review"
                           if str(result["work"].get("status")) == "pending_review"
                           else "audited_pass")

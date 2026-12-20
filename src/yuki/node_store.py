@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterator
 
 SUPPORTED_NETWORKS = ("yuki-testnet", "yuki-devnet", "yuki-mainnet")
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 41
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -1191,6 +1191,13 @@ class NodeStore:
         if "commit_cert_json" not in columns:
             conn.execute("ALTER TABLE blocks ADD COLUMN commit_cert_json TEXT")
 
+    @staticmethod
+    def _migrate_to_41(conn: sqlite3.Connection) -> None:
+        """Version 41: canonical_path_hash column on works for corpus+baseline dedup."""
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(works)")}
+        if "canonical_path_hash" not in columns:
+            conn.execute("ALTER TABLE works ADD COLUMN canonical_path_hash TEXT")
+
     @classmethod
     def migrate(cls, conn: sqlite3.Connection, from_version: int) -> int:
         """Apply every migration between ``from_version`` and SCHEMA_VERSION."""
@@ -1211,7 +1218,8 @@ class NodeStore:
                  33: cls._migrate_to_33, 34: cls._migrate_to_34,
                  35: cls._migrate_to_35, 36: cls._migrate_to_36,
                  37: cls._migrate_to_37, 38: cls._migrate_to_38,
-                 39: cls._migrate_to_39, 40: cls._migrate_to_40}
+                 39: cls._migrate_to_39, 40: cls._migrate_to_40,
+                 41: cls._migrate_to_41}
         version = from_version
         while version < SCHEMA_VERSION:
             next_version = version + 1
@@ -1292,6 +1300,7 @@ class NodeStore:
             self._migrate_to_38(conn)
             self._migrate_to_39(conn)
             self._migrate_to_40(conn)
+            self._migrate_to_41(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
