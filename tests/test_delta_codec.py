@@ -286,7 +286,13 @@ def test_codec_bound_exceeds_tolerance_fails_audit(codec_fixture):
     from yuki.text_work import EVIDENCE_MAGIC
     from yuki import canonical
 
-    # Build valid topk evidence first
+    # Extract step_merkle_root from honest evidence so the P0-6a loss/Merkle
+    # checks pass before we reach the codec error bound check.
+    _merkle_hex = header_honest.get("step_merkle_root", "")
+    _step_root = bytes.fromhex(_merkle_hex) if _merkle_hex else None
+
+    # Build valid topk evidence first (include step_merkle_root so replay
+    # verification passes; the tamper is only the codec error bound field).
     codec_ev = encode_evidence(
         fix["assignment"],
         delta=delta_honest,
@@ -295,6 +301,7 @@ def test_codec_bound_exceeds_tolerance_fails_audit(codec_fixture):
         delta_codec="topk",
         delta_topk_fraction=0.5,
         delta_quantise=False,
+        step_merkle_root=_step_root,
     )
     # Patch the header to have an absurdly large bound
     offset = len(EVIDENCE_MAGIC)

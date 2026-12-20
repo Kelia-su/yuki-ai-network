@@ -15,6 +15,7 @@ import base64
 import hashlib
 import json
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -29,7 +30,8 @@ from yuki.accounts import registration_message
 from yuki.crypto.hybrid import HybridKeyPair
 from yuki.crypto.wallet import Wallet
 from yuki.native_node import NativeNode
-from yuki.text_dispatch import TextCoordinator, make_server, challenge_message, CHALLENGE_CONTEXT
+from yuki.text_dispatch import (TextCoordinator, make_server, challenge_message,
+                                 CHALLENGE_CONTEXT, mining_message, MINING_CONTEXT)
 from yuki.text_work import serialise_leaf_data, deserialise_leaf_data
 
 
@@ -130,9 +132,19 @@ def _post_result(url, payload):
         return json.load(r)
 
 
-def _get_bisect(url, work_id, lo, hi):
+def _get_bisect(url, work_id, lo, hi, wallet):
     path = f"/text-bisect-step?work_id={work_id}&lo={lo}&hi={hi}"
-    with urlopen(url + path, timeout=10) as r:
+    # Bisect reads require a signed MINING_CONTEXT header trio (P0-6b).
+    stamp = int(time.time())
+    signature = wallet.key_pair().sign(
+        mining_message("/text-bisect-step", wallet.address(), stamp),
+        ctx=MINING_CONTEXT)
+    headers = {
+        "X-Yuki-Account": wallet.address().hex(),
+        "X-Yuki-Time": str(stamp),
+        "X-Yuki-Signature": signature.to_bytes().hex(),
+    }
+    with urlopen(Request(url + path, headers=headers), timeout=10) as r:
         return json.load(r)
 
 
@@ -204,7 +216,7 @@ def test_bisect_step_returns_sub_root(tmp_path, fixture):
         work_id = receipt["work_id"]
 
         # Retrieve full range (0 to 2 for 3 steps)
-        result = _get_bisect(context.url, work_id, 0, 2)
+        result = _get_bisect(context.url, work_id, 0, 2, fixture.wallet)
         assert result["work_id"] == work_id
         assert result["lo"] == 0
         assert result["hi"] == 2
@@ -240,7 +252,7 @@ def test_bisect_step_sub_range(tmp_path, fixture):
         leaves = deserialise_leaf_data(raw)
 
         # Only request [1, 2]
-        result = _get_bisect(context.url, work_id, 1, 2)
+        result = _get_bisect(context.url, work_id, 1, 2, fixture.wallet)
         expected = merkle.root([merkle.leaf_hash(ld) for ld in leaves[1:3]]).hex()
         assert result["sub_root"] == expected
         assert result["total_steps"] == 3
@@ -254,7 +266,7 @@ def test_bisect_step_out_of_range_returns_400(tmp_path, fixture):
     try:
         receipt = _post_result(context.url, fixture.payload)
         with pytest.raises(HTTPError) as exc:
-            _get_bisect(context.url, receipt["work_id"], 0, 99)
+            _get_bisect(context.url, receipt["work_id"], 0, 99, fixture.wallet)
         assert exc.value.code == 400
     finally:
         _stop(context)
@@ -265,7 +277,7 @@ def test_bisect_step_unknown_work_returns_404(tmp_path, fixture):
     context = _setup(tmp_path, fixture)
     try:
         with pytest.raises(HTTPError) as exc:
-            _get_bisect(context.url, "wu-does-not-exist", 0, 0)
+            _get_bisect(context.url, "wu-does-not-exist", 0, 0, fixture.wallet)
         assert exc.value.code == 404
     finally:
         _stop(context)
@@ -282,7 +294,7 @@ def test_bisect_step_no_stored_leaves_returns_404(tmp_path, fixture):
             conn.execute("UPDATE works SET step_leaf_digest = NULL WHERE work_id = ?",
                          (work_id,))
         with pytest.raises(HTTPError) as exc:
-            _get_bisect(context.url, work_id, 0, 0)
+            _get_bisect(context.url, work_id, 0, 0, fixture.wallet)
         assert exc.value.code == 404
     finally:
         _stop(context)
