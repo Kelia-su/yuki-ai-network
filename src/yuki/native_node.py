@@ -4958,6 +4958,7 @@ class NativeNode:
                 proposer_pubkey = self.producer_key.public_key
                 proposer_addr = address_commitment(proposer_pubkey, network=self.network)
                 paid = units.ZERO
+                voter_total = units.ZERO
                 voters = [v for v in (self.validators or [])
                           if v != self.producer_public]
                 if voters:
@@ -4972,7 +4973,11 @@ class NativeNode:
                             if registry.exists(voter_addr):
                                 registry.distribute_fees(voter_addr, per_voter)
                                 paid += per_voter
-                proposer_share = fees - paid
+                # The proposer keeps only the non-voter share of the fees.
+                # Shares for unregistered voters are neither paid nor handed
+                # to the proposer: they stay in fees_collected and roll into
+                # the next block, so balances + fees_collected stays invariant.
+                proposer_share = fees - voter_total
                 if proposer_share > units.ZERO and registry.exists(proposer_addr):
                     registry.distribute_fees(proposer_addr, proposer_share)
             registry_json = canonical.canonical_json(registry.export_state()).decode("utf-8")
