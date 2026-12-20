@@ -1,8 +1,11 @@
 # Yuki AI Network
 
-Decentralised AI training network. Workers contribute GPU/CPU compute to train
-language model segments; signed results are audited on-chain and rewarded in
-YUKI tokens.
+Centralized research testnet for distributed AI training. Workers contribute
+GPU/CPU compute to train language model segments; signed results are audited by
+independent replay and settled on a chain-structured testnet ledger. Blocks are
+proposed by the coordinator and co-signed by a 3-of-3 validator set; there is
+no public P2P consensus network. Rewards are paid in test YUKI (tYUKI), which
+exists only for testnet accounting and carries no value.
 
 **Testnet live** · [yukiainetwork.com](https://yukiainetwork.com) ·
 [Explorer](https://yukiainetwork.com/explorer.html) ·

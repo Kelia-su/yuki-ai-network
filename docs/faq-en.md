@@ -12,7 +12,7 @@ It is not a chatbot, not a GPU marketplace, and not a launched public mainnet.
 
 Today it is a native testnet ledger with accounts, post-quantum signatures (Ed25519 + ML-DSA-44), transfers, blocks and settlement records, run by a centralized coordinator with a single active block producer.
 
-Multi-producer BFT blocks (v5, round-robin proposer, signed commit certificates) are implemented and tested but not yet activated. The accurate description is: a distributed-training testnet with a chain-structured ledger, not a P2P consensus network.
+Multi-producer v5 blocks (round-robin proposer, signed commit certificates) are implemented, tested and **activated on the internal research testnet** with a 3-of-3 validator set. The accurate description is: a centralized research testnet with coordinator-proposed, multi-signed blocks — not an open P2P consensus network.
 
 ## 3. Is there a token? Does test YUKI have value?
 

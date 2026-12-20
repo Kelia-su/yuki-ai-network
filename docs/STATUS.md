@@ -10,19 +10,31 @@ question does not belong in the second.
 
 
 
-Current baseline: commit `777159c`. The working tree is clean and
+Current baseline: the 2026-12-20 external-audit hardening series (TOCTOU pin,
+peer-audit grants/checkpoint binding, replay losses/Merkle verification,
+commit-reveal delta commitments, trusted-proxy rate limiting, v5 transport TLS
+switch). The working tree is clean and `pyflakes src scripts tests` reports
+nothing.
 
-`pyflakes src scripts tests` reports nothing.
+Current suite (2026-12-20): full local run exited 0 (green) after the
+hardening series; CI green on GitHub Actions (`pytest` + `package` jobs).
 
-
-
-Current suite (2026-12-18): **1331 passed**, CI green on GitHub Actions (`pytest` + `package` jobs).
+All ledger amounts use 12 decimal places (`units.DECIMALS = 12`); rewards floor
+to 10^-12 and the remainder stays unissued. Docs quoting 8-decimal figures are
+rounding choices for bound constants, not a different ledger precision.
 
 VPS node running v0.9 code at `yukiainetwork.com`, serving `/yuki-api/health` and `/yuki-api/head` live.
 
-Three-validator BFT consensus (VPS / 101 / 154) active since height 243: every block settles as `v5-quorum, votes=3`.
+Three-validator v5 multi-producer consensus (VPS / 101 / 154) active since
+height 243: blocks are coordinator-proposed and 3-of-3 co-signed
+(`v5-quorum, votes=3`). This is an internal research testnet, not an open
+P2P consensus network.
 
-7-day soak test started 2026-12-18 21:54 CST at height 270.
+7-day soak test (first attempt started 2026-12-18 21:54 CST at height 270) is
+superseded: monitoring tooling (`scripts/soak_test.py`,
+`scripts/v5_monitor.py`) landed with the hardening series, and the definitive
+7-day soak restarts from the post-audit code baseline with target height
+start + 20160, zero v4 fallbacks and zero ledger gaps as its pass criteria.
 
 Previous suite (2026-12-12): **1331 passed in 461 seconds**, single-host CPU,
 
