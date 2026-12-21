@@ -85,3 +85,32 @@ def test_polka_round_must_match_valid_round():
     engine.start_round(height=1, round=2)
     with pytest.raises(BFTError):
         engine.propose(block_b, valid_round=0, polka=proof)
+
+
+def test_valid_round_does_not_advance_without_a_polka():
+    """Reproposing the locked block without a polka must not move valid_round.
+
+    The locked value was polkaed in round 0, so valid_round is 0.  A caller
+    that supplies a bare valid_round (no polka certificate) while reproposing
+    the locked block must not be able to overwrite valid_round with an
+    unproven value: nothing attests a quorum saw this block in that round.
+    """
+    engine, block_a, _polka, _p = setup_locked()
+    assert engine.valid_round == 0
+    engine.start_round(height=1, round=1)
+    engine.propose(block_a, valid_round=5)  # no polka supplied
+    assert engine.valid_round == 0, (
+        "valid_round advanced to an unproven round without a polka")
+
+
+def test_valid_round_advances_with_a_polka():
+    engine, _block_a, _polka, p = setup_locked()
+    chain_b = Chain.genesis(p, {digest("alice"): 100}, require_signatures=False)
+    block_b = chain_b.produce_block((), timestamp=2, proposer=p.validators[3])
+    votes = tuple(vote(engine, i, block_b.header.hash_hex(), "prevote", round_no=1)
+                  for i in range(3))
+    proof = PolkaCertificate(chain_id=7, height=1, round=1,
+                             block_hash=block_b.header.hash_hex(), votes=votes)
+    engine.start_round(height=1, round=2)
+    engine.propose(block_b, valid_round=1, polka=proof)
+    assert engine.valid_round == 1

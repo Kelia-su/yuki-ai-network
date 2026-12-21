@@ -338,3 +338,88 @@ def test_legacy_evidence_parses_as_before(codec_fixture):
     for name, arr in delta.items():
         assert arr.dtype == np.float64
         assert np.all(np.isfinite(arr))
+
+
+# ---------------------------------------------------------------------------
+# 12. n_tensors OOM guard: blob with excessive tensor count is rejected
+# ---------------------------------------------------------------------------
+
+def test_decode_rejects_excessive_tensor_count():
+    """A blob claiming _MAX_TENSORS+1 tensors must be rejected immediately."""
+    import struct, zlib
+    from yuki.delta_codec import MAGIC, CODEC_VERSION, _MAX_TENSORS, DeltaCodecError, decode_delta_topk
+    # Craft a blob whose header claims one more tensor than the limit.
+    # We don't need valid tensor data: the guard fires before iterating.
+    hdr = MAGIC + struct.pack("<II", CODEC_VERSION, _MAX_TENSORS + 1)
+    crc = struct.pack("<I", zlib.crc32(hdr) & 0xFFFFFFFF)
+    blob = hdr + crc
+    import pytest
+    with pytest.raises(DeltaCodecError, match="tensor count"):
+        decode_delta_topk(blob)
+
+
+# ---------------------------------------------------------------------------
+# 13. cross-tensor cumulative element guard
+# ---------------------------------------------------------------------------
+
+def test_decode_rejects_excessive_cumulative_elements():
+    """Multiple tensors whose combined size exceeds _MAX_TOTAL_ELEMENTS is rejected."""
+    import struct, zlib, math
+    from yuki.delta_codec import (
+        MAGIC, CODEC_VERSION, _MAX_TOTAL_ELEMENTS, _MAX_TENSOR_ELEMENTS,
+        DeltaCodecError, decode_delta_topk,
+    )
+    # Each tensor must be <= _MAX_TENSOR_ELEMENTS, but we craft enough of them
+    # so the cumulative count exceeds _MAX_TOTAL_ELEMENTS.
+    # _MAX_TOTAL_ELEMENTS = 512M, _MAX_TENSOR_ELEMENTS = 128M.
+    # 5 tensors each at 128M → 640M > 512M → trips cumulative guard on tensor 5.
+    per_tensor = _MAX_TENSOR_ELEMENTS  # exactly at the per-tensor limit
+
+    def make_tensor_bytes(name: str, nelems: int) -> bytes:
+        nb = name.encode()
+        # shape = (nelems,), k=0, dtype = _DTYPE_FP32
+        return (struct.pack("<H", len(nb)) + nb +
+                struct.pack("<I", 1) + struct.pack("<I", nelems) +
+                struct.pack("<B", 0) +  # _DTYPE_FP32
+                struct.pack("<I", 0))   # k=0
+
+    n_tensors = math.ceil(_MAX_TOTAL_ELEMENTS / per_tensor) + 1  # 5
+    tensors_body = b"".join(
+        make_tensor_bytes(str(i), per_tensor) for i in range(n_tensors)
+    )
+    body = MAGIC + struct.pack("<II", CODEC_VERSION, n_tensors) + tensors_body
+    crc = struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+    blob = body + crc
+    import pytest
+    with pytest.raises(DeltaCodecError, match="cumulative"):
+        decode_delta_topk(blob)
+
+
+# ---------------------------------------------------------------------------
+# 14. fp32 NaN/Inf in values is rejected
+# ---------------------------------------------------------------------------
+
+def test_decode_fp32_rejects_nan_in_values():
+    """A tensor with NaN values in the fp32 branch must be rejected."""
+    import struct, zlib
+    import numpy as np
+    from yuki.delta_codec import (
+        MAGIC, CODEC_VERSION, _DTYPE_FP32, DeltaCodecError, decode_delta_topk,
+    )
+    name_b = b"w"
+    ndim = 1
+    nelems = 4
+    k = 2
+    indices = np.array([0, 1], dtype=np.uint32)
+    values = np.array([float("nan"), 1.0], dtype=np.float32)
+    tensor = (struct.pack("<H", len(name_b)) + name_b +
+              struct.pack("<I", ndim) + struct.pack("<I", nelems) +
+              struct.pack("<B", _DTYPE_FP32) +
+              struct.pack("<I", k) +
+              indices.tobytes() + values.tobytes())
+    body = MAGIC + struct.pack("<II", CODEC_VERSION, 1) + tensor
+    crc = struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+    blob = body + crc
+    import pytest
+    with pytest.raises(DeltaCodecError, match="NaN or Inf"):
+        decode_delta_topk(blob)

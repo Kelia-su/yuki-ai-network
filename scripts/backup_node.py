@@ -16,11 +16,44 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import os
+import re
 import shutil
 import sqlite3
 import sys
 import tempfile
 from pathlib import Path
+
+# Matches a trailing ISO-date suffix in either YYYY-MM-DD or YYYYMMDD form.
+# Stripping it before the family-prefix logic lets the glob correctly cover
+# all archives regardless of which month they were written in.
+_DATE_SUFFIX = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
+
+
+def _family_key(bare_stem: str) -> str:
+    """Return the rotation-family identifier for a bare stem (no extension).
+
+    Applies the same two-step normalization used to derive ``family_prefix``
+    from ``out.stem``:
+
+    1. If the stem ends with an ISO date (YYYY-MM-DD or YYYYMMDD), strip it;
+       the remainder is the full network/family identifier.
+    2. Otherwise drop the last hyphen-separated segment (assumed to be a plain
+       sequence counter).
+
+    Examples::
+
+        "nightly-0"               → "nightly"
+        "yuki-testnet-3"          → "yuki-testnet"
+        "yuki-testnet-2026-12-21" → "yuki-testnet"
+        "yuki-20261221"           → "yuki"
+    """
+    stripped = _DATE_SUFFIX.sub("", bare_stem)
+    if stripped != bare_stem:
+        # A date was removed; the remainder is the unique network identifier.
+        return stripped
+    parts = bare_stem.split("-")
+    return "-".join(parts[:-1]) if len(parts) > 1 else bare_stem
 
 
 def snapshot(source: Path, target: Path) -> None:
@@ -107,10 +140,19 @@ def main() -> int:
         if integrity != "ok":
             print(f"integrity_check failed on the snapshot: {integrity}")
             return 1
-        digest = hashlib.sha256(raw.read_bytes()).hexdigest()
+        # Stream: compute the SHA-256 hash in one pass while compressing,
+        # so the whole snapshot is never held in memory at once.  Write to
+        # a temp file first, then rename atomically so a killed process
+        # never leaves a partial .gz in the archive directory.
         archive = out.with_name(out.name + ".gz")
-        with raw.open("rb") as src, gzip.open(archive, "wb", compresslevel=9) as dst:
-            shutil.copyfileobj(src, dst)
+        tmp_archive = Path(tmp) / "snapshot.db.gz"
+        h = hashlib.sha256()
+        with raw.open("rb") as src, gzip.open(tmp_archive, "wb", compresslevel=9) as gz:
+            for block in iter(lambda: src.read(1 << 20), b""):
+                h.update(block)
+                gz.write(block)
+        digest = h.hexdigest()
+        os.replace(str(tmp_archive), str(archive))
 
     print(f"source      {source} ({source.stat().st_size} bytes)")
     print(f"snapshot    {archive} ({archive.stat().st_size} bytes)")
@@ -126,9 +168,36 @@ def main() -> int:
         # The family is therefore anchored on both ends: same prefix segment
         # AND the same ".db.gz" suffix this script itself produces.
         family_suffix = out.suffix + ".gz"
-        family_glob = out.name.split("-", 1)[0] + "-*" + family_suffix
-        family = sorted(out.parent.glob(family_glob),
-                        key=lambda p: p.stat().st_mtime, reverse=True)
+        # Strip a trailing ISO-date suffix (YYYY-MM-DD or YYYYMMDD) before
+        # computing the family prefix.  Without this, "yuki-2026-12-21.db"
+        # splits into ["yuki","2026","12","21"] and dropping the last element
+        # gives "yuki-2026-12-*" — a glob that misses archives from other
+        # months in the same rotation family.
+        net_stem = _DATE_SUFFIX.sub("", out.stem)
+        if net_stem != out.stem:
+            # A date suffix was stripped; the remaining string is the full
+            # network/family identifier — use it directly without further
+            # splitting so "yuki-testnet-2026-12-21" → prefix "yuki-testnet".
+            family_prefix = net_stem
+        else:
+            # No recognisable date suffix: drop the last hyphen-segment
+            # (presumed to be a plain sequence counter) as before.
+            out_stem_parts = net_stem.split("-")
+            family_prefix = (
+                "-".join(out_stem_parts[:-1]) if len(out_stem_parts) > 1
+                else net_stem
+            )
+        family_glob = family_prefix + "-*" + family_suffix
+        # Filter candidates: only rotate archives whose own date-stripped stem
+        # equals family_prefix.  Without this filter, a generic prefix such as
+        # "yuki" (from "yuki-2026-12-21.db") would match both
+        # "yuki-testnet-20261221.db.gz" and "yuki-mainnet-20261221.db.gz",
+        # deleting a different network's archives.  The equality check on the
+        # stripped stem keeps only archives that belong to the same family.
+        family = sorted(
+            [p for p in out.parent.glob(family_glob)
+             if _family_key(p.with_suffix("").stem) == family_prefix],
+            key=lambda p: p.stat().st_mtime, reverse=True)
         for stale in family[args.keep:]:
             stale.unlink()
             print(f"pruned      {stale}")

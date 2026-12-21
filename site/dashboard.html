@@ -1840,7 +1840,7 @@
           <span class="tape tape-top"></span>
           <div>
             <div class="step-title">1. 贡献闲置算力</div>
-            <div class="step-sub">RTX 20–60 系 / H100 免保证金接入，下载 v0.8 轻量矿工包即刻运行。</div>
+            <div class="step-sub">RTX 20–60 系 / H100 免保证金接入，安装 v0.2.0 轻量矿工包即刻运行。</div>
           </div>
           <svg width="46" height="46" viewBox="0 0 48 48" fill="none" aria-hidden="true" style="flex-shrink:0;">
             <rect x="6" y="7" width="36" height="12" rx="3" stroke="#231F20" stroke-width="2.5" fill="#FAF5E8"/>
@@ -2378,15 +2378,18 @@
             支持 Windows / Linux 环境下的 RTX 20–60 系消费级显卡（<code class="font-mono">sm_75+</code>）及 H100。8GB 显存显卡开启 <code class="font-mono">grad_checkpoint + AMP</code> 后推荐甜点模型规模为 316M 参数（峰值约 4.9GB 显存）。
           </p>
 
-          <div style="font-weight:800; font-size:0.92rem;">1. 解压 v0.8 矿工发行包并安装依赖</div>
-          <div class="code-block"><button class="copy-btn" data-copy="unzip yuki-miner-v0.8.zip -d yuki-miner && cd yuki-miner&#10;pip install -r requirements.txt">复制</button>unzip yuki-miner-v0.8.zip -d yuki-miner && cd yuki-miner
-pip install -r requirements.txt</div>
+          <div style="font-weight:800; font-size:0.92rem;">1. 安装 v0.2.0 矿工包（从 GitHub Release 下载 .whl）</div>
+          <div class="code-block"><button class="copy-btn" data-copy="pip install yuki_prototype-0.2.0-py3-none-any.whl&#10;# GPU 训练（按 CUDA 版本选一）&#10;pip install torch --index-url https://download.pytorch.org/whl/cu121">复制</button>pip install yuki_prototype-0.2.0-py3-none-any.whl
+# GPU 训练（按 CUDA 版本选一）
+pip install torch --index-url https://download.pytorch.org/whl/cu121</div>
 
-          <div style="font-weight:800; font-size:0.92rem;">2. 初始化本地混合后量子钱包 (Ed25519 + ML-DSA-44)</div>
-          <div class="code-block"><button class="copy-btn" data-copy="python scripts/init_wallet.py --network testnet">复制</button>python scripts/init_wallet.py --network testnet</div>
+          <div style="font-weight:800; font-size:0.92rem;">2. 创建本地混合后量子钱包 (Ed25519 + ML-DSA-44)</div>
+          <div class="code-block"><button class="copy-btn" data-copy="yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD">复制</button>yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD</div>
 
           <div style="font-weight:800; font-size:0.92rem;">3. 启动 DiLoCo 算力矿工节点（免保证金）</div>
-          <div class="code-block"><button class="copy-btn" data-copy="python scripts/start_miner.py --device cuda:0 --grad-checkpoint --amp">复制</button>python scripts/start_miner.py --device cuda:0 --grad-checkpoint --amp</div>
+          <div class="code-block"><button class="copy-btn" data-copy="yuki-miner --url http://COORDINATOR_IP:PORT --wallet wallet.yukibak --password-env YUKI_WALLET_PASSWORD --workdir ./work --allow-lan --lan-token-file lan_token.txt">复制</button>yuki-miner --url http://COORDINATOR_IP:PORT --wallet wallet.yukibak \
+  --password-env YUKI_WALLET_PASSWORD --workdir ./work \
+  --allow-lan --lan-token-file lan_token.txt</div>
         </div>
 
         <!-- Doc Tab 3: Architecture -->

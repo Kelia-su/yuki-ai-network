@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 import hashlib
 from functools import lru_cache
 from yuki import SIGNATURE_SUITE, canonical

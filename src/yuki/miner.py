@@ -1275,9 +1275,36 @@ class MinerSession:
                     continue
                 self._idle_attempts = 0
                 if job.assignment_digest in self.completed:
-                    self._notice_skip(job, "is already completed")
-                    self._sleep_for(self.config.retry_pause)
-                    continue
+                    # Coordinator rollback detection: if the signed result
+                    # payload is still on disk the work may have been
+                    # re-served after a chain rollback.  Attempt an
+                    # idempotent re-send rather than skipping forever.
+                    request_path = (
+                        self.config.workdir / job.assignment_digest
+                        / "result-request.json"
+                    )
+                    if request_path.is_file():
+                        self.console(
+                            f"[rollback?] {_short_digest(job.assignment_digest)} "
+                            "completed locally but re-offered; re-sending saved result"
+                        )
+                        # Evict the stale receipt so _run_job can record a
+                        # fresh acceptance or rejection.  Delete the file so
+                        # it isn't reloaded from disk on the next startup.
+                        receipt_path = (
+                            self.config.workdir / job.assignment_digest
+                            / "receipt.json"
+                        )
+                        try:
+                            receipt_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        del self.completed[job.assignment_digest]
+                        # Fall through to the normal job execution path below.
+                    else:
+                        self._notice_skip(job, "is already completed")
+                        self._sleep_for(self.config.retry_pause)
+                        continue
                 if job.assignment_digest in self._rejected_jobs:
                     self._notice_skip(job, "was already rejected")
                     self._sleep_for(self.config.retry_pause)
@@ -1487,10 +1514,6 @@ def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
 
     # 6. Submit verdict — signature binds work_id + outcome + assignment + timestamp
     stamp = int(time.time())
-    verdict_body = json.dumps({
-        "work_id": work_id, "pass": result.passed,
-        "assignment_digest": assignment_digest,
-    }).encode()
     sig = wallet.key_pair(key_version).sign(
         dispatcher.audit_verdict_message(work_id, result.passed, stamp,
                                           assignment_digest=assignment_digest),
@@ -1505,7 +1528,12 @@ def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
         tok_hdr = getattr(dispatcher, "LAN_TOKEN_HEADER", None)
         if tok_hdr:
             verdict_hdrs[tok_hdr] = lan_token
-    verdict_body = json.dumps({"work_id": work_id, "pass": result.passed}).encode()
+    # assignment_digest must appear in both the signature (above) and the body
+    # so the server can reconstruct the exact signed message.  Omitting it from
+    # the body causes a sig-mismatch 401 because the server uses the body field
+    # when rebuilding audit_verdict_message for verification.
+    verdict_body = json.dumps({"work_id": work_id, "pass": result.passed,
+                               "assignment_digest": assignment_digest}).encode()
     req3 = Request(base + AUDIT_VERDICT_PATH, data=verdict_body, headers=verdict_hdrs)
     with urlopen(req3, timeout=timeout, context=tls_context) as resp:
         verdict_resp = json.loads(resp.read(4096))
