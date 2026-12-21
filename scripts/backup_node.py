@@ -43,7 +43,16 @@ def verify(path: Path) -> tuple[str, int]:
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
-        height = conn.execute("SELECT COALESCE(MAX(height), 0) FROM blocks").fetchone()[0]
+        try:
+            # Only the canonical chain counts: counting every block row
+            # overstates the snapshot when stale/non-canonical rows exist.
+            height = conn.execute(
+                "SELECT COALESCE(MAX(height), 0) FROM blocks "
+                "WHERE canonical = 1").fetchone()[0]
+        except sqlite3.OperationalError:
+            # Pre-genesis snapshot (no blocks table at all) reports height 0
+            # instead of crashing the whole backup run.
+            height = 0
         return integrity, int(height)
     finally:
         conn.close()

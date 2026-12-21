@@ -38,6 +38,10 @@ DEFAULT_INTERVAL = 30.0       # seconds between ticks
 DEFAULT_DURATION = 7 * 24 * 3600  # one week
 _FETCH_TIMEOUT = 8.0
 _V5_VERSION = 5
+# A single same-height tick is normal when the polling interval is shorter
+# than the block interval.  Only alert after this many consecutive equal-height
+# ticks, so short polls don't generate noise.
+STALL_THRESHOLD = 3
 
 
 # ---------------------------------------------------------------------------
@@ -78,30 +82,40 @@ def analyse_tick(
     head: dict | None,
     prev_height: int | None,
     saw_v5: bool,
-) -> tuple[int | None, bool, list[str]]:
+    stall_streak: int = 0,
+) -> tuple[int | None, bool, list[str], int]:
     """Inspect one fetched ``/head`` response.
 
-    Returns ``(new_height, new_saw_v5, problems)`` where *problems* is a list
-    of event-name strings (empty on a clean tick).
+    Returns ``(new_height, new_saw_v5, problems, new_stall_streak)`` where
+    *problems* is a list of event-name strings (empty on a clean tick).
+
+    ``stall_streak`` counts consecutive ticks where the height did not advance.
+    A ``stall`` event is only emitted after ``STALL_THRESHOLD`` consecutive
+    equal-height ticks so short polls (interval < block interval) don't produce
+    false-positive alerts on every normal wait tick.
     """
     problems: list[str] = []
 
     if head is None:
         problems.append("unreachable")
-        return prev_height, saw_v5, problems
+        return prev_height, saw_v5, problems, 0
 
     height = head.get("height")
     version = head.get("version")
 
     if not isinstance(height, int):
         problems.append("bad-head-schema")
-        return prev_height, saw_v5, problems
+        return prev_height, saw_v5, problems, 0
 
     # Height must be non-decreasing; a decrease means a reorg or restart.
+    new_stall_streak = 0
     if prev_height is not None and height < prev_height:
         problems.append("height-decreased")
     elif prev_height is not None and height == prev_height:
-        problems.append("stall")
+        new_stall_streak = stall_streak + 1
+        if new_stall_streak >= STALL_THRESHOLD:
+            problems.append("stall")
+            new_stall_streak = 0  # reset after firing so it re-arms cleanly
 
     # v4 fallback detection: once we see a v5 block, any subsequent non-v5
     # block is a protocol downgrade.
@@ -112,7 +126,7 @@ def analyse_tick(
         elif saw_v5:
             problems.append("v4-fallback")
 
-    return height, new_saw_v5, problems
+    return height, new_saw_v5, problems, new_stall_streak
 
 
 def check_cross_node_consistency(
@@ -167,6 +181,7 @@ def run_monitor(
     deadline = time.monotonic() + duration
     prev_heights: dict[str, int | None] = {u: None for u in node_urls}
     saw_v5: dict[str, bool] = {u: False for u in node_urls}
+    stall_streaks: dict[str, int] = {u: 0 for u in node_urls}
     counters: dict[str, int] = {}
 
     csv_fh, csv_writer = (None, None)
@@ -184,11 +199,13 @@ def run_monitor(
 
             for url in node_urls:
                 head = fetch_head(url)
-                height, new_saw_v5, problems = analyse_tick(
-                    url, head, prev_heights[url], saw_v5[url]
+                height, new_saw_v5, problems, new_streak = analyse_tick(
+                    url, head, prev_heights[url], saw_v5[url],
+                    stall_streak=stall_streaks[url],
                 )
                 prev_heights[url] = height
                 saw_v5[url] = new_saw_v5
+                stall_streaks[url] = new_streak
                 heights[url] = height
                 hashes[url] = head.get("hash") if head else None
 
