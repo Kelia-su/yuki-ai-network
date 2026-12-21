@@ -114,7 +114,7 @@ def analyse_tick(
     height = head.get("height")
     version = head.get("version")
 
-    if not isinstance(height, int):
+    if isinstance(height, bool) or not isinstance(height, int):
         problems.append("bad-head-schema")
         # Same reasoning as unreachable: preserve streak on schema errors.
         return prev_height, saw_v5, problems, stall_streak
@@ -155,7 +155,14 @@ def check_cross_node_consistency(
     urls = [u for u in node_urls if heights.get(u) is not None]
     for i, a in enumerate(urls):
         for b in urls[i + 1:]:
-            if heights[a] == heights[b] and hashes.get(a) != hashes.get(b):
+            # A node that was unreachable this tick keeps its last known
+            # height but has no hash; comparing a real hash against None
+            # would raise a false cross-node-mismatch (fork) alarm.  Only
+            # compare pairs where both hashes are actually known.
+            if (heights[a] == heights[b]
+                    and hashes.get(a) is not None
+                    and hashes.get(b) is not None
+                    and hashes.get(a) != hashes.get(b)):
                 mismatches.append((a, b))
     return mismatches
 

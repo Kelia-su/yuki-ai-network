@@ -331,3 +331,52 @@ def test_main_bad_interval(capsys):
 def test_main_bad_duration(capsys):
     rc = v5m.main(["--nodes", "http://n1", "--duration", "0", "--interval", "1"])
     assert rc == 2
+
+
+# ---------------------------------------------------------------------------
+# cross-node false-fork guard: an unreachable node must not trigger a
+# cross-node-mismatch against a reachable peer at the same height
+# ---------------------------------------------------------------------------
+
+def test_no_mismatch_when_one_hash_is_none():
+    """Same height, one node unreachable this tick (hash None): no fork alert."""
+    urls = ["http://n1", "http://n2"]
+    heights = {"http://n1": 10, "http://n2": 10}
+    hashes = {"http://n1": None, "http://n2": "b" * 64}
+    assert v5m.check_cross_node_consistency(urls, heights, hashes) == []
+
+
+def test_run_monitor_unreachable_peer_does_not_fire_cross_node_mismatch():
+    """One node unreachable while a peer keeps advancing: no false fork alarm."""
+    stop = threading.Event()
+    ticks = [0]
+
+    def _fake_fetch(url, timeout=8.0):
+        if url == "http://n1":
+            ticks[0] += 1
+            return {"height": ticks[0], "version": 5, "hash": "a" * 63 + "1"}
+        # n2 stays unreachable; keeps its previous height and hash=None.
+        if ticks[0] >= 2:
+            stop.set()
+        return None
+
+    with patch.object(v5m, "fetch_head", side_effect=_fake_fetch):
+        counters = v5m.run_monitor(
+            ["http://n1", "http://n2"],
+            duration=5.0,
+            interval=0.0,
+            _stop_event=stop,
+        )
+
+    assert counters.get("unreachable", 0) >= 1
+    assert counters.get("cross-node-mismatch", 0) == 0
+
+
+# ---------------------------------------------------------------------------
+# boolean height must be treated as bad schema, not as the integer 0/1
+# ---------------------------------------------------------------------------
+
+def test_analyse_tick_boolean_height_is_bad_schema():
+    problems = v5m.analyse_tick(
+        "http://n1", {"height": True, "version": 5}, None, False)[2]
+    assert "bad-head-schema" in problems

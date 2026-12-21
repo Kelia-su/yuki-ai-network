@@ -120,19 +120,44 @@ def _trusted_proxies_from_env():
 def _real_client_ip(headers, direct_peer: str, trusted_proxies) -> str:
     """Return the client IP to use for rate limiting.
 
-    On connections from a trusted proxy, the first entry of ``X-Real-IP`` (or
-    ``X-Forwarded-For`` when the proxy only sets that) identifies the actual
-    client.  Anything else — untrusted peers, spoofed headers from outside the
-    proxy, missing headers — falls back to the socket address, so a client can
+    On connections from a trusted proxy, ``X-Real-IP`` (set by the proxy to
+    the socket address it saw) or the **rightmost non-trusted** entry of
+    ``X-Forwarded-For`` identifies the actual client.  Proxies append the
+    address they saw to the right of the forwarded chain, so a client cannot
+    influence that entry by pre-injecting its own ``X-Forwarded-For`` value:
+    its injection lands to the left and is ignored.  Anything else — untrusted
+    peers, spoofed headers from outside the proxy, missing or malformed
+    headers — falls back to the socket address, so a client can
     never pick its own rate-limit key.
     """
     if trusted_proxies and direct_peer in trusted_proxies:
-        forwarded = headers.get("X-Real-IP", "").strip()
-        if not forwarded:
-            forwarded = headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        forwarded = forwarded.split(",")[0].strip()
-        if forwarded:
-            return forwarded[:64]
+        import ipaddress as _ipa
+
+        # Preferred header: the proxy writes the socket address it saw.  Only
+        # the first comma-separated entry is meaningful, and it must parse as
+        # a literal IP before it is trusted as a rate-limit key.
+        real_ip = headers.get("X-Real-IP", "").strip().split(",")[0].strip()
+        if real_ip:
+            try:
+                _ipa.ip_address(real_ip)
+                return real_ip[:64]
+            except ValueError:
+                pass  # malformed: fall through to X-Forwarded-For / peer
+        # Fallback: walk the forwarded chain from the right, skipping trusted
+        # proxy addresses, and accept the first valid non-trusted literal.
+        # Leftmost entries are client-controlled and must never be used.
+        xff = headers.get("X-Forwarded-For", "")
+        if xff:
+            for entry in reversed(xff.split(",")):
+                entry = entry.strip()
+                if not entry:
+                    continue
+                try:
+                    _ipa.ip_address(entry)
+                except ValueError:
+                    continue
+                if entry not in trusted_proxies:
+                    return entry[:64]
     return direct_peer
 # /promote-pending replays every pending work, which is operator maintenance,
 # not a worker action.  Only the registered accounts named here may trigger it.
@@ -1214,7 +1239,9 @@ class TextCoordinator:
                     "result signature does not match the registered worker key"
                 ) from exc
             # The submitter is authenticated: safe to decompress and parse now.
-            header, _ = text_work.parse_evidence(evidence)
+            # Keep the parsed delta: the commit-reveal branch below reuses it
+            # instead of paying a second decompress/parse of the same bytes.
+            header, cached_delta = text_work.parse_evidence(evidence)
             # Optional canonical path hash from the evidence header: lets
             # settlement dedup works that share one corpus+baseline path.
             # Legacy evidence omits the field entirely; malformed values are
@@ -1254,7 +1281,7 @@ class TextCoordinator:
                             f"current height {current_height}, "
                             f"delay {self.reveal_delay_blocks} blocks); "
                             f"retry after ~{remaining} more blocks"))
-                    _, submitted_delta = text_work.parse_evidence(evidence)
+                    submitted_delta = cached_delta
                     from . import audit as _audit
                     actual_dc = _audit.delta_digest(submitted_delta)
                     if actual_dc != stored_dc:
@@ -1372,6 +1399,13 @@ class TextCoordinator:
                             "UPDATE works SET canonical_path_hash = ? "
                             "WHERE work_id = ? AND canonical_path_hash IS NULL",
                             (canonical_path_hash, result["work"]["work_id"]))
+                # A trusted unsampled skip is still an accepted training
+                # submission for duty-audit quota purposes; without this the
+                # account's train_count silently stops advancing whenever the
+                # trust mode is enabled.
+                if self.audit_quota_ratio > 0:
+                    with self.node.store.transaction() as _qconn:
+                        self._audit_quota_mod.record_train(_qconn, assignment.account)
                 return self._receipt(result["work"], key, checkpoint_sha,
                                      status="audited_pass")
             if self.audit_budget_seconds and not self.audit_budget_remaining(assignment.account):

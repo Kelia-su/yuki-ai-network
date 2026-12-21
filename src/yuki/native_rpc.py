@@ -250,6 +250,19 @@ class NativeRequestHandler(BaseHTTPRequestHandler):
                 from .consensus.types import Vote
                 from .consensus.signing import VOTE_CTX
                 vote = Vote.from_dict(raw_vote)
+                # Cheap state pre-check BEFORE the ML-DSA verify: a vote whose
+                # (height, block_hash, chain_id) does not match the pending
+                # proposal is dropped without touching the hybrid crypto lock.
+                # Vote verification serialises on a global post-quantum lock, so
+                # flooding /v5/vote with off-round votes would otherwise starve
+                # every other signature operation on the node.
+                with state.lock:
+                    if (state.pending_height is None
+                            or vote.height != state.pending_height
+                            or vote.block_hash != state.pending_hash
+                            or vote.chain_id != state.chain_id):
+                        self.reply({"error": "vote does not match pending proposal"}, 409)
+                        return
                 # Verify the vote signature against the configured validator set
                 _validator_pubkeys = getattr(self.node, "_validator_pubkeys", {})
                 v = _validator_pubkeys.get(vote.validator)
@@ -260,12 +273,6 @@ class NativeRequestHandler(BaseHTTPRequestHandler):
                     self.reply({"error": "invalid vote signature"}, 400)
                     return
                 with state.lock:
-                    if (state.pending_height is None
-                            or vote.height != state.pending_height
-                            or vote.block_hash != state.pending_hash
-                            or vote.chain_id != state.chain_id):
-                        self.reply({"error": "vote does not match pending proposal"}, 409)
-                        return
                     state.votes[vote.validator] = vote.to_dict()
                 self.reply({"ok": True})
             except (ValueError, KeyError, TypeError) as exc:
