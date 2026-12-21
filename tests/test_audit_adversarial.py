@@ -767,3 +767,113 @@ def test_audit_missing_step_merkle_root_fails(adv_fixture, tmp_path):
         assert "step_merkle_root" in result.reason, result.reason
     finally:
         _stop(ctx)
+
+
+# ---------------------------------------------------------------------------
+# Tests 13-14: audit_job never serves pending_review; credit rejects it safely
+# ---------------------------------------------------------------------------
+
+def _insert_pending_review_work(ctx, f, work_dir: Path):
+    """Record a pending_review row directly via native_node, bypassing the
+    dispatch layer.  Returns the work_id string."""
+    produced = text_work.run_worker_segment(
+        ctx.assignment,
+        baseline_path=f.baseline_path,
+        corpus_path=f.corpus_path,
+        work_dir=work_dir,
+    )
+    ev = Path(produced.evidence_path).read_bytes()
+    kp = f.worker_wallet.key_pair()
+    signed = text_work.build_signed_share(
+        ctx.assignment,
+        evidence_digest=hashlib.sha256(ev).hexdigest(),
+        key_pair=kp,
+    )
+    result = ctx.node.record_pending_review_work(
+        ctx.assignment,
+        evidence_bytes=ev,
+        signed_share=signed,
+        public_key=kp.public_key,
+        settlement_day=0,
+        window_id="win-0",
+        reason="backend mismatch: simulated for regression test",
+    )
+    assert result["work"]["status"] == "pending_review"
+    return result["work"]["work_id"]
+
+
+def test_audit_job_never_returns_pending_review_work(adv_fixture, tmp_path):
+    """audit_job must only serve 'audited' rows; a pending_review row must
+    never be returned as an audit target.
+
+    If audit_job served pending_review, credit_audit_verdict would score
+    the peer auditor as matches=False (no stored pass/fail yet) and
+    permanently burn their verdict slot and read grant.
+    """
+    f = adv_fixture
+    ctx = _fresh_ctx(tmp_path / "t13", f, task_id="adv-task-pending-job",
+                     extra_env={"YUKI_TRUST_UNSAMPLED": "1", "YUKI_AUDIT_RATE": "1",
+                                "YUKI_ALLOW_INSECURE_TRUST": "1"})
+    try:
+        peer = _fresh_peer(ctx, f)
+        # Insert a pending_review row (the only work in the store).
+        _insert_pending_review_work(ctx, f, tmp_path / "t13" / "pending-work")
+
+        # audit_job must report no eligible work (not the pending_review row).
+        stamp = int(time.time())
+        sig = peer.key_pair().sign(
+            mining_message("/text-audit-job", peer.address(), stamp),
+            ctx=MINING_CONTEXT)
+        result = ctx.coordinator.audit_job({
+            "X-Yuki-Account": peer.address().hex(),
+            "X-Yuki-Time": str(stamp),
+            "X-Yuki-Signature": sig.to_bytes().hex(),
+        })
+        assert result.get("job") is None, (
+            f"audit_job returned a pending_review row: {result}")
+    finally:
+        _stop(ctx)
+
+
+def test_credit_audit_verdict_on_pending_review_raises_without_consuming_grant(
+        adv_fixture, tmp_path):
+    """credit_audit_verdict must raise DispatchError for pending_review work
+    WITHOUT inserting a verdict row or deleting the read grant.
+
+    If the guard were absent, an honest auditor who fetched a pending_review
+    work via a manually-issued grant would permanently lose their
+    (work, auditor) verdict slot and read grant even though the work has no
+    settled audit outcome to compare against.
+    """
+    f = adv_fixture
+    ctx = _fresh_ctx(tmp_path / "t14", f, task_id="adv-task-pending-verdict",
+                     extra_env={"YUKI_TRUST_UNSAMPLED": "1", "YUKI_AUDIT_RATE": "1",
+                                "YUKI_ALLOW_INSECURE_TRUST": "1"})
+    try:
+        peer = _fresh_peer(ctx, f)
+        wid = _insert_pending_review_work(ctx, f, tmp_path / "t14" / "pending-work")
+
+        # Manually issue a read grant as audit_job() would have done.
+        with ctx.node.store.transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO audit_grants(work_id, auditor, issued_at) "
+                "VALUES (?, ?, ?)",
+                (wid, bytes(peer.address()), int(time.time())))
+
+        # Verdict must be refused.
+        with pytest.raises(DispatchError, match="pending review"):
+            ctx.coordinator.credit_audit_verdict(
+                bytes(peer.address()), wid, True)
+
+        # Grant must still exist — nothing was consumed.
+        with ctx.node.store.read() as conn:
+            grant = conn.execute(
+                "SELECT 1 FROM audit_grants WHERE work_id=? AND auditor=?",
+                (wid, bytes(peer.address()))).fetchone()
+            assert grant is not None, "read grant was incorrectly deleted"
+            verdict = conn.execute(
+                "SELECT 1 FROM audit_quota_verdicts WHERE work_id=? AND auditor=?",
+                (wid, bytes(peer.address()))).fetchone()
+            assert verdict is None, "verdict row was incorrectly inserted"
+    finally:
+        _stop(ctx)

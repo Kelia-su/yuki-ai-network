@@ -86,6 +86,11 @@ class OuterSGD:
             raise DiLoCoError("global_state and aggregated_delta have different keys")
 
         new_state: dict[str, np.ndarray] = {}
+        # Build the new velocity buffers locally and swap them in only after
+        # every tensor has been processed: a mid-loop raise (shape mismatch,
+        # non-finite delta) must not leave keys 0..N-1 updated and the rest
+        # stale, which would corrupt the next round's momentum.
+        new_velocity: dict[str, np.ndarray] = {}
         for name in sorted(global_state):
             theta = global_state[name].astype(np.float64)
             delta = aggregated_delta[name].astype(np.float64)
@@ -103,10 +108,11 @@ class OuterSGD:
             g = -delta
             v_old = self._velocity.get(name, np.zeros_like(theta))
             v_new = self.momentum * v_old + g
-            self._velocity[name] = v_new
+            new_velocity[name] = v_new
             # Nesterov correction: look ahead by one momentum step
             theta_new = theta - self.lr * (self.momentum * v_new + g)
             new_state[name] = theta_new
+        self._velocity = new_velocity
         return new_state
 
     def state_dict(self) -> dict:

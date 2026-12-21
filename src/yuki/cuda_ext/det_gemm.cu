@@ -18,6 +18,8 @@
 #include <torch/extension.h>
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <ATen/cuda/CUDAContext.h>
 
 #define TILE 16
 
@@ -57,13 +59,20 @@ torch::Tensor det_gemm(torch::Tensor A, torch::Tensor B) {
     TORCH_CHECK(A.dim() == 2 && B.dim() == 2, "det_gemm: inputs must be 2-D");
     TORCH_CHECK(A.size(1) == B.size(0), "det_gemm: inner dimension mismatch");
     TORCH_CHECK(A.scalar_type() == torch::kFloat32, "det_gemm: float32 only");
+    TORCH_CHECK(A.is_cuda() && B.is_cuda(), "det_gemm: CUDA tensors required");
     A = A.contiguous(); B = B.contiguous();
+    if (A.numel() == 0 || B.numel() == 0) {
+        int M = A.size(0), N = B.size(1);
+        return torch::zeros({M, N}, A.options());
+    }
+    c10::cuda::OptionalCUDAGuard guard(A.device());
     int M = A.size(0), K = A.size(1), N = B.size(1);
     auto C = torch::zeros({M, N}, A.options());
     dim3 block(TILE, TILE);
     dim3 grid((N + TILE - 1) / TILE, (M + TILE - 1) / TILE);
-    det_gemm_kernel<<<grid, block>>>(
+    det_gemm_kernel<<<grid, block, 0, at::cuda::getCurrentCUDAStream()>>>(
         A.data_ptr<float>(), B.data_ptr<float>(), C.data_ptr<float>(), M, K, N);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return C;
 }
 
@@ -104,13 +113,18 @@ torch::Tensor det_gemm_batched(torch::Tensor A, torch::Tensor B) {
     TORCH_CHECK(A.size(0) == B.size(0), "det_gemm_batched: batch size mismatch");
     TORCH_CHECK(A.size(2) == B.size(1), "det_gemm_batched: inner dimension mismatch");
     TORCH_CHECK(A.scalar_type() == torch::kFloat32, "det_gemm_batched: float32 only");
+    TORCH_CHECK(A.is_cuda() && B.is_cuda(), "det_gemm_batched: CUDA tensors required");
     A = A.contiguous(); B = B.contiguous();
     int Bs_ = A.size(0), M = A.size(1), K = A.size(2), N = B.size(2);
+    if (A.numel() == 0 || B.numel() == 0)
+        return torch::zeros({Bs_, M, N}, A.options());
+    c10::cuda::OptionalCUDAGuard guard(A.device());
     auto C = torch::zeros({Bs_, M, N}, A.options());
     dim3 block(TILE, TILE);
     dim3 grid((N+TILE-1)/TILE, (M+TILE-1)/TILE, Bs_);
-    det_gemm_batched_kernel<<<grid, block>>>(
+    det_gemm_batched_kernel<<<grid, block, 0, at::cuda::getCurrentCUDAStream()>>>(
         A.data_ptr<float>(), B.data_ptr<float>(), C.data_ptr<float>(), M, K, N);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return C;
 }
 

@@ -69,6 +69,34 @@ def test_outer_sgd_state_roundtrip():
         np.testing.assert_allclose(result1[k], result2[k], atol=1e-15)
 
 
+def test_outer_sgd_failed_step_leaves_velocity_untouched():
+    """A raise mid-step (non-finite delta) must not leave partial momentum state.
+
+    The atomic swap of _velocity only commits when every key succeeds; a
+    mid-loop DiLoCoError must leave the buffer exactly as it was before.
+    """
+    from yuki.diloco import OuterSGD, DiLoCoError
+
+    sgd = OuterSGD(lr=0.3, momentum=0.7)
+    global_state = {"a": np.array([1.0, 2.0]), "b": np.array([0.5])}
+    good_delta = {"a": np.array([0.1, 0.2]), "b": np.array([-0.3])}
+    sgd.step(global_state, good_delta)
+    velocity_before = {k: np.array(v) for k, v in sgd.state_dict()["velocity"].items()}
+
+    # "b" carries NaN → the loop raises after "a" was processed.  The old
+    # velocity for "a" must still be present (not the mid-loop update).
+    bad_delta = {"a": np.array([0.5, 0.5]),
+                 "b": np.array([float("nan")])}
+    with pytest.raises(DiLoCoError, match="NaN or Inf"):
+        sgd.step(global_state, bad_delta)
+
+    velocity_after = sgd.state_dict()["velocity"]
+    assert set(velocity_after) == set(velocity_before)
+    for key in velocity_before:
+        np.testing.assert_array_equal(
+            np.array(velocity_after[key]), velocity_before[key])
+
+
 def test_outer_sgd_validation():
     """Invalid lr/momentum raise DiLoCoError."""
     from yuki.diloco import DiLoCoError, OuterSGD

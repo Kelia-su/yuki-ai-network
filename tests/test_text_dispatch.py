@@ -2073,3 +2073,35 @@ def test_trusted_proxy_env_parses_and_fails_closed(monkeypatch):
     monkeypatch.setenv("YUKI_TRUSTED_PROXY", "not-an-ip")
     with pytest.raises(DispatchError):
         _trusted_proxies_from_env()
+
+
+def test_real_client_ip_uses_rightmost_non_trusted_xff():
+    """With a multi-hop chain, the rightmost non-trusted entry is the real client.
+
+    Proxy (10.0.0.5) sees the real client (192.0.2.9) and appends it.  An
+    attacker pre-injected 1.2.3.4 at the left.  The leftmost-entry approach
+    would return 1.2.3.4; the rightmost-non-trusted approach returns 192.0.2.9.
+    """
+    from yuki.text_dispatch import _real_client_ip
+    trusted = frozenset({"10.0.0.5"})
+    headers = _HeaderBag({"X-Forwarded-For": "1.2.3.4, 192.0.2.9, 10.0.0.5"})
+    assert _real_client_ip(headers, "10.0.0.5", trusted) == "192.0.2.9"
+
+
+def test_real_client_ip_validates_xff_entries():
+    """Malformed XFF entries are skipped; falls back to the next valid one."""
+    from yuki.text_dispatch import _real_client_ip
+    trusted = frozenset({"10.0.0.5"})
+    # Rightmost non-trusted is "not-an-ip", which is invalid → skip to next
+    headers = _HeaderBag({"X-Forwarded-For": "198.0.2.1, not-an-ip, 10.0.0.5"})
+    result = _real_client_ip(headers, "10.0.0.5", trusted)
+    assert result == "198.0.2.1"
+
+
+def test_real_client_ip_validates_x_real_ip():
+    """An invalid X-Real-IP falls through to X-Forwarded-For."""
+    from yuki.text_dispatch import _real_client_ip
+    trusted = frozenset({"10.0.0.5"})
+    headers = _HeaderBag({"X-Real-IP": "not-an-ip",
+                          "X-Forwarded-For": "198.0.2.5, 10.0.0.5"})
+    assert _real_client_ip(headers, "10.0.0.5", trusted) == "198.0.2.5"

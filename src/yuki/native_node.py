@@ -3076,6 +3076,16 @@ class NativeNode:
             undecided = False
             any_passed = False
             for slot in slots:
+                # A slot that never revealed before the deadline is already
+                # marked ``missed`` by expire_replica_group.  It has no
+                # referee attestations and can never reach the threshold, so
+                # treat it as a decided failure rather than leaving the group
+                # in disputed forever with undecided=True.
+                if str(slot["status"]) == "missed":
+                    key = str(slot["slot"])
+                    verdicts[key] = False
+                    # Already in the correct terminal state; no DB update needed.
+                    continue
                 attestations = conn.execute(
                     "SELECT referee, passed FROM replica_referee_attestations "
                     "WHERE coordinate_digest=? AND slot=?",
@@ -4568,9 +4578,18 @@ class NativeNode:
                 if senior_banned is not None:
                     raise NativeNodeError("senior auditor account is banned")
                 junior_amount, senior_amount = split_audit_payment(total, accuracy, audits)
-                rows = [("junior", account, junior_amount)]
+                # A zero-amount row makes produce_block call registry.mint(0),
+                # which raises AccountError and stalls the chain.  Only insert
+                # rows that carry a payable amount; an all-zero split is an
+                # error the caller must fix (raise the CU price or accuracy).
+                rows = []
+                if junior_amount > units.ZERO:
+                    rows.append(("junior", account, junior_amount))
                 if senior_amount > units.ZERO:
                     rows.append(("senior", senior, senior_amount))
+                if not rows:
+                    raise NativeNodeError(
+                        "audit split produced no non-zero payment rows")
             else:
                 rows = [("solo", account, total)]
             if conn.execute("SELECT 1 FROM audit_rewards WHERE audit_task_id = ?",
@@ -4908,9 +4927,14 @@ class NativeNode:
             ).fetchall() if bytes(row["account"]) not in banned]
             due.sort(key=lambda row: str(row["work_id"]))
             for reward in due:
+                amount = Decimal(str(reward["amount"]))
+                if amount <= units.ZERO:
+                    # Defense in depth: a zero-amount row would make
+                    # registry.mint raise and stall block production.
+                    continue
                 registry.mint(
                     bytes(reward["account"]),
-                    Decimal(str(reward["amount"])),
+                    amount,
                     reason="confirmed work reward",
                 )
             due_audit = [row for row in conn.execute(
@@ -4919,9 +4943,15 @@ class NativeNode:
                 (height - CONFIRMATIONS,),
             ).fetchall() if bytes(row["account"]) not in banned]
             for reward in due_audit:
+                amount = Decimal(str(reward["amount"]))
+                if amount <= units.ZERO:
+                    # Zero-amount audit rows (a floored junior share) must be
+                    # skipped, not minted: mint(0) raises AccountError and
+                    # stalls block production for every producer.
+                    continue
                 registry.mint(
                     bytes(reward["account"]),
-                    Decimal(str(reward["amount"])),
+                    amount,
                     reason="confirmed audit reward",
                 )
             due_treasury = conn.execute(
@@ -4930,9 +4960,12 @@ class NativeNode:
                 (height - CONFIRMATIONS,),
             ).fetchall()
             for payout in due_treasury:
+                amount = Decimal(str(payout["amount"]))
+                if amount <= units.ZERO:
+                    continue
                 registry.mint(
                     bytes(payout["account"]),
-                    Decimal(str(payout["amount"])),
+                    amount,
                     reason="confirmed settlement treasury",
                 )
             transaction_rows = conn.execute(

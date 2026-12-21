@@ -120,19 +120,44 @@ def _trusted_proxies_from_env():
 def _real_client_ip(headers, direct_peer: str, trusted_proxies) -> str:
     """Return the client IP to use for rate limiting.
 
-    On connections from a trusted proxy, the first entry of ``X-Real-IP`` (or
-    ``X-Forwarded-For`` when the proxy only sets that) identifies the actual
-    client.  Anything else — untrusted peers, spoofed headers from outside the
-    proxy, missing headers — falls back to the socket address, so a client can
+    On connections from a trusted proxy, ``X-Real-IP`` (set by the proxy to
+    the socket address it saw) or the **rightmost non-trusted** entry of
+    ``X-Forwarded-For`` identifies the actual client.  Proxies append the
+    address they saw to the right of the forwarded chain, so a client cannot
+    influence that entry by pre-injecting its own ``X-Forwarded-For`` value:
+    its injection lands to the left and is ignored.  Anything else — untrusted
+    peers, spoofed headers from outside the proxy, missing or malformed
+    headers — falls back to the socket address, so a client can
     never pick its own rate-limit key.
     """
     if trusted_proxies and direct_peer in trusted_proxies:
-        forwarded = headers.get("X-Real-IP", "").strip()
-        if not forwarded:
-            forwarded = headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        forwarded = forwarded.split(",")[0].strip()
-        if forwarded:
-            return forwarded[:64]
+        import ipaddress as _ipa
+
+        # Preferred header: the proxy writes the socket address it saw.  Only
+        # the first comma-separated entry is meaningful, and it must parse as
+        # a literal IP before it is trusted as a rate-limit key.
+        real_ip = headers.get("X-Real-IP", "").strip().split(",")[0].strip()
+        if real_ip:
+            try:
+                _ipa.ip_address(real_ip)
+                return real_ip[:64]
+            except ValueError:
+                pass  # malformed: fall through to X-Forwarded-For / peer
+        # Fallback: walk the forwarded chain from the right, skipping trusted
+        # proxy addresses, and accept the first valid non-trusted literal.
+        # Leftmost entries are client-controlled and must never be used.
+        xff = headers.get("X-Forwarded-For", "")
+        if xff:
+            for entry in reversed(xff.split(",")):
+                entry = entry.strip()
+                if not entry:
+                    continue
+                try:
+                    _ipa.ip_address(entry)
+                except ValueError:
+                    continue
+                if entry not in trusted_proxies:
+                    return entry[:64]
     return direct_peer
 # /promote-pending replays every pending work, which is operator maintenance,
 # not a worker action.  Only the registered accounts named here may trigger it.
@@ -960,7 +985,12 @@ class TextCoordinator:
             row = conn.execute(
                 "SELECT w.work_id, w.task_id, w.result_digest "
                 "FROM works w "
-                "WHERE w.status IN ('audited', 'pending_review') "
+                # Only fully audited work carries a settleable stored outcome.
+                # A pending_review row has no audit verdict yet; handing it to
+                # a peer auditor would make credit_audit_verdict score the
+                # honest auditor as matches=False and permanently burn their
+                # (work, auditor) verdict slot and read grant.
+                "WHERE w.status = 'audited' "
                 "  AND w.account != ? "
                 "  AND NOT EXISTS ( "
                 "      SELECT 1 FROM audit_quota_verdicts v "
@@ -1141,9 +1171,18 @@ class TextCoordinator:
                 (work_id, bytes(auditor))).fetchone()
             if existing:
                 raise DispatchError("audit verdict already submitted for this work")
+            status = str(work_row["status"])
+            if status == "pending_review":
+                # The work has no stored audit outcome yet (its backend could
+                # not be replayed here).  Scoring a verdict now would record
+                # matches=False for an honest auditor and permanently burn
+                # their verdict slot and read grant.  Refuse without consuming
+                # anything so the auditor can retry after promotion.
+                raise DispatchError(
+                    "work is pending review; its audit outcome is not "
+                    "settleable yet — retry after the work is promoted")
 
             # Map stored status to expected audit outcome
-            status = str(work_row["status"])
             stored_pass = status in ("audited",)
             matches = (claimed_pass == stored_pass)
 
@@ -1193,9 +1232,30 @@ class TextCoordinator:
                 raise DispatchError("invalid base64 result bytes") from exc
             if not evidence or not checkpoint or len(evidence) + len(checkpoint) > MAX_RESULT_BODY:
                 raise DispatchError("invalid result size")
-            header, _ = text_work.parse_evidence(evidence)
+            # Verify the worker's signature BEFORE parsing the evidence payload.
+            # parse_evidence decompresses the delta; authenticating first bounds
+            # the work an unauthenticated caller can cause before they prove
+            # they hold the registered signing key.
             checkpoint_sha = digest(checkpoint)
             evidence_sha = digest(evidence)
+            share = Share(account=assignment.account, task_id=assignment.task_id,
+                spec_digest=assignment.digest, work_unit_id=assignment.work_unit_id,
+                tokens=assignment.work_units,
+                evidence_digest=bytes.fromhex(evidence_sha),
+                device=assignment.device)
+            signed = SignedShare(
+                share,
+                HybridSignature.from_bytes(bytes.fromhex(payload["signature"])))
+            try:
+                signed.verify(public)
+            except ValueError as exc:
+                raise DispatchAuthError(
+                    "result signature does not match the registered worker key"
+                ) from exc
+            # The submitter is authenticated: safe to decompress and parse now.
+            # Keep the parsed delta: the commit-reveal branch below reuses it
+            # instead of paying a second decompress/parse of the same bytes.
+            header, cached_delta = text_work.parse_evidence(evidence)
             # Optional canonical path hash from the evidence header: lets
             # settlement dedup works that share one corpus+baseline path.
             # Legacy evidence omits the field entirely; malformed values are
@@ -1235,7 +1295,7 @@ class TextCoordinator:
                             f"current height {current_height}, "
                             f"delay {self.reveal_delay_blocks} blocks); "
                             f"retry after ~{remaining} more blocks"))
-                    _, submitted_delta = text_work.parse_evidence(evidence)
+                    submitted_delta = cached_delta
                     from . import audit as _audit
                     actual_dc = _audit.delta_digest(submitted_delta)
                     if actual_dc != stored_dc:
@@ -1246,14 +1306,8 @@ class TextCoordinator:
             elif self.trust_unsampled or self.trust_cross_backend:
                 raise DispatchConflict(
                     "trusted operation requires a checkpoint commitment")
-            share = Share(account=assignment.account, task_id=assignment.task_id,
-                spec_digest=assignment.digest, work_unit_id=assignment.work_unit_id,
-                tokens=assignment.work_units, evidence_digest=bytes.fromhex(digest(evidence)), device=assignment.device)
-            signed = SignedShare(share, HybridSignature.from_bytes(bytes.fromhex(payload["signature"])))
-            try:
-                signed.verify(public)
-            except ValueError as exc:
-                raise DispatchAuthError("result signature does not match the registered worker key") from exc
+            # share/signed were constructed and verified before parse_evidence
+            # above; nothing to redo here.
             # Duty-audit quota applies to NEW submissions only.  It runs after
             # the idempotent-resend branch below: a worker re-sending an
             # already-accepted result (its response was lost, or it is
@@ -1359,6 +1413,13 @@ class TextCoordinator:
                             "UPDATE works SET canonical_path_hash = ? "
                             "WHERE work_id = ? AND canonical_path_hash IS NULL",
                             (canonical_path_hash, result["work"]["work_id"]))
+                # A trusted unsampled skip is still an accepted training
+                # submission for duty-audit quota purposes; without this the
+                # account's train_count silently stops advancing whenever the
+                # trust mode is enabled.
+                if self.audit_quota_ratio > 0:
+                    with self.node.store.transaction() as _qconn:
+                        self._audit_quota_mod.record_train(_qconn, assignment.account)
                 return self._receipt(result["work"], key, checkpoint_sha,
                                      status="audited_pass")
             if self.audit_budget_seconds and not self.audit_budget_remaining(assignment.account):
@@ -1883,6 +1944,10 @@ class TextDispatchHandler(NativeRequestHandler):
             except (ValueError, LookupError) as exc:
                 return self.reply(
                     {"error": f"bisect-step authorization failed: {exc}"}, 401)
+            # Per-account rate limit: prevents unauthenticated enumeration
+            # of step leaf hashes via repeated authenticated requests.
+            if not self._admit(self.server.limits.account, _bsacct.hex()):
+                return
             try:
                 return self._get_bisect_step()
             except RateLimited as exc:
@@ -2362,10 +2427,13 @@ class TextDispatchHandler(NativeRequestHandler):
         if abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
             return self._reject_unread(401, "expired audit-verdict authorization")
         coordinator = self.server.coordinator
+        limits = self.server.limits
         with coordinator.node.store.read() as conn:
             _, registry = coordinator.node._load(conn)
             if registry.is_revoked(account):
                 return self._reject_unread(403, "account is revoked")
+            if coordinator.node.is_banned(account):
+                return self._reject_unread(403, "account is banned from submitting verdicts")
             public = registry.account(account).public_key
         from .crypto.hybrid import verify
         try:
@@ -2386,6 +2454,13 @@ class TextDispatchHandler(NativeRequestHandler):
                    signature, ctx=AUDIT_VERDICT_CONTEXT)
         except ValueError:
             return self._reject_unread(401, "audit-verdict signature does not match account key")
+        # Replay-attack guard: each authorization signature must be used at
+        # most once.  Prevents a captured verdict from being replayed later.
+        if not limits.first_use(signature.to_bytes()):
+            return self._reject_unread(409, "audit-verdict authorization was already used")
+        # Per-account rate limit mirrors the result-submission guard.
+        if not self._admit(limits.account, account.hex()):
+            return
         try:
             result = coordinator.credit_audit_verdict(account, work_id, claimed_pass)
             return self.reply(result)

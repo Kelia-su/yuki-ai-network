@@ -102,6 +102,11 @@ def aggregate_trimmed_mean(
         return {k: deltas[0][k].copy() for k in keys}
     n = len(deltas)
     k_drop = int(np.floor(trim * n))
+    # With a small cohort, rounding can yield k_drop==0 even when
+    # trim>0, which leaves a single adversarial outlier completely
+    # untrimmed.  Enforce at least one dropped value per tail.
+    if trim > 0.0 and k_drop == 0 and n >= 2:
+        k_drop = 1
     result = {}
     for name in keys:
         stacked = np.stack([d[name].astype(np.float64) for d in deltas], axis=0)

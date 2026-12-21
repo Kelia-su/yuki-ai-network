@@ -80,7 +80,14 @@ _DTYPE_FP32 = 0
 _DTYPE_INT8_SCALED = 1
 
 _MAX_TENSOR_NDIM = 8                   # prevent stack-overflow in shape unpacking
-_MAX_TENSOR_ELEMENTS = 128 * 1024 * 1024  # 128M elements ≈ 512 MB at fp32
+_MAX_TENSOR_ELEMENTS = 128 * 1024 * 1024  # 128M elements ≈ 1 GB at fp64
+# The per-tensor cap alone does not bound total allocation: a blob can name
+# thousands of tensors, each under the cap, and the cumulative allocation is
+# n_tensors × per-tensor bytes.  Cap both the tensor count and the total
+# elements across the whole blob so decoding a ~500-byte header cannot
+# request tens of gigabytes.
+_MAX_TENSORS = 4096
+_MAX_TOTAL_ELEMENTS = 512 * 1024 * 1024  # 512M elements ≈ 4 GB at fp64
 
 
 class DeltaCodecError(ValueError):
@@ -146,8 +153,15 @@ def _encode_tensor(name: str, array: np.ndarray, *, fraction: float, quantise: b
     return b"".join(parts)
 
 
-def _decode_tensor(data: bytes, offset: int) -> tuple[str, np.ndarray, int]:
-    """Parse one tensor from data starting at offset; return (name, array, new_offset)."""
+def _decode_tensor(data: bytes, offset: int, *,
+                   total_so_far: int = 0) -> tuple[str, np.ndarray, int]:
+    """Parse one tensor from data starting at offset; return (name, array, new_offset).
+
+    ``total_so_far`` is the cumulative element count already allocated for
+    earlier tensors in this blob; the cross-tensor budget is enforced **before**
+    the ``np.zeros`` allocation so a crafted header can never trigger the
+    allocation it intends to exhaust.
+    """
     try:
         name_len = struct.unpack_from("<H", data, offset)[0]
         offset += 2
@@ -164,6 +178,10 @@ def _decode_tensor(data: bytes, offset: int) -> tuple[str, np.ndarray, int]:
         if total > _MAX_TENSOR_ELEMENTS:
             raise DeltaCodecError(
                 f"tensor element count {total} exceeds maximum {_MAX_TENSOR_ELEMENTS}")
+        if total_so_far + total > _MAX_TOTAL_ELEMENTS:
+            raise DeltaCodecError(
+                f"cumulative tensor element count {total_so_far + total} "
+                f"exceeds maximum {_MAX_TOTAL_ELEMENTS}")
         dtype_tag = struct.unpack_from("<B", data, offset)[0]
         offset += 1
     except struct.error as exc:
@@ -181,6 +199,9 @@ def _decode_tensor(data: bytes, offset: int) -> tuple[str, np.ndarray, int]:
             offset += 4 * k
         except (struct.error, ValueError) as exc:
             raise DeltaCodecError(f"truncated fp32 tensor data: {exc}") from exc
+        if k > 0 and not np.all(np.isfinite(values)):
+            raise DeltaCodecError(
+                f"tensor {name!r} fp32 values contain NaN or Inf")
     elif dtype_tag == _DTYPE_INT8_SCALED:
         try:
             scale = struct.unpack_from("<d", data, offset)[0]
@@ -293,12 +314,19 @@ def decode_delta_topk(blob: bytes) -> dict[str, np.ndarray]:
 
     if version != CODEC_VERSION:
         raise DeltaCodecError(f"unsupported codec version: {version}")
+    if n_tensors > _MAX_TENSORS:
+        raise DeltaCodecError(
+            f"tensor count {n_tensors} exceeds maximum {_MAX_TENSORS}")
 
     delta: dict[str, np.ndarray] = {}
+    total_elements = 0
     for _ in range(n_tensors):
-        name, arr, offset = _decode_tensor(blob, offset)
+        # Pass the running total down so the cross-tensor budget is enforced
+        # before each tensor's allocation, not after it.
+        name, arr, offset = _decode_tensor(blob, offset, total_so_far=total_elements)
         if name in delta:
             raise DeltaCodecError(f"duplicate tensor name: {name!r}")
+        total_elements += int(arr.size)
         delta[name] = arr
 
     # offset should now be at the CRC field
