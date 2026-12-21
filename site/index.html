@@ -1186,7 +1186,7 @@
               <tr><td data-en="1% protocol + 1% audit economics, 4-block confirmation" data-zh="1% 协议费 + 1% 审计经济、4 块确认">1% 协议费 + 1% 审计经济、4 块确认</td><td class="ok" data-en="✓ Available" data-zh="✓ 可用">✓ 可用</td></tr>
               <tr><td data-en="Public HTTPS testnet — yukiainetwork.com" data-zh="公网 HTTPS 测试网 — yukiainetwork.com">公网 HTTPS 测试网 — yukiainetwork.com</td><td class="ok" data-en="✓ Live" data-zh="✓ 在线">✓ 在线</td></tr>
               <tr><td data-en="Multi-producer v5 blocks with BFT commit certificate" data-zh="多生产者 v5 块 + BFT 提交证书">多生产者 v5 块 + BFT 提交证书</td><td class="partial" data-en="⚡ Implemented, not activated" data-zh="⚡ 已实现，未激活">⚡ 已实现，未激活</td></tr>
-              <tr><td data-en="Heterogeneous GPU audit — CPU referee path" data-zh="异构 GPU 审计 — CPU 裁判路径">Heterogeneous GPU audit — CPU referee path</td><td class="partial" data-en="⚡ Partial — tolerance calibration needs external GPUs" data-zh="⚡ 部分可用 — 容差标定需更多外部显卡">⚡ Partial — tolerance calibration needs external GPUs</td></tr>
+              <tr><td data-en="Heterogeneous GPU audit — CPU referee path" data-zh="异构 GPU 审计 — CPU 裁判路径">Heterogeneous GPU audit — CPU referee path</td><td class="ok" data-en="✓ Available — CPU fp32 referee with per-step tolerance calibration" data-zh="✓ 可用 — CPU fp32 裁判，逐步容差标定">✓ 可用 — CPU fp32 裁判，逐步容差标定</td></tr>
               <tr><td data-en="Token issuance, mainnet, public chat" data-zh="代币发行、主网、公开聊天">代币发行、主网、公开聊天</td><td class="no" data-en="✗ Not yet" data-zh="✗ 尚未">✗ 尚未</td></tr>
             </tbody>
           </table>
@@ -1217,9 +1217,8 @@
           <p data-en="Local account, transfer, settlement, finality in one script." data-zh="本地账户、转账、结算、最终性，一个脚本全跑。">Local account, transfer, settlement, finality in one script.</p>
           <button type="button" class="qs-toggle" id="qs-toggle-btn" data-en="Quickstart (3 steps) ▾" data-zh="3 步快速启动 ▾">Quickstart (3 steps) ▾</button>
           <div class="qs-box" id="qs-box">
-            <pre>git clone https://github.com/Kelia-su/yuki-ai-network.git
-cd yuki-ai-network && pip install -e .
-python -m yuki demo</pre>
+            <pre>pip install yuki_prototype-0.2.0-py3-none-any.whl
+yuki demo</pre>
             <button type="button" class="copy-btn" id="copy-qs-btn" data-en="Copy all" data-zh="复制全部">Copy all</button>
           </div>
         </div>
@@ -1722,7 +1721,7 @@ document.getElementById('qs-toggle-btn').addEventListener('click', () => {
 });
 
 document.getElementById('copy-qs-btn').addEventListener('click', () => {
-  const cmds = 'git clone https://github.com/Kelia-su/yuki-ai-network.git\ncd yuki-ai-network && pip install -e .\npython -m yuki demo';
+  const cmds = 'pip install yuki_prototype-0.2.0-py3-none-any.whl\nyuki demo';
   copyText(cmds, '已复制 3 步快速启动命令', 'Copied 3-step quickstart commands');
 });
 
