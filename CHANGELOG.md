@@ -17,13 +17,14 @@ pip install torch --index-url https://download.pytorch.org/whl/cu128
 ```
 
 Miners no longer need a local clone or `requirements.txt`.  Installing the
-wheel with `pip` resolves all runtime dependencies automatically.  Three
+wheel with `pip` resolves all runtime dependencies automatically.  Four
 console commands are now available after installation:
 
 | Command | Purpose |
 |---|---|
 | `yuki-miner` | Start a worker / miner process |
 | `yuki-node` | Node CLI (init, serve, admin) |
+| `yuki-wallet` | Create an encrypted miner wallet (.yukibak) |
 | `yuki` | Accounting CLI (schedule, verify, train demo) |
 
 ### Security fixes (four audit rounds)
