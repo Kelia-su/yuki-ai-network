@@ -128,7 +128,14 @@ class BFTEngine:
                 raise BFTError("proposal changes the locked value without a polka")
         self.proposal = block
         self.proposal_hash = block_hash
-        self.valid_round = valid_round if valid_round >= 0 else self.valid_round
+        # valid_round advances only when the proposer supplies a polka that
+        # proves a quorum saw this block in a prior round.  Updating it without
+        # a polka (e.g. when reproposing a locked block without proof) would
+        # expose a stale or attacker-supplied value as consensus state.
+        self.valid_round = (
+            valid_round if (valid_round >= 0 and polka is not None)
+            else self.valid_round
+        )
         if polka is not None:
             self.polka = polka
 

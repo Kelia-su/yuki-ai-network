@@ -126,7 +126,21 @@ def main() -> int:
         # The family is therefore anchored on both ends: same prefix segment
         # AND the same ".db.gz" suffix this script itself produces.
         family_suffix = out.suffix + ".gz"
-        family_glob = out.name.split("-", 1)[0] + "-*" + family_suffix
+        # Use all filename segments except the last one (presumed to be a
+        # date or sequence counter) as the glob anchor.  This makes the prefix
+        # specific enough to separate networks when the naming convention
+        # encodes the network: "yuki-testnet-20261221.db" → prefix
+        # "yuki-testnet-*" and "yuki-mainnet-20261221.db" → "yuki-mainnet-*",
+        # so a testnet rotation never touches mainnet archives in the same
+        # directory.  Operators who use a fully generic name without a network
+        # segment (e.g. the same prefix for both networks) must store archives
+        # in separate directories to avoid cross-network deletion.
+        out_stem_parts = out.stem.split("-")
+        family_prefix = (
+            "-".join(out_stem_parts[:-1]) if len(out_stem_parts) > 1
+            else out.stem
+        )
+        family_glob = family_prefix + "-*" + family_suffix
         family = sorted(out.parent.glob(family_glob),
                         key=lambda p: p.stat().st_mtime, reverse=True)
         for stale in family[args.keep:]:

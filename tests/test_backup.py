@@ -115,3 +115,40 @@ def test_verify_accepts_a_good_snapshot_and_rejects_a_broken_one(tmp_path):
     bad = subprocess.run([str(PYTHON), "-B", str(SCRIPT), "--verify", str(broken)],
                          capture_output=True, text=True, timeout=120)
     assert bad.returncode != 0
+
+
+def test_rotation_never_prunes_archives_of_another_network(tmp_path):
+    """A testnet rotation must not delete mainnet archives in the same dir.
+
+    Both families share the generic prefix "yuki": "yuki-testnet-<n>.db.gz"
+    and "yuki-mainnet-<n>.db.gz".  Anchoring the family glob on every stem
+    segment except the trailing sequence keeps the two families disjoint;
+    anchoring on the first segment alone ("yuki-*") would not.
+    """
+    node = make_node(tmp_path)
+    node.store.close()
+    keep_dir = tmp_path / "cross"
+    keep_dir.mkdir(parents=True)
+    # Fake mainnet archives: rotation only globs filenames and unlinks, so
+    # plain placeholder bytes are enough to prove survival.
+    mainnet_archives = []
+    for index in range(2):
+        path = keep_dir / f"yuki-mainnet-{index}.db.gz"
+        path.write_bytes(b"mainnet-archive-placeholder")
+        mainnet_archives.append(path)
+    for index in range(3):
+        run = subprocess.run(
+            [str(PYTHON), "-B", str(SCRIPT), "--data-dir", str(tmp_path),
+             "--out", str(keep_dir / f"yuki-testnet-{index}.db")],
+            capture_output=True, text=True, timeout=120)
+        assert run.returncode == 0, run.stdout + run.stderr
+    run = subprocess.run(
+        [str(PYTHON), "-B", str(SCRIPT), "--data-dir", str(tmp_path),
+         "--out", str(keep_dir / "yuki-testnet-9.db"), "--keep", "1"],
+        capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "pruned" in run.stdout
+    remaining_testnet = sorted(keep_dir.glob("yuki-testnet-*.db.gz"))
+    assert len(remaining_testnet) == 1, remaining_testnet
+    for path in mainnet_archives:
+        assert path.is_file(), f"rotation deleted a foreign-network archive: {path}"

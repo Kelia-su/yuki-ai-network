@@ -68,6 +68,11 @@ def floor_amount(value: Number) -> Decimal:
 
 def require_non_negative(value: Number, *, field: str = "amount") -> Decimal:
     d = _to_decimal(value)
+    # is_finite() must precede the < comparison: in a strict decimal context
+    # (InvalidOperation trap enabled) comparing NaN raises instead of returning
+    # False, so we reject non-finite values first with a clear error message.
+    if not d.is_finite():
+        raise AmountError(f"{field} must be finite: {d}")
     if d < ZERO:
         raise AmountError(f"{field} must not be negative: {d}")
     return d
@@ -76,6 +81,10 @@ def require_non_negative(value: Number, *, field: str = "amount") -> Decimal:
 def parse(value: Number, *, field: str = "amount", allow_negative: bool = False) -> Decimal:
     """Parse and validate an amount, rejecting more than eight decimals."""
     d = _to_decimal(value)
+    # Reject NaN/Inf before any arithmetic comparison (< ZERO raises
+    # InvalidOperation on NaN in a strict decimal context).
+    if not d.is_finite():
+        raise AmountError(f"{field} must be finite: {d}")
     if not allow_negative and d < ZERO:
         raise AmountError(f"{field} must not be negative: {d}")
     exponent = d.as_tuple().exponent
@@ -83,8 +92,6 @@ def parse(value: Number, *, field: str = "amount", allow_negative: bool = False)
         raise AmountError(
             f"{field} has more than {DECIMALS} decimal places: {d}"
         )
-    if not d.is_finite():
-        raise AmountError(f"{field} must be finite: {d}")
     return d
 
 

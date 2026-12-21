@@ -1193,9 +1193,28 @@ class TextCoordinator:
                 raise DispatchError("invalid base64 result bytes") from exc
             if not evidence or not checkpoint or len(evidence) + len(checkpoint) > MAX_RESULT_BODY:
                 raise DispatchError("invalid result size")
-            header, _ = text_work.parse_evidence(evidence)
+            # Verify the worker's signature BEFORE parsing the evidence payload.
+            # parse_evidence decompresses the delta; authenticating first bounds
+            # the work an unauthenticated caller can cause before they prove
+            # they hold the registered signing key.
             checkpoint_sha = digest(checkpoint)
             evidence_sha = digest(evidence)
+            share = Share(account=assignment.account, task_id=assignment.task_id,
+                spec_digest=assignment.digest, work_unit_id=assignment.work_unit_id,
+                tokens=assignment.work_units,
+                evidence_digest=bytes.fromhex(evidence_sha),
+                device=assignment.device)
+            signed = SignedShare(
+                share,
+                HybridSignature.from_bytes(bytes.fromhex(payload["signature"])))
+            try:
+                signed.verify(public)
+            except ValueError as exc:
+                raise DispatchAuthError(
+                    "result signature does not match the registered worker key"
+                ) from exc
+            # The submitter is authenticated: safe to decompress and parse now.
+            header, _ = text_work.parse_evidence(evidence)
             # Optional canonical path hash from the evidence header: lets
             # settlement dedup works that share one corpus+baseline path.
             # Legacy evidence omits the field entirely; malformed values are
@@ -1246,14 +1265,8 @@ class TextCoordinator:
             elif self.trust_unsampled or self.trust_cross_backend:
                 raise DispatchConflict(
                     "trusted operation requires a checkpoint commitment")
-            share = Share(account=assignment.account, task_id=assignment.task_id,
-                spec_digest=assignment.digest, work_unit_id=assignment.work_unit_id,
-                tokens=assignment.work_units, evidence_digest=bytes.fromhex(digest(evidence)), device=assignment.device)
-            signed = SignedShare(share, HybridSignature.from_bytes(bytes.fromhex(payload["signature"])))
-            try:
-                signed.verify(public)
-            except ValueError as exc:
-                raise DispatchAuthError("result signature does not match the registered worker key") from exc
+            # share/signed were constructed and verified before parse_evidence
+            # above; nothing to redo here.
             # Duty-audit quota applies to NEW submissions only.  It runs after
             # the idempotent-resend branch below: a worker re-sending an
             # already-accepted result (its response was lost, or it is

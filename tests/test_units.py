@@ -6,7 +6,8 @@ from decimal import Decimal
 import pytest
 from yuki.units import (
     AmountError, TOKEN_SYMBOL, ZERO, DECIMALS,
-    floor_amount as floor12, parse, format_amount, format_yuki, to_atomic, from_atomic,
+    floor_amount as floor12, parse, format_amount, format_yuki, to_atomic,
+    from_atomic, require_non_negative,
 )
 
 # floor12 is floor_amount (12-decimal floor)
@@ -99,3 +100,26 @@ def test_format_amount_places_respected():
 def test_floor12_exact_decimal_unaffected():
     exact = Decimal("0.000000000001")  # exactly 1e-12
     assert floor12(exact) == exact
+
+
+# -- non-finite values must be rejected before any arithmetic comparison ------
+
+def test_parse_rejects_nan_and_infinity():
+    # NaN must fail the finiteness gate, not reach the < ZERO comparison
+    # (which raises InvalidOperation instead of returning False in a strict
+    # decimal context).
+    for bad in (Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity"),
+                "NaN", "Infinity", "-Infinity"):
+        with pytest.raises(AmountError, match="finite"):
+            parse(bad)  # type: ignore[arg-type]
+
+
+def test_require_non_negative_rejects_nan_and_infinity():
+    for bad in (Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")):
+        with pytest.raises(AmountError, match="finite"):
+            require_non_negative(bad)
+
+
+def test_require_non_negative_accepts_zero_and_positive():
+    assert require_non_negative(ZERO) == ZERO
+    assert require_non_negative(Decimal("1.5")) == Decimal("1.5")

@@ -1487,10 +1487,6 @@ def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
 
     # 6. Submit verdict — signature binds work_id + outcome + assignment + timestamp
     stamp = int(time.time())
-    verdict_body = json.dumps({
-        "work_id": work_id, "pass": result.passed,
-        "assignment_digest": assignment_digest,
-    }).encode()
     sig = wallet.key_pair(key_version).sign(
         dispatcher.audit_verdict_message(work_id, result.passed, stamp,
                                           assignment_digest=assignment_digest),
@@ -1505,7 +1501,12 @@ def audit_once(url, wallet, work_dir, *, timeout=AUDIT_TIMEOUT, key_version=1,
         tok_hdr = getattr(dispatcher, "LAN_TOKEN_HEADER", None)
         if tok_hdr:
             verdict_hdrs[tok_hdr] = lan_token
-    verdict_body = json.dumps({"work_id": work_id, "pass": result.passed}).encode()
+    # assignment_digest must appear in both the signature (above) and the body
+    # so the server can reconstruct the exact signed message.  Omitting it from
+    # the body causes a sig-mismatch 401 because the server uses the body field
+    # when rebuilding audit_verdict_message for verification.
+    verdict_body = json.dumps({"work_id": work_id, "pass": result.passed,
+                               "assignment_digest": assignment_digest}).encode()
     req3 = Request(base + AUDIT_VERDICT_PATH, data=verdict_body, headers=verdict_hdrs)
     with urlopen(req3, timeout=timeout, context=tls_context) as resp:
         verdict_resp = json.loads(resp.read(4096))

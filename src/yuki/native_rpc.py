@@ -262,7 +262,8 @@ class NativeRequestHandler(BaseHTTPRequestHandler):
                 with state.lock:
                     if (state.pending_height is None
                             or vote.height != state.pending_height
-                            or vote.block_hash != state.pending_hash):
+                            or vote.block_hash != state.pending_hash
+                            or vote.chain_id != state.chain_id):
                         self.reply({"error": "vote does not match pending proposal"}, 409)
                         return
                     state.votes[vote.validator] = vote.to_dict()
