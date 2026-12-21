@@ -1,5 +1,9 @@
 # Yuki AI Network
 
+[![CI](https://github.com/Kelia-su/yuki-ai-network/actions/workflows/tests.yml/badge.svg)](https://github.com/Kelia-su/yuki-ai-network/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/Kelia-su/yuki-ai-network)](https://github.com/Kelia-su/yuki-ai-network/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Centralized research testnet for distributed AI training. Workers contribute
 GPU/CPU compute to train language model segments; signed results are audited by
 independent replay and settled on a chain-structured testnet ledger. Blocks are
@@ -11,6 +15,20 @@ exists only for testnet accounting and carries no value.
 [Explorer](https://yukiainetwork.com/explorer.html) ·
 [Whitepaper v0.9](docs/whitepaper-v0.9-en.md) ·
 [FAQ](docs/faq-en.md)
+
+---
+
+## Testnet Access
+
+| What | How |
+|---|---|
+| **Dashboard / Explorer** | [yukiainetwork.com](https://yukiainetwork.com) — public, no account needed |
+| **Read-only API** | `https://yukiainetwork.com/yuki-api/health` (GET, open) |
+| **Mining access** | Not yet open registration — open a GitHub Issue titled **"Testnet access request"** with your GPU model; the operator will reply with a coordinator URL and LAN token |
+| **Questions / bugs** | [GitHub Issues](https://github.com/Kelia-su/yuki-ai-network/issues) |
+
+> Mining write endpoints require an operator-issued LAN token.
+> Public open onboarding is planned for the next testnet phase (see [FAQ §15](docs/faq-en.md)).
 
 ---
 
@@ -45,7 +63,7 @@ yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
 export YUKI_WALLET_PASSWORD=your_strong_password
 yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
 ```
-Save the printed address — you need it to register with the coordinator.
+Save the printed address — you will need it when you request testnet access via a GitHub Issue (see [Testnet Access](#testnet-access) above).
 
 See [docs/wallet-guide-en.md](docs/wallet-guide-en.md) for the full wallet
 reference (send / sign / rotate / cold-wallet flow).

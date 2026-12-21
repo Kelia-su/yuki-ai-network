@@ -1,6 +1,9 @@
 # Contributing
 
-This is currently a documentation and research-design repository. Please begin with the [whitepaper](docs/whitepaper-v0.7-en.md), especially its unverified assumptions.
+This is an active research testnet with a working Python implementation
+(`yuki-prototype`).  Before contributing, read the
+[whitepaper v0.9](docs/whitepaper-v0.9-en.md) and especially its unverified
+assumptions.
 
 ## Review issues
 
@@ -18,4 +21,4 @@ Do not imply that documentation acceptance establishes a production guarantee. C
 
 Keep changes focused and explain the affected mechanism and evidence. Update related tables, formulas and references together. Do not add credentials, identity documents, private conversations, unauthorized data or third-party code without clear permissions.
 
-License selection remains pending. Discuss substantial code, model or dataset contributions before submitting them so the necessary rights and intended license can be established.
+Discuss substantial code, model or dataset contributions before submitting them so the necessary rights and intended license can be established.
