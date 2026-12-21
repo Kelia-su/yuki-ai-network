@@ -55,26 +55,54 @@ def test_fetch_head_returns_none_on_network_error():
 # ---------------------------------------------------------------------------
 
 def test_analyse_tick_clean_v5():
-    h, saw, problems = v5m.analyse_tick(
+    h, saw, problems, streak = v5m.analyse_tick(
         "http://n1", {"height": 1, "version": 5, "hash": "a" * 64},
         prev_height=0, saw_v5=False,
     )
     assert h == 1
     assert saw is True
     assert problems == []
+    assert streak == 0
 
 
-def test_analyse_tick_stall():
-    h, saw, problems = v5m.analyse_tick(
+def test_analyse_tick_stall_requires_consecutive_equal_heights():
+    """One same-height tick is a normal wait; only a streak alerts."""
+    # First equal-height tick: no stall yet, streak increments.
+    h, saw, problems, streak = v5m.analyse_tick(
         "http://n1", {"height": 5, "version": 5, "hash": "a" * 64},
-        prev_height=5, saw_v5=True,
+        prev_height=5, saw_v5=True, stall_streak=0,
     )
     assert h == 5
+    assert problems == []
+    assert streak == 1
+    # Second consecutive equal-height tick: still under threshold.
+    _, _, problems, streak = v5m.analyse_tick(
+        "http://n1", {"height": 5, "version": 5, "hash": "a" * 64},
+        prev_height=5, saw_v5=True, stall_streak=streak,
+    )
+    assert problems == []
+    assert streak == 2
+    # Third consecutive equal-height tick: stall fires and re-arms.
+    _, _, problems, streak = v5m.analyse_tick(
+        "http://n1", {"height": 5, "version": 5, "hash": "a" * 64},
+        prev_height=5, saw_v5=True, stall_streak=streak,
+    )
     assert "stall" in problems
+    assert streak == 0
+
+
+def test_analyse_tick_streak_resets_on_progress():
+    """Height advancing between equal ticks resets the streak (no false stall)."""
+    _, _, problems, streak = v5m.analyse_tick(
+        "http://n1", {"height": 6, "version": 5, "hash": "a" * 64},
+        prev_height=5, saw_v5=True, stall_streak=2,
+    )
+    assert problems == []
+    assert streak == 0
 
 
 def test_analyse_tick_height_decrease():
-    h, saw, problems = v5m.analyse_tick(
+    h, saw, problems, _ = v5m.analyse_tick(
         "http://n1", {"height": 3, "version": 5, "hash": "a" * 64},
         prev_height=5, saw_v5=True,
     )
@@ -83,7 +111,7 @@ def test_analyse_tick_height_decrease():
 
 
 def test_analyse_tick_v4_fallback_after_v5():
-    h, saw, problems = v5m.analyse_tick(
+    h, saw, problems, _ = v5m.analyse_tick(
         "http://n1", {"height": 10, "version": 4, "hash": "b" * 64},
         prev_height=9, saw_v5=True,
     )
@@ -91,7 +119,7 @@ def test_analyse_tick_v4_fallback_after_v5():
 
 
 def test_analyse_tick_v4_before_any_v5_is_ok():
-    h, saw, problems = v5m.analyse_tick(
+    h, saw, problems, _ = v5m.analyse_tick(
         "http://n1", {"height": 1, "version": 4, "hash": "b" * 64},
         prev_height=0, saw_v5=False,
     )
@@ -100,7 +128,7 @@ def test_analyse_tick_v4_before_any_v5_is_ok():
 
 
 def test_analyse_tick_unreachable():
-    h, saw, problems = v5m.analyse_tick(
+    h, saw, problems, _ = v5m.analyse_tick(
         "http://n1", None, prev_height=5, saw_v5=True,
     )
     assert h == 5           # prev_height preserved
@@ -108,7 +136,7 @@ def test_analyse_tick_unreachable():
 
 
 def test_analyse_tick_bad_schema():
-    h, saw, problems = v5m.analyse_tick(
+    h, saw, problems, _ = v5m.analyse_tick(
         "http://n1", {"height": "not-an-int"}, prev_height=5, saw_v5=True,
     )
     assert "bad-head-schema" in problems
@@ -198,13 +226,15 @@ def test_run_monitor_clean_ticks(tmp_path):
 
 
 def test_run_monitor_detects_stall(tmp_path):
-    """Stall is counted when height does not advance."""
+    """Stall fires after STALL_THRESHOLD consecutive equal-height ticks."""
     stop = threading.Event()
     call_count = [0]
 
     def _fake_fetch(url, timeout=8.0):
         call_count[0] += 1
-        if call_count[0] >= 3:
+        # Feed STALL_THRESHOLD + 2 identical ticks so the alert fires at
+        # least once before we stop the loop.
+        if call_count[0] >= v5m.STALL_THRESHOLD + 2:
             stop.set()
         return {"height": 5, "version": 5, "hash": "a" * 64}
 

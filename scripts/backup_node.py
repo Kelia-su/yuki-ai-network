@@ -43,7 +43,21 @@ def verify(path: Path) -> tuple[str, int]:
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
-        height = conn.execute("SELECT COALESCE(MAX(height), 0) FROM blocks").fetchone()[0]
+        try:
+            # Only the canonical chain counts: counting every block row
+            # overstates the snapshot when stale/non-canonical rows exist.
+            height = conn.execute(
+                "SELECT COALESCE(MAX(height), 0) FROM blocks "
+                "WHERE canonical = 1").fetchone()[0]
+        except sqlite3.OperationalError as exc:
+            # A pre-genesis snapshot legitimately has no blocks table; map
+            # exactly that case to height 0.  Any other error — a blocks
+            # table without the canonical column (older schema), or a
+            # foreign-but-valid SQLite file passed to --verify — must fail
+            # the run instead of verifying as a height-0 Yuki chain.
+            if "no such table" not in str(exc) or "blocks" not in str(exc):
+                raise
+            height = 0
         return integrity, int(height)
     finally:
         conn.close()

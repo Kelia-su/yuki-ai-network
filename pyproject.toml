@@ -44,3 +44,6 @@ where = ["src"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-q --ignore=tests/test_p2p_stress.py"
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+]

@@ -201,7 +201,13 @@ def run_diloco_rounds(
         # Build a fresh model and load the new global weights
         cfg = assignment_template.config
         new_model = text_lm.build_model(cfg).to("cpu")
-        new_state_dict = {k: torch.from_numpy(v.astype(np.float32)) for k, v in new_global_np.items()}
+        new_state_dict = {
+            k: torch.from_numpy(
+                v.astype(np.float64)
+                if getattr(cfg, "precision", "float32") == "float64"
+                else v.astype(np.float32))
+            for k, v in new_global_np.items()
+        }
         new_model.load_state_dict(new_state_dict, strict=True)
         new_optimizer = text_lm.make_optimizer(new_model, cfg)
 
