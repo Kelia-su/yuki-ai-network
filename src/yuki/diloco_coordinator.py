@@ -203,9 +203,9 @@ def run_diloco_rounds(
         new_model = text_lm.build_model(cfg).to("cpu")
         new_state_dict = {
             k: torch.from_numpy(
-                v.astype(np.float32)
-                if getattr(cfg, "precision", "float32") != "float64"
-                else v)
+                v.astype(np.float64)
+                if getattr(cfg, "precision", "float32") == "float64"
+                else v.astype(np.float32))
             for k, v in new_global_np.items()
         }
         new_model.load_state_dict(new_state_dict, strict=True)

@@ -49,9 +49,14 @@ def verify(path: Path) -> tuple[str, int]:
             height = conn.execute(
                 "SELECT COALESCE(MAX(height), 0) FROM blocks "
                 "WHERE canonical = 1").fetchone()[0]
-        except sqlite3.OperationalError:
-            # Pre-genesis snapshot (no blocks table at all) reports height 0
-            # instead of crashing the whole backup run.
+        except sqlite3.OperationalError as exc:
+            # A pre-genesis snapshot legitimately has no blocks table; map
+            # exactly that case to height 0.  Any other error — a blocks
+            # table without the canonical column (older schema), or a
+            # foreign-but-valid SQLite file passed to --verify — must fail
+            # the run instead of verifying as a height-0 Yuki chain.
+            if "no such table" not in str(exc) or "blocks" not in str(exc):
+                raise
             height = 0
         return integrity, int(height)
     finally:

@@ -283,3 +283,50 @@ def test_training_config_digest_changes_with_non_defaults():
     assert base.digest() != changed_lr.digest()
     assert base.digest() != changed_mom.digest()
     assert changed_lr.digest() != changed_mom.digest()
+
+
+# ---------------------------------------------------------------------------
+# P2 coverage: fp64 precision is preserved when cfg.precision == 'float64'
+# ---------------------------------------------------------------------------
+
+@pytest.mark.slow
+def test_run_diloco_rounds_preserves_fp64_precision():
+    """round baseline checkpoint must have float64 tensors when cfg.precision='float64'."""
+    import tempfile
+    import sys
+    import torch
+    sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+    from yuki import text_lm
+    from yuki.diloco_coordinator import run_diloco_rounds
+    from yuki.text_work import TextWorkAssignment
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+        cfg = text_lm.TrainingConfig(
+            context=16, n_layer=1, n_head=2, d_model=16, d_ff=32,
+            batch=2, lr=1e-3, seed=7, precision="float64",
+        )
+        corpus_path = tmpdir / "corpus.txt"
+        corpus_path.write_bytes(b"hello world " * 500)
+        corpus = text_lm.load_corpus(corpus_path)
+        baseline_path = tmpdir / "baseline.pt"
+        text_lm.train(corpus, cfg, steps=2, checkpoint_path=baseline_path)
+        baseline_loaded = text_lm.load_checkpoint(baseline_path)
+        assignment = TextWorkAssignment(
+            task_id="fp64-test", account=bytes(32), config=cfg,
+            corpus_sha256=corpus.sha256,
+            baseline_file_sha256=text_lm.checkpoint_sha256(baseline_path),
+            baseline_weights_digest=str(baseline_loaded.payload["weights_digest"]),
+            start_step=2, end_step=4, device="cpu",
+        )
+        results = run_diloco_rounds(
+            assignment, baseline_path=baseline_path, corpus_path=corpus_path,
+            n_workers=2, n_rounds=1, work_dir=tmpdir / "work",
+        )
+        assert len(results) == 1
+        # Round-1 baseline must carry float64 tensors for a float64 config.
+        round1_path = tmpdir / "work" / "baseline_round_1.pt"
+        ckpt = text_lm.load_checkpoint(round1_path)
+        for name, tensor in ckpt.payload["model_state"].items():
+            assert tensor.dtype == torch.float64, (
+                f"tensor '{name}' is {tensor.dtype}, expected float64")

@@ -4,7 +4,8 @@ Polls ``GET /head`` on one or more nodes at a configurable interval,
 writes one CSV row per tick, and prints structured JSON alerts to stderr
 when it detects:
 
-* height gaps between consecutive ticks on a node (stalls)
+* the same height on ``STALL_THRESHOLD`` (or ``--stall-threshold``)
+  consecutive ticks on a node — a genuine block halt
 * a block with version < 5 (v4 fallback) after at least one v5 block
 * cross-node hash mismatches (same height, different hashes)
 * a node becoming unreachable
@@ -83,6 +84,7 @@ def analyse_tick(
     prev_height: int | None,
     saw_v5: bool,
     stall_streak: int = 0,
+    stall_threshold: int = STALL_THRESHOLD,
 ) -> tuple[int | None, bool, list[str], int]:
     """Inspect one fetched ``/head`` response.
 
@@ -90,22 +92,32 @@ def analyse_tick(
     *problems* is a list of event-name strings (empty on a clean tick).
 
     ``stall_streak`` counts consecutive ticks where the height did not advance.
-    A ``stall`` event is only emitted after ``STALL_THRESHOLD`` consecutive
+    A ``stall`` event is only emitted after ``stall_threshold`` consecutive
     equal-height ticks so short polls (interval < block interval) don't produce
-    false-positive alerts on every normal wait tick.
+    false-positive alerts on every normal wait tick.  ``stall_threshold``
+    defaults to the module-level ``STALL_THRESHOLD`` but can be overridden
+    per call so the CLI's ``--stall-threshold`` propagates cleanly.
+
+    Unreachable and bad-schema ticks preserve the current streak so a node
+    that flaps between reachable and unreachable while stuck at a fixed height
+    still accumulates toward the threshold.
     """
     problems: list[str] = []
 
     if head is None:
         problems.append("unreachable")
-        return prev_height, saw_v5, problems, 0
+        # Preserve the stall streak: a transient unreachable tick must not
+        # reset progress toward the stall threshold.  The node may be
+        # momentarily unresponsive while still stuck at the same height.
+        return prev_height, saw_v5, problems, stall_streak
 
     height = head.get("height")
     version = head.get("version")
 
     if not isinstance(height, int):
         problems.append("bad-head-schema")
-        return prev_height, saw_v5, problems, 0
+        # Same reasoning as unreachable: preserve streak on schema errors.
+        return prev_height, saw_v5, problems, stall_streak
 
     # Height must be non-decreasing; a decrease means a reorg or restart.
     new_stall_streak = 0
@@ -113,7 +125,7 @@ def analyse_tick(
         problems.append("height-decreased")
     elif prev_height is not None and height == prev_height:
         new_stall_streak = stall_streak + 1
-        if new_stall_streak >= STALL_THRESHOLD:
+        if new_stall_streak >= stall_threshold:
             problems.append("stall")
             new_stall_streak = 0  # reset after firing so it re-arms cleanly
 
@@ -175,6 +187,7 @@ def run_monitor(
     duration: float,
     interval: float,
     csv_path: Path | None = None,
+    stall_threshold: int = STALL_THRESHOLD,
     _stop_event=None,       # used in tests to break the loop early
 ) -> dict[str, int]:
     """Poll nodes and return a summary dict (event counts)."""
@@ -202,6 +215,7 @@ def run_monitor(
                 height, new_saw_v5, problems, new_streak = analyse_tick(
                     url, head, prev_heights[url], saw_v5[url],
                     stall_streak=stall_streaks[url],
+                    stall_threshold=stall_threshold,
                 )
                 prev_heights[url] = height
                 saw_v5[url] = new_saw_v5
@@ -265,6 +279,10 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--csv", metavar="PATH", default=None,
         help="append one CSV row per tick to this file")
+    parser.add_argument(
+        "--stall-threshold", type=int, default=STALL_THRESHOLD,
+        metavar="N",
+        help=f"alert after N consecutive equal-height ticks (default {STALL_THRESHOLD})")
     args = parser.parse_args(argv)
 
     if args.interval <= 0:
@@ -272,6 +290,9 @@ def main(argv=None) -> int:
         return 2
     if args.duration <= 0:
         print("--duration must be positive", file=sys.stderr)
+        return 2
+    if args.stall_threshold < 1:
+        print("--stall-threshold must be at least 1", file=sys.stderr)
         return 2
 
     csv_path = Path(args.csv) if args.csv else None
@@ -286,6 +307,7 @@ def main(argv=None) -> int:
         duration=args.duration,
         interval=args.interval,
         csv_path=csv_path,
+        stall_threshold=args.stall_threshold,
     )
     print(json.dumps({"event": "monitor-done", "ts": _now_iso(),
                       "counters": counters}))
