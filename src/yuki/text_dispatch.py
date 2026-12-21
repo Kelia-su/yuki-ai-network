@@ -985,7 +985,12 @@ class TextCoordinator:
             row = conn.execute(
                 "SELECT w.work_id, w.task_id, w.result_digest "
                 "FROM works w "
-                "WHERE w.status IN ('audited', 'pending_review') "
+                # Only fully audited work carries a settleable stored outcome.
+                # A pending_review row has no audit verdict yet; handing it to
+                # a peer auditor would make credit_audit_verdict score the
+                # honest auditor as matches=False and permanently burn their
+                # (work, auditor) verdict slot and read grant.
+                "WHERE w.status = 'audited' "
                 "  AND w.account != ? "
                 "  AND NOT EXISTS ( "
                 "      SELECT 1 FROM audit_quota_verdicts v "
@@ -1166,9 +1171,18 @@ class TextCoordinator:
                 (work_id, bytes(auditor))).fetchone()
             if existing:
                 raise DispatchError("audit verdict already submitted for this work")
+            status = str(work_row["status"])
+            if status == "pending_review":
+                # The work has no stored audit outcome yet (its backend could
+                # not be replayed here).  Scoring a verdict now would record
+                # matches=False for an honest auditor and permanently burn
+                # their verdict slot and read grant.  Refuse without consuming
+                # anything so the auditor can retry after promotion.
+                raise DispatchError(
+                    "work is pending review; its audit outcome is not "
+                    "settleable yet — retry after the work is promoted")
 
             # Map stored status to expected audit outcome
-            status = str(work_row["status"])
             stored_pass = status in ("audited",)
             matches = (claimed_pass == stored_pass)
 

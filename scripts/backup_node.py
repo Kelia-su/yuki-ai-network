@@ -30,6 +30,32 @@ from pathlib import Path
 _DATE_SUFFIX = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
 
 
+def _family_key(bare_stem: str) -> str:
+    """Return the rotation-family identifier for a bare stem (no extension).
+
+    Applies the same two-step normalization used to derive ``family_prefix``
+    from ``out.stem``:
+
+    1. If the stem ends with an ISO date (YYYY-MM-DD or YYYYMMDD), strip it;
+       the remainder is the full network/family identifier.
+    2. Otherwise drop the last hyphen-separated segment (assumed to be a plain
+       sequence counter).
+
+    Examples::
+
+        "nightly-0"               → "nightly"
+        "yuki-testnet-3"          → "yuki-testnet"
+        "yuki-testnet-2026-12-21" → "yuki-testnet"
+        "yuki-20261221"           → "yuki"
+    """
+    stripped = _DATE_SUFFIX.sub("", bare_stem)
+    if stripped != bare_stem:
+        # A date was removed; the remainder is the unique network identifier.
+        return stripped
+    parts = bare_stem.split("-")
+    return "-".join(parts[:-1]) if len(parts) > 1 else bare_stem
+
+
 def snapshot(source: Path, target: Path) -> None:
     """Consistent copy through the online backup API, not a file copy."""
     # sqlite3's context manager commits but does not close, and a left-open handle
@@ -162,8 +188,16 @@ def main() -> int:
                 else net_stem
             )
         family_glob = family_prefix + "-*" + family_suffix
-        family = sorted(out.parent.glob(family_glob),
-                        key=lambda p: p.stat().st_mtime, reverse=True)
+        # Filter candidates: only rotate archives whose own date-stripped stem
+        # equals family_prefix.  Without this filter, a generic prefix such as
+        # "yuki" (from "yuki-2026-12-21.db") would match both
+        # "yuki-testnet-20261221.db.gz" and "yuki-mainnet-20261221.db.gz",
+        # deleting a different network's archives.  The equality check on the
+        # stripped stem keeps only archives that belong to the same family.
+        family = sorted(
+            [p for p in out.parent.glob(family_glob)
+             if _family_key(p.with_suffix("").stem) == family_prefix],
+            key=lambda p: p.stat().st_mtime, reverse=True)
         for stale in family[args.keep:]:
             stale.unlink()
             print(f"pruned      {stale}")
