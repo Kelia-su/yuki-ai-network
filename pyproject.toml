@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yuki-prototype"
-version = "0.1.0"
+version = "0.2.0"
 description = "Research and testnet prototype for the Yuki AI Network: reproducible training audits, settlement accounting and a native test node. Not a production system; test YUKI has no value."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -36,6 +36,9 @@ train = ["torch>=2.2"]
 
 [project.scripts]
 yuki = "yuki.cli:main"
+yuki-miner = "yuki.miner:main"
+yuki-node = "yuki.node_cli:main"
+yuki-wallet = "yuki.miner_wallet:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

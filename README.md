@@ -18,20 +18,32 @@ exists only for testnet accounting and carries no value.
 
 **1. Install**
 ```bash
-pip install -r requirements.txt
-# Optional: GPU training (CUDA 12.1+)
+# Download yuki_prototype-0.2.0-py3-none-any.whl from the GitHub release page,
+# then install — pip resolves all dependencies automatically:
+pip install yuki_prototype-0.2.0-py3-none-any.whl
+
+# Optional: GPU training (choose the wheel matching your CUDA version):
+#   CUDA 12.1 (Ampere / Ada, sm_80–sm_89):
 pip install torch --index-url https://download.pytorch.org/whl/cu121
+#   CUDA 12.8+ (Blackwell / RTX 50xx, sm_120):
+pip install torch --index-url https://download.pytorch.org/whl/cu128
+#   CPU-only:
+pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
+
+No separate `pip install -r requirements.txt` step is needed.
+All runtime dependencies (`cryptography`, `numpy`, `argon2-cffi`,
+`dilithium-py`) are declared in the wheel and installed automatically.
 
 **2. Create wallet**
 ```bash
 # Windows
 set YUKI_WALLET_PASSWORD=your_strong_password
-python scripts/init_wallet.py --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
+yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
 
 # Linux / macOS
 export YUKI_WALLET_PASSWORD=your_strong_password
-python scripts/init_wallet.py --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
+yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
 ```
 Save the printed address — you need it to register with the coordinator.
 
@@ -40,7 +52,7 @@ reference (send / sign / rotate / cold-wallet flow).
 
 **3. Start mining**
 ```bash
-python scripts/start_miner.py \
+yuki-miner \
   --url http://COORDINATOR_IP:PORT \
   --wallet wallet.yukibak \
   --password-env YUKI_WALLET_PASSWORD \
@@ -140,7 +152,7 @@ runbook.
 | `BackendMismatch` | GPU/CPU backend differs from coordinator; wait for `pending_review` promotion |
 | `DispatchConflict: reveal window` | Submitted too fast after commit; wait 2+ blocks |
 | `FeeTooLow` | Use `--fee 0.000001` on `wallet_cli.py send` |
-| `argon2-cffi` missing | `pip install argon2-cffi` |
+| `argon2-cffi` missing | `pip install argon2-cffi` (included automatically in 0.2.0+) |
 | Zero jobs returned | No assignments available; miner polls and retries automatically |
 
 ---
@@ -168,25 +180,31 @@ Balances may reset without notice. No production asset issuance is active.
 
 **安装**
 ```bash
-pip install -r requirements.txt
-# GPU 训练（可选）
-pip install torch --index-url https://download.pytorch.org/whl/cu121
+# 从 GitHub Release 页面下载 yuki_prototype-0.2.0-py3-none-any.whl，然后：
+pip install yuki_prototype-0.2.0-py3-none-any.whl
+
+# GPU 训练（可选，根据 CUDA 版本选择）：
+pip install torch --index-url https://download.pytorch.org/whl/cu121   # CUDA 12.1
+pip install torch --index-url https://download.pytorch.org/whl/cu128   # CUDA 12.8+
+pip install torch --index-url https://download.pytorch.org/whl/cpu     # 纯 CPU
 ```
+
+无需单独 `pip install -r requirements.txt`，安装 wheel 时 pip 自动处理所有依赖。
 
 **创建钱包**
 ```bash
 # Windows
 set YUKI_WALLET_PASSWORD=你的钱包密码
-python scripts/init_wallet.py --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
+yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
 
 # Linux / macOS
 export YUKI_WALLET_PASSWORD=你的钱包密码
-python scripts/init_wallet.py --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
+yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
 ```
 
 **启动挖矿**
 ```bash
-python scripts/start_miner.py \
+yuki-miner \
   --url http://COORDINATOR_IP:PORT \
   --wallet wallet.yukibak \
   --password-env YUKI_WALLET_PASSWORD \
