@@ -16,11 +16,18 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import os
+import re
 import shutil
 import sqlite3
 import sys
 import tempfile
 from pathlib import Path
+
+# Matches a trailing ISO-date suffix in either YYYY-MM-DD or YYYYMMDD form.
+# Stripping it before the family-prefix logic lets the glob correctly cover
+# all archives regardless of which month they were written in.
+_DATE_SUFFIX = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
 
 
 def snapshot(source: Path, target: Path) -> None:
@@ -107,10 +114,19 @@ def main() -> int:
         if integrity != "ok":
             print(f"integrity_check failed on the snapshot: {integrity}")
             return 1
-        digest = hashlib.sha256(raw.read_bytes()).hexdigest()
+        # Stream: compute the SHA-256 hash in one pass while compressing,
+        # so the whole snapshot is never held in memory at once.  Write to
+        # a temp file first, then rename atomically so a killed process
+        # never leaves a partial .gz in the archive directory.
         archive = out.with_name(out.name + ".gz")
-        with raw.open("rb") as src, gzip.open(archive, "wb", compresslevel=9) as dst:
-            shutil.copyfileobj(src, dst)
+        tmp_archive = Path(tmp) / "snapshot.db.gz"
+        h = hashlib.sha256()
+        with raw.open("rb") as src, gzip.open(tmp_archive, "wb", compresslevel=9) as gz:
+            for block in iter(lambda: src.read(1 << 20), b""):
+                h.update(block)
+                gz.write(block)
+        digest = h.hexdigest()
+        os.replace(str(tmp_archive), str(archive))
 
     print(f"source      {source} ({source.stat().st_size} bytes)")
     print(f"snapshot    {archive} ({archive.stat().st_size} bytes)")
@@ -126,20 +142,25 @@ def main() -> int:
         # The family is therefore anchored on both ends: same prefix segment
         # AND the same ".db.gz" suffix this script itself produces.
         family_suffix = out.suffix + ".gz"
-        # Use all filename segments except the last one (presumed to be a
-        # date or sequence counter) as the glob anchor.  This makes the prefix
-        # specific enough to separate networks when the naming convention
-        # encodes the network: "yuki-testnet-20261221.db" → prefix
-        # "yuki-testnet-*" and "yuki-mainnet-20261221.db" → "yuki-mainnet-*",
-        # so a testnet rotation never touches mainnet archives in the same
-        # directory.  Operators who use a fully generic name without a network
-        # segment (e.g. the same prefix for both networks) must store archives
-        # in separate directories to avoid cross-network deletion.
-        out_stem_parts = out.stem.split("-")
-        family_prefix = (
-            "-".join(out_stem_parts[:-1]) if len(out_stem_parts) > 1
-            else out.stem
-        )
+        # Strip a trailing ISO-date suffix (YYYY-MM-DD or YYYYMMDD) before
+        # computing the family prefix.  Without this, "yuki-2026-12-21.db"
+        # splits into ["yuki","2026","12","21"] and dropping the last element
+        # gives "yuki-2026-12-*" — a glob that misses archives from other
+        # months in the same rotation family.
+        net_stem = _DATE_SUFFIX.sub("", out.stem)
+        if net_stem != out.stem:
+            # A date suffix was stripped; the remaining string is the full
+            # network/family identifier — use it directly without further
+            # splitting so "yuki-testnet-2026-12-21" → prefix "yuki-testnet".
+            family_prefix = net_stem
+        else:
+            # No recognisable date suffix: drop the last hyphen-segment
+            # (presumed to be a plain sequence counter) as before.
+            out_stem_parts = net_stem.split("-")
+            family_prefix = (
+                "-".join(out_stem_parts[:-1]) if len(out_stem_parts) > 1
+                else net_stem
+            )
         family_glob = family_prefix + "-*" + family_suffix
         family = sorted(out.parent.glob(family_glob),
                         key=lambda p: p.stat().st_mtime, reverse=True)

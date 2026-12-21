@@ -25,6 +25,8 @@
 #include <torch/extension.h>
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <ATen/cuda/CUDAContext.h>
 
 // ---------------------------------------------------------------------------
 // Exact float32 constants matching Python literals after f32 narrowing
@@ -41,13 +43,21 @@
 #define C27f    0.2857142984867095947265625f
 #define MAGIC_RSQRT 0x5F3759DF
 
-// Device-only ldexp: add n to the biased exponent field (clamp avoids wrapping).
+// Device-only ldexp: add n to the biased exponent field.
 // Equivalent to scalbnf(x, n) but purely via integer bit manipulation.
 __device__ __forceinline__ float dev_ldexpf(float x, int n) {
+    // ldexp(±0, n) is ±0 for every n; without this guard a zero input
+    // (raw == 0) would be reassembled as 2^(n-127) — a huge spurious value.
+    if (x == 0.0f) return x;
     int raw = __float_as_int(x);
     int exp = ((raw >> 23) & 0xFF) + n;
-    // clamp to [0,255] to avoid UB; underflow -> 0, overflow -> inf
-    exp = max(0, min(255, exp));
+    // Flush-to-zero underflow and signed-infinity overflow.  Clamping the
+    // exponent field alone produced denormals (exp==0 keeps stale mantissa
+    // bits) and a mantissa-only "Inf" (exp==255 with garbage mantissa = NaN).
+    if (exp <= 0)
+        return __int_as_float(raw & 0x80000000);                      // ±0
+    if (exp >= 255)
+        return __int_as_float((raw & 0x80000000) | 0x7F800000);        // ±Inf
     return __int_as_float((raw & ~(0xFF << 23)) | (exp << 23));
 }
 
@@ -69,13 +79,17 @@ __global__ void sum_dim1_kernel(const float* __restrict__ x,
 torch::Tensor det_sum_dim1(torch::Tensor x) {
     TORCH_CHECK(x.dim() == 2, "det_sum_dim1: need 2-D input");
     TORCH_CHECK(x.scalar_type() == torch::kFloat32, "det_sum_dim1: float32 only");
+    TORCH_CHECK(x.is_cuda(), "det_sum_dim1: CUDA tensor required");
     x = x.contiguous();
+    if (x.numel() == 0) return torch::zeros({x.size(0)}, x.options());
+    c10::cuda::OptionalCUDAGuard guard(x.device());
     int R = x.size(0), C = x.size(1);
     auto out = torch::zeros({R}, x.options());
     int threads = 256;
     int blocks = (R + threads - 1) / threads;
-    sum_dim1_kernel<<<blocks, threads>>>(
+    sum_dim1_kernel<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
         x.data_ptr<float>(), out.data_ptr<float>(), R, C);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }
 
@@ -97,13 +111,17 @@ __global__ void sum_dim0_kernel(const float* __restrict__ x,
 torch::Tensor det_sum_dim0(torch::Tensor x) {
     TORCH_CHECK(x.dim() == 2, "det_sum_dim0: need 2-D input");
     TORCH_CHECK(x.scalar_type() == torch::kFloat32, "det_sum_dim0: float32 only");
+    TORCH_CHECK(x.is_cuda(), "det_sum_dim0: CUDA tensor required");
     x = x.contiguous();
+    if (x.numel() == 0) return torch::zeros({x.size(1)}, x.options());
+    c10::cuda::OptionalCUDAGuard guard(x.device());
     int R = x.size(0), C = x.size(1);
     auto out = torch::zeros({C}, x.options());
     int threads = 256;
     int blocks = (C + threads - 1) / threads;
-    sum_dim0_kernel<<<blocks, threads>>>(
+    sum_dim0_kernel<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
         x.data_ptr<float>(), out.data_ptr<float>(), R, C);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }
 
@@ -129,13 +147,17 @@ __global__ void sum_batched_dim1_kernel(const float* __restrict__ x,
 torch::Tensor det_sum_batched_dim1(torch::Tensor x) {
     TORCH_CHECK(x.dim() == 3, "det_sum_batched_dim1: need 3-D input");
     TORCH_CHECK(x.scalar_type() == torch::kFloat32, "det_sum_batched_dim1: float32 only");
+    TORCH_CHECK(x.is_cuda(), "det_sum_batched_dim1: CUDA tensor required");
     x = x.contiguous();
+    if (x.numel() == 0) return torch::zeros({x.size(0), x.size(1)}, x.options());
+    c10::cuda::OptionalCUDAGuard guard(x.device());
     int B = x.size(0), R = x.size(1), C = x.size(2);
     auto out = torch::zeros({B, R}, x.options());
     int threads = 256;
     int blocks = (B * R + threads - 1) / threads;
-    sum_batched_dim1_kernel<<<blocks, threads>>>(
+    sum_batched_dim1_kernel<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
         x.data_ptr<float>(), out.data_ptr<float>(), B, R, C);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }
 
@@ -147,21 +169,35 @@ __global__ void recip_kernel(const float* __restrict__ x,
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
-    int raw  = __float_as_int(x[i]);
+    float xv = x[i];
+    // 1/±0 is signed infinity; the exponent-fold path below cannot produce it.
+    if (xv == 0.0f) {
+        out[i] = __int_as_float(0x7F800000 | (__float_as_int(xv) & 0x80000000));
+        return;
+    }
+    int raw  = __float_as_int(xv);
     int exp_ = (raw >> 23) & 0xFF;
     float m  = __int_as_float((raw & 0x007FFFFF) | 0x3F800000);
     float y  = __fadd_rn(2.0f, -m);
     for (int s = 0; s < 6; ++s)
         y = __fmul_rn(y, __fadd_rn(2.0f, -__fmul_rn(m, y)));
-    out[i] = dev_ldexpf(y, 127 - exp_);
+    float r = dev_ldexpf(y, 127 - exp_);
+    // Restore the sign stripped while folding the mantissa into [1,2):
+    // without this, recip of any negative input came out positive.
+    out[i] = __int_as_float(__float_as_int(r) | (raw & 0x80000000));
 }
 
 torch::Tensor det_recip(torch::Tensor x) {
     TORCH_CHECK(x.scalar_type() == torch::kFloat32, "det_recip: float32 only");
+    TORCH_CHECK(x.is_cuda(), "det_recip: CUDA tensor required");
     x = x.contiguous();
+    if (x.numel() == 0) return torch::empty_like(x);
+    c10::cuda::OptionalCUDAGuard guard(x.device());
     int N = x.numel();
     auto out = torch::empty_like(x);
-    recip_kernel<<<(N+255)/256, 256>>>(x.data_ptr<float>(), out.data_ptr<float>(), N);
+    recip_kernel<<<(N+255)/256, 256, 0, at::cuda::getCurrentCUDAStream()>>>(
+        x.data_ptr<float>(), out.data_ptr<float>(), N);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }
 
@@ -173,7 +209,12 @@ __global__ void sqrt_kernel(const float* __restrict__ x,
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
-    int raw   = __float_as_int(x[i]);
+    float xv = x[i];
+    // sqrt(±0) is ±0; sqrt(negative) is NaN.  The exponent-fold path
+    // returns a tiny nonzero value for zero input instead of exactly 0.
+    if (xv == 0.0f) { out[i] = xv; return; }
+    if (__float_as_int(xv) & 0x80000000) { out[i] = __int_as_float(0x7FFFFFFF); return; }
+    int raw   = __float_as_int(xv);
     int exp_b = (raw >> 23) & 0xFF;
     float m   = __int_as_float((raw & 0x007FFFFF) | 0x3F800000);
     int e2    = exp_b - 127;
@@ -191,10 +232,15 @@ __global__ void sqrt_kernel(const float* __restrict__ x,
 
 torch::Tensor det_sqrt(torch::Tensor x) {
     TORCH_CHECK(x.scalar_type() == torch::kFloat32, "det_sqrt: float32 only");
+    TORCH_CHECK(x.is_cuda(), "det_sqrt: CUDA tensor required");
     x = x.contiguous();
+    if (x.numel() == 0) return torch::empty_like(x);
+    c10::cuda::OptionalCUDAGuard guard(x.device());
     int N = x.numel();
     auto out = torch::empty_like(x);
-    sqrt_kernel<<<(N+255)/256, 256>>>(x.data_ptr<float>(), out.data_ptr<float>(), N);
+    sqrt_kernel<<<(N+255)/256, 256, 0, at::cuda::getCurrentCUDAStream()>>>(
+        x.data_ptr<float>(), out.data_ptr<float>(), N);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }
 
@@ -226,10 +272,15 @@ __global__ void exp_kernel(const float* __restrict__ x,
 
 torch::Tensor det_exp(torch::Tensor x) {
     TORCH_CHECK(x.scalar_type() == torch::kFloat32, "det_exp: float32 only");
+    TORCH_CHECK(x.is_cuda(), "det_exp: CUDA tensor required");
     x = x.contiguous();
+    if (x.numel() == 0) return torch::empty_like(x);
+    c10::cuda::OptionalCUDAGuard guard(x.device());
     int N = x.numel();
     auto out = torch::empty_like(x);
-    exp_kernel<<<(N+255)/256, 256>>>(x.data_ptr<float>(), out.data_ptr<float>(), N);
+    exp_kernel<<<(N+255)/256, 256, 0, at::cuda::getCurrentCUDAStream()>>>(
+        x.data_ptr<float>(), out.data_ptr<float>(), N);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }
 
@@ -269,10 +320,15 @@ __global__ void log_kernel(const float* __restrict__ x,
 
 torch::Tensor det_log(torch::Tensor x) {
     TORCH_CHECK(x.scalar_type() == torch::kFloat32, "det_log: float32 only");
+    TORCH_CHECK(x.is_cuda(), "det_log: CUDA tensor required");
     x = x.contiguous();
+    if (x.numel() == 0) return torch::empty_like(x);
+    c10::cuda::OptionalCUDAGuard guard(x.device());
     int N = x.numel();
     auto out = torch::empty_like(x);
-    log_kernel<<<(N+255)/256, 256>>>(x.data_ptr<float>(), out.data_ptr<float>(), N);
+    log_kernel<<<(N+255)/256, 256, 0, at::cuda::getCurrentCUDAStream()>>>(
+        x.data_ptr<float>(), out.data_ptr<float>(), N);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }
 
@@ -332,11 +388,15 @@ __global__ void softmax_rows_kernel(const float* __restrict__ x,
 torch::Tensor det_softmax_rows(torch::Tensor x) {
     TORCH_CHECK(x.dim() == 2, "det_softmax_rows: need 2-D input");
     TORCH_CHECK(x.scalar_type() == torch::kFloat32, "det_softmax_rows: float32 only");
+    TORCH_CHECK(x.is_cuda(), "det_softmax_rows: CUDA tensor required");
     x = x.contiguous();
+    if (x.numel() == 0) return torch::empty_like(x);
+    c10::cuda::OptionalCUDAGuard guard(x.device());
     int rows = x.size(0), cols = x.size(1);
     auto out = torch::empty_like(x);
-    softmax_rows_kernel<<<(rows+255)/256, 256>>>(
+    softmax_rows_kernel<<<(rows+255)/256, 256, 0, at::cuda::getCurrentCUDAStream()>>>(
         x.data_ptr<float>(), out.data_ptr<float>(), rows, cols);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }
 
@@ -371,15 +431,22 @@ torch::Tensor det_embedding_bwd(torch::Tensor grad_flat,
     TORCH_CHECK(indices_flat.scalar_type() == torch::kInt32 ||
                 indices_flat.scalar_type() == torch::kInt64,
                 "det_embedding_bwd: int32/int64 indices");
+    TORCH_CHECK(grad_flat.is_cuda(), "det_embedding_bwd: CUDA tensor required");
     grad_flat    = grad_flat.contiguous();
     auto idx32   = indices_flat.to(torch::kInt32).contiguous();
+    if (grad_flat.numel() == 0)
+        return torch::zeros({vocab, dim_},
+                            torch::TensorOptions().dtype(torch::kFloat32)
+                                                  .device(grad_flat.device()));
+    c10::cuda::OptionalCUDAGuard guard(grad_flat.device());
     int N = grad_flat.size(0);
     auto out = torch::zeros({vocab, dim_},
                             torch::TensorOptions().dtype(torch::kFloat32)
                                                   .device(grad_flat.device()));
-    embedding_bwd_kernel<<<1, 1>>>(
+    embedding_bwd_kernel<<<1, 1, 0, at::cuda::getCurrentCUDAStream()>>>(
         grad_flat.data_ptr<float>(), idx32.data_ptr<int>(),
         out.data_ptr<float>(), N, (int)dim_);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }
 
@@ -430,21 +497,25 @@ __global__ void adamw_kernel(const float* __restrict__ param,
         ry2 = __fmul_rn(ry2, __fadd_rn(2.0f, -__fmul_rn(r2m, ry2)));
     ry2 = dev_ldexpf(ry2, 127 - r2e);
     float vhat = __fmul_rn(v, ry2);
-    // sqrt(vhat) via Newton 5 steps
-    int sv_raw = __float_as_int(vhat);
-    int sv_eb  = (sv_raw >> 23) & 0xFF;
-    float sv_m = __int_as_float((sv_raw & 0x007FFFFF) | 0x3F800000);
-    int sv_e2  = sv_eb - 127;
-    if (sv_e2 & 1) { sv_m = __fmul_rn(sv_m, 2.0f); sv_e2 -= 1; }
-    float sy   = __int_as_float(MAGIC_RSQRT - (__float_as_int(sv_m) >> 1));
-    for (int s = 0; s < 5; ++s) {
-        float t = __fmul_rn(sy, sy);
-        t = __fmul_rn(sv_m, t);
-        t = __fmul_rn(0.5f, t);
-        t = __fadd_rn(1.5f, -t);
-        sy = __fmul_rn(sy, t);
+    // sqrt(vhat) via Newton 5 steps; an exactly-zero vhat stays exactly 0
+    // so denom collapses to eps exactly like the Python reference path.
+    float sqrt_vhat = 0.0f;
+    if (vhat != 0.0f) {
+        int sv_raw = __float_as_int(vhat);
+        int sv_eb  = (sv_raw >> 23) & 0xFF;
+        float sv_m = __int_as_float((sv_raw & 0x007FFFFF) | 0x3F800000);
+        int sv_e2  = sv_eb - 127;
+        if (sv_e2 & 1) { sv_m = __fmul_rn(sv_m, 2.0f); sv_e2 -= 1; }
+        float sy   = __int_as_float(MAGIC_RSQRT - (__float_as_int(sv_m) >> 1));
+        for (int s = 0; s < 5; ++s) {
+            float t = __fmul_rn(sy, sy);
+            t = __fmul_rn(sv_m, t);
+            t = __fmul_rn(0.5f, t);
+            t = __fadd_rn(1.5f, -t);
+            sy = __fmul_rn(sy, t);
+        }
+        sqrt_vhat = dev_ldexpf(__fmul_rn(sv_m, sy), sv_e2 / 2);
     }
-    float sqrt_vhat = dev_ldexpf(__fmul_rn(sv_m, sy), sv_e2 / 2);
     // denom = sqrt(vhat) + eps; recip(denom) Newton 6 steps
     float denom = __fadd_rn(sqrt_vhat, eps);
     int rd_raw = __float_as_int(denom);
@@ -464,7 +535,10 @@ torch::Tensor det_adamw(torch::Tensor param, torch::Tensor grad,
                          double eps, double wd, int64_t step)
 {
     TORCH_CHECK(param.scalar_type() == torch::kFloat32, "det_adamw: float32 only");
+    TORCH_CHECK(param.is_cuda(), "det_adamw: CUDA tensor required");
     param = param.contiguous(); grad = grad.contiguous();
+    if (param.numel() == 0) return torch::empty_like(param);
+    c10::cuda::OptionalCUDAGuard guard(param.device());
     int N = param.numel();
     auto out = torch::empty_like(param);
     // All scalar reductions are done here in double (matching Python f64 path),
@@ -477,9 +551,10 @@ torch::Tensor det_adamw(torch::Tensor param, torch::Tensor grad,
     float lr_sc = (float)lr;
     float lr_wd = (float)(lr * wd);
     float eps_f = (float)eps;
-    adamw_kernel<<<(N+255)/256, 256>>>(
+    adamw_kernel<<<(N+255)/256, 256, 0, at::cuda::getCurrentCUDAStream()>>>(
         param.data_ptr<float>(), grad.data_ptr<float>(), out.data_ptr<float>(),
         N, omb1, omb2, c1, c2, eps_f, lr_wd, lr_sc);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }
 

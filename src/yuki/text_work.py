@@ -813,16 +813,26 @@ def _execute_fixed_segment(
     # Build per-step Merkle tree for Gensyn-Verde-style bisection auditing.
     from . import step_cert as _step_cert
     tracker = _step_cert.StepCertTracker(start_step=assignment.start_step)
-    losses = text_lm.run_steps(
-        model,
-        optimizer,
-        train_tokens,
-        assignment.config,
-        start_step=assignment.start_step,
-        steps=assignment.steps,
-        device=resolved,
-        step_tracker=tracker,
-    )
+    # Pin intra-op threads to 1 for the duration of the training segment so
+    # worker and auditor produce bit-for-bit identical results even when
+    # their hosts have different torch thread-count defaults (BLAS reduction
+    # order depends on the thread count on CPU).
+    import torch as _torch
+    _prev_threads = _torch.get_num_threads()
+    _torch.set_num_threads(1)
+    try:
+        losses = text_lm.run_steps(
+            model,
+            optimizer,
+            train_tokens,
+            assignment.config,
+            start_step=assignment.start_step,
+            steps=assignment.steps,
+            device=resolved,
+            step_tracker=tracker,
+        )
+    finally:
+        _torch.set_num_threads(_prev_threads)
     step_merkle_root = tracker.merkle_root()
     step_leaf_data = tracker.leaf_data_list()  # kept locally, not in evidence
     checkpoint_sha = text_lm.save_checkpoint(

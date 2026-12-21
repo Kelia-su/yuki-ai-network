@@ -1275,9 +1275,36 @@ class MinerSession:
                     continue
                 self._idle_attempts = 0
                 if job.assignment_digest in self.completed:
-                    self._notice_skip(job, "is already completed")
-                    self._sleep_for(self.config.retry_pause)
-                    continue
+                    # Coordinator rollback detection: if the signed result
+                    # payload is still on disk the work may have been
+                    # re-served after a chain rollback.  Attempt an
+                    # idempotent re-send rather than skipping forever.
+                    request_path = (
+                        self.config.workdir / job.assignment_digest
+                        / "result-request.json"
+                    )
+                    if request_path.is_file():
+                        self.console(
+                            f"[rollback?] {_short_digest(job.assignment_digest)} "
+                            "completed locally but re-offered; re-sending saved result"
+                        )
+                        # Evict the stale receipt so _run_job can record a
+                        # fresh acceptance or rejection.  Delete the file so
+                        # it isn't reloaded from disk on the next startup.
+                        receipt_path = (
+                            self.config.workdir / job.assignment_digest
+                            / "receipt.json"
+                        )
+                        try:
+                            receipt_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        del self.completed[job.assignment_digest]
+                        # Fall through to the normal job execution path below.
+                    else:
+                        self._notice_skip(job, "is already completed")
+                        self._sleep_for(self.config.retry_pause)
+                        continue
                 if job.assignment_digest in self._rejected_jobs:
                     self._notice_skip(job, "was already rejected")
                     self._sleep_for(self.config.retry_pause)

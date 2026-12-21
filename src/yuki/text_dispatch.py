@@ -1930,6 +1930,10 @@ class TextDispatchHandler(NativeRequestHandler):
             except (ValueError, LookupError) as exc:
                 return self.reply(
                     {"error": f"bisect-step authorization failed: {exc}"}, 401)
+            # Per-account rate limit: prevents unauthenticated enumeration
+            # of step leaf hashes via repeated authenticated requests.
+            if not self._admit(self.server.limits.account, _bsacct.hex()):
+                return
             try:
                 return self._get_bisect_step()
             except RateLimited as exc:
@@ -2409,10 +2413,13 @@ class TextDispatchHandler(NativeRequestHandler):
         if abs(int(time.time()) - stamp) > MAX_CLOCK_SKEW:
             return self._reject_unread(401, "expired audit-verdict authorization")
         coordinator = self.server.coordinator
+        limits = self.server.limits
         with coordinator.node.store.read() as conn:
             _, registry = coordinator.node._load(conn)
             if registry.is_revoked(account):
                 return self._reject_unread(403, "account is revoked")
+            if coordinator.node.is_banned(account):
+                return self._reject_unread(403, "account is banned from submitting verdicts")
             public = registry.account(account).public_key
         from .crypto.hybrid import verify
         try:
@@ -2433,6 +2440,13 @@ class TextDispatchHandler(NativeRequestHandler):
                    signature, ctx=AUDIT_VERDICT_CONTEXT)
         except ValueError:
             return self._reject_unread(401, "audit-verdict signature does not match account key")
+        # Replay-attack guard: each authorization signature must be used at
+        # most once.  Prevents a captured verdict from being replayed later.
+        if not limits.first_use(signature.to_bytes()):
+            return self._reject_unread(409, "audit-verdict authorization was already used")
+        # Per-account rate limit mirrors the result-submission guard.
+        if not self._admit(limits.account, account.hex()):
+            return
         try:
             result = coordinator.credit_audit_verdict(account, work_id, claimed_pass)
             return self.reply(result)
