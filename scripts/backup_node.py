@@ -105,10 +105,16 @@ def main() -> int:
     print(f"sha256      {digest}")
 
     if args.keep > 0:
-        # A scheduler writes one stem per run (nightly-20261208.db.gz), so the
-        # family is grouped by the part before the first dash, not by exact name.
-        prefix = out.name.split("-", 1)[0]
-        family = sorted(out.parent.glob(prefix + "*.gz"), key=lambda p: p.stat().st_mtime, reverse=True)
+        # Rotation must only ever touch archives of this snapshot family.
+        # Grouping by the part before the first dash ("yuki*.gz") matched any
+        # gzipped file that happened to share the prefix — including other
+        # projects' archives stored in the same directory — and deleted them.
+        # The family is therefore anchored on both ends: same prefix segment
+        # AND the same ".db.gz" suffix this script itself produces.
+        family_suffix = out.suffix + ".gz"
+        family_glob = out.name.split("-", 1)[0] + "-*" + family_suffix
+        family = sorted(out.parent.glob(family_glob),
+                        key=lambda p: p.stat().st_mtime, reverse=True)
         for stale in family[args.keep:]:
             stale.unlink()
             print(f"pruned      {stale}")

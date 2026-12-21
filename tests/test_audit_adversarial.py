@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import threading
 import time
@@ -474,14 +475,6 @@ def test_malformed_evidence_precheck_rejected(adv_fixture, tmp_path):
 # ---------------------------------------------------------------------------
 # Helpers for the peer-audit flow tests below
 # ---------------------------------------------------------------------------
-
-import json
-import time
-
-from yuki.crypto.wallet import Wallet
-from yuki.text_dispatch import (mining_message, MINING_CONTEXT,
-                                 audit_read_message, AUDIT_READ_CONTEXT)
-
 
 def _submit_honest_work(ctx, f, tmp_path, segment_name):
     produced = text_work.run_worker_segment(

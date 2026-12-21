@@ -4270,7 +4270,7 @@ class NativeNode:
                 account = bytes(row["account"])
                 prior = conn.execute(
                     "SELECT COUNT(*) FROM works WHERE account = ? "
-                    "AND status IN ('audited', 'confirmed') "
+                    "AND status IN ('audited', 'confirmed', 'pending_review') "
                     "AND NOT (settlement_day = ? AND window_id = ? AND pool = ?)",
                     (account, day, window, pool),
                 ).fetchone()[0]

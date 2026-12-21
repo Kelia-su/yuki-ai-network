@@ -1222,11 +1222,19 @@ class TextCoordinator:
                         current_height = 0 if _hrow is None else int(_hrow["height"])
                     committed_height = int(commitment["committed_height"])
                     if current_height - committed_height < self.reveal_delay_blocks:
-                        raise DispatchConflict(
+                        # Not a permanent rejection: the reveal window simply
+                        # has not opened yet.  Serve 429 + Retry-After so the
+                        # worker retries after further blocks instead of
+                        # treating the submission as rejected for good.
+                        remaining = max(
+                            1, self.reveal_delay_blocks
+                            - (current_height - committed_height))
+                        raise RateLimited(remaining, (
                             f"reveal window has not opened yet "
                             f"(committed at height {committed_height}, "
                             f"current height {current_height}, "
-                            f"delay {self.reveal_delay_blocks} blocks)")
+                            f"delay {self.reveal_delay_blocks} blocks); "
+                            f"retry after ~{remaining} more blocks"))
                     _, submitted_delta = text_work.parse_evidence(evidence)
                     from . import audit as _audit
                     actual_dc = _audit.delta_digest(submitted_delta)
@@ -1246,16 +1254,11 @@ class TextCoordinator:
                 signed.verify(public)
             except ValueError as exc:
                 raise DispatchAuthError("result signature does not match the registered worker key") from exc
-            # Duty-audit quota: check before expensive replay and before
-            # idempotent-resend path.  Quota is NOT checked for resends (they
-            # have already been counted) so this check runs in the branch
-            # before the deferred_share lookup.
-            if self.audit_quota_ratio > 0:
-                with self.node.store.read() as _qconn:
-                    self._audit_quota_mod.require_quota(
-                        _qconn, assignment.account,
-                        ratio=self.audit_quota_ratio,
-                        grace=self.audit_quota_grace)
+            # Duty-audit quota applies to NEW submissions only.  It runs after
+            # the idempotent-resend branch below: a worker re-sending an
+            # already-accepted result (its response was lost, or it is
+            # recovering state) has already been counted, and blocking the
+            # resend here would strand the receipt forever.
             # A response can be lost after NativeNode commits. Derive the same
             # receipt from that durable work row, even after a window is sealed.
             deferred_share = None
@@ -1269,6 +1272,16 @@ class TextCoordinator:
                         existing["settlement_day"] != row["settlement_day"] or
                         existing["window_id"] != row["window_id"]):
                         raise DispatchConflict("a different result already occupies this work coordinate")
+                    _existing_status = str(existing["status"])
+                    if _existing_status == "reverted":
+                        # The work at this coordinate was revoked (challenge
+                        # loss / dispute revert).  Re-serving an accepted
+                        # receipt here would tell the miner the work counted
+                        # while the ledger reverted it — stats and settlement
+                        # would disagree.  Refuse the resend instead.
+                        raise DispatchConflict(
+                            "work at this coordinate was reverted; "
+                            "resubmission is not accepted")
                     self._put_object(self.runtime / "accepted", checkpoint_sha, checkpoint)
                     self._put_object(self.runtime / "accepted", digest(evidence), evidence)
                     # Recording opens its own transaction, so it cannot run inside
@@ -1293,6 +1306,14 @@ class TextCoordinator:
                 self._put_object(self.runtime / "accepted", share_sha, share_bytes)
                 self.node.record_work_share(work_id, share_sha)
                 return deferred_receipt
+            # Duty-audit quota: check only for truly new submissions; the
+            # resend branch above already returned.
+            if self.audit_quota_ratio > 0:
+                with self.node.store.read() as _qconn:
+                    self._audit_quota_mod.require_quota(
+                        _qconn, assignment.account,
+                        ratio=self.audit_quota_ratio,
+                        grace=self.audit_quota_grace)
             try:
                 text_work.precheck_evidence(assignment, evidence)
             except text_work.TextWorkError as exc:
@@ -2456,6 +2477,10 @@ class TextDispatchHandler(NativeRequestHandler):
             if key is not None and (not isinstance(payload, dict) or payload.get("assignment_digest") != key):
                 raise DispatchError("result body does not match the authorized assignment")
             self.reply(self.server.coordinator.submit(payload))
+        except RateLimited as exc:
+            # Retryable submission state (e.g. the commit-reveal delay has not
+            # elapsed yet): the worker must retry, not treat this as rejection.
+            self._too_many(exc.retry_after, str(exc))
         except DispatchAuthError as exc:
             self.reply({"error": str(exc)}, 403)
         except DispatchConflict as exc:

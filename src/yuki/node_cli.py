@@ -902,6 +902,25 @@ def _v5_validator_loop(node: NativeNode, peers, stop: threading.Event) -> None:
                     block_hash=block_hash, round=0, phase="precommit",
                     signature=signature.to_bytes().hex(),
                 )
+                body = json.dumps({"vote": signed.to_dict()}).encode("utf-8")
+                request = urllib.request.Request(
+                    f"{_v5_scheme}://{peer}/v5/vote", data=body,
+                    headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(request, timeout=5):
+                        pass
+                except Exception as vote_exc:
+                    # Vote delivery failed.  The durable v5_votes_cast row is
+                    # written only AFTER a successful POST, so the already-voted
+                    # gate above will not suppress the retry on the next tick;
+                    # a one-off network hiccup therefore cannot permanently
+                    # skip this validator's vote and stall 3/3 consensus.
+                    print(json.dumps(
+                        {"event": "v5-vote-send-failed",
+                         "height": height, "peer": peer,
+                         "reason": str(vote_exc)},
+                        sort_keys=True), file=sys.stderr, flush=True)
+                    continue
                 with node.store.transaction() as conn:
                     conn.execute(
                         "CREATE TABLE IF NOT EXISTS v5_votes_cast("
@@ -910,12 +929,6 @@ def _v5_validator_loop(node: NativeNode, peers, stop: threading.Event) -> None:
                     conn.execute(
                         "INSERT OR IGNORE INTO v5_votes_cast(height, round, block_hash) "
                         "VALUES(?, 0, ?)", (height, block_hash))
-                body = json.dumps({"vote": signed.to_dict()}).encode("utf-8")
-                request = urllib.request.Request(
-                    f"{_v5_scheme}://{peer}/v5/vote", data=body,
-                    headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(request, timeout=5):
-                    pass
                 print(json.dumps(
                     {"event": "v5-vote", "height": height, "peer": peer},
                     sort_keys=True), file=sys.stderr, flush=True)
@@ -1238,7 +1251,20 @@ def _require_day(value) -> int:
 
 
 def cmd_produce_block(args) -> int:
-    return _management(args, lambda node, _cfg: node.produce_block())
+    def action(node, cfg):
+        if getattr(cfg, "validators", None):
+            # A bare produce_block() writes a v4 single-producer block.  On a
+            # chain that already carries v5 blocks the startup validator
+            # rejects the downgrade, so the node would fail to restart.  v5
+            # networks must produce blocks through the proposer loop in
+            # ``serve`` (or produce_block(commit_cert=...) from protocol code).
+            raise NodeCliError(
+                "produce-block writes a v4 single-producer block, but this node "
+                "has v5 validators configured; a mixed chain fails startup "
+                "validation. Run 'serve' so blocks go through the v5 proposer "
+                "loop instead.")
+        return node.produce_block()
+    return _management(args, action)
 
 
 def cmd_advance_test_clock(args) -> int:
