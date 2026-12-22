@@ -2649,7 +2649,7 @@ def _remove_stale_training_dirs(output):
 
 
 def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_version=1,
-                allow_lan=False, cafile=None, lan_token=None):
+                allow_lan=False, cafile=None, lan_token=None, on_trained=None):
     url = validate_endpoint(url, allow_lan=allow_lan)
     tls_context = None
     if cafile is not None:
@@ -2708,6 +2708,8 @@ def worker_once(url, assignment_digest, wallet, output_dir, *, timeout=300, key_
         _remove_stale_training_dirs(output)
         result = text_work.run_worker_segment(assignment, baseline_path=baseline,
                                              corpus_path=corpus, work_dir=output / ("training-" + uuid.uuid4().hex))
+        if on_trained is not None:
+            on_trained(result.device)
         signed = text_work.build_signed_share(assignment, evidence_digest=result.evidence_digest, key_pair=wallet.key_pair(key_version))
         payload = {"assignment_digest": assignment_digest,
                    "evidence": base64.b64encode(Path(result.evidence_path).read_bytes()).decode(),

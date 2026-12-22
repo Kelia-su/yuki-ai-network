@@ -7,8 +7,12 @@ encrypted-backup helpers.
 from __future__ import annotations
 
 from decimal import Decimal
+import html
 import json
 import os
+from pathlib import Path
+import re
+import shlex
 import signal
 import sys
 from urllib.error import HTTPError, URLError
@@ -17,6 +21,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from yuki import miner
+from yuki.crypto.address import format_address
 from yuki.crypto.backup import Argon2Params, encrypt_backup
 from yuki.crypto.wallet import Wallet
 from yuki.text_dispatch import DispatchError
@@ -27,6 +32,33 @@ def test_workdir_and_user_short_option_are_available_on_cli(tmp_path):
         "--workdir", str(tmp_path / "miner"), "-u", "11" * 32])
     assert config.workdir == tmp_path / "miner"
     assert config.user == "11" * 32
+
+
+def test_documented_miner_commands(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    dashboard = (root / "site/dashboard.html").read_text(encoding="utf-8")
+    commands = re.findall(r"^yuki-miner \\\n.*?lan_token.txt", readme, re.M | re.S)
+    commands += re.findall(r'data-copy="(yuki-miner [^"]+)"', dashboard)
+    assert len(commands) == 3
+    for command in commands:
+        command = html.unescape(command).replace("\\\n", " ").replace("$PWD", tmp_path.as_posix())
+        args = shlex.split(command.replace("COORDINATOR_IP:PORT", "127.0.0.1:8000"))
+        cfg, _ = miner.parse_config(args[1:])
+        assert cfg.workdir == tmp_path / "work"
+
+
+def test_wallet_display_address_in_config_and_cli(tmp_path):
+    address = format_address(bytes.fromhex("ab" * 32))
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(dict(url="http://127.0.0.1:8000", wallet="worker.yukibak",
+                                   workdir=str(tmp_path), user=address)), encoding="utf-8")
+    for extra in ([], ["--user", address], ["--user", "AB" * 32]):
+        cfg, _ = miner.parse_config(["--config", str(path), *extra])
+        assert cfg.user == "ab" * 32
+    for invalid in (address[:-1], "yki1" + "gg" * 32, "ab" * 31 + "  "):
+        with pytest.raises(miner.MinerError, match="user"):
+            miner.parse_config(["--config", str(path), "--user", invalid])
 
 
 class FakeClock:
@@ -75,7 +107,8 @@ class FakeWallet:
 class FakeDispatcher:
     MINING_CONTEXT = b"YUKI/test/mining"
 
-    def __init__(self, worker=None):
+    def __init__(self, worker=None, device=None):
+        self.device = device
         self.worker = worker
         self.worker_calls = []
         self.mining_calls = []
@@ -98,7 +131,9 @@ class FakeDispatcher:
         return b"job-message"
 
     def worker_once(self, url, digest, wallet, output_dir, *, timeout=300,
-                    key_version=1, allow_lan=False):
+                    key_version=1, allow_lan=False, on_trained=None):
+        if self.device:
+            on_trained(self.device)
         call = {"url": url, "digest": digest, "wallet": wallet, "output_dir": output_dir,
                 "timeout": timeout, "key_version": key_version, "allow_lan": allow_lan}
         self.worker_calls.append(call)
@@ -194,6 +229,15 @@ def make_backup(tmp_path):
 
 
 # --- bounded job loop -------------------------------------------------------
+
+
+@pytest.mark.parametrize("device", ["cuda:0", "cpu", None])
+def test_status_uses_training_result_not_thread_backend(tmp_path, device):
+    session, _, lines = make_session(config(tmp_path, max_jobs=1), FakeDispatcher(device=device),
+                                     SequenceJobs([job_payload()]))
+    session.run()
+    assert any("device=assignment-dependent" in line for line in lines)
+    assert f"last_training_device={device or 'unknown'}" in session._status_text()
 
 
 def test_no_job_uses_bounded_exponential_backoff(tmp_path):

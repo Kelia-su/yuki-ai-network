@@ -1215,9 +1215,9 @@
             <button type="button" class="copy-btn" id="copy-demo-btn" data-en="Copy" data-zh="复制">复制</button>
           </div>
           <p data-en="Local account, transfer, settlement, finality in one script." data-zh="本地账户、转账、结算、最终性，一个脚本全跑。">Local account, transfer, settlement, finality in one script.</p>
-          <button type="button" class="qs-toggle" id="qs-toggle-btn" data-en="Quickstart (3 steps) ▾" data-zh="3 步快速启动 ▾">Quickstart (3 steps) ▾</button>
+          <button type="button" class="qs-toggle" id="qs-toggle-btn" data-en="Quickstart (2 steps) ▾" data-zh="2 步快速启动 ▾">Quickstart (2 steps) ▾</button>
           <div class="qs-box" id="qs-box">
-            <pre>pip install yuki_prototype-0.2.0-py3-none-any.whl
+            <pre>pip install https://github.com/Kelia-su/yuki-ai-network/releases/download/v0.2.0/yuki_prototype-0.2.0-py3-none-any.whl
 yuki demo</pre>
             <button type="button" class="copy-btn" id="copy-qs-btn" data-en="Copy all" data-zh="复制全部">Copy all</button>
           </div>
@@ -1715,14 +1715,14 @@ document.getElementById('qs-toggle-btn').addEventListener('click', () => {
   const box = document.getElementById('qs-box');
   const btn = document.getElementById('qs-toggle-btn');
   const isOpen = box.classList.toggle('open');
-  btn.dataset.en = isOpen ? 'Hide quickstart ▴' : 'Quickstart (3 steps) ▾';
-  btn.dataset.zh = isOpen ? '收起快速启动 ▴' : '3 步快速启动 ▾';
+  btn.dataset.en = isOpen ? 'Hide quickstart ▴' : 'Quickstart (2 steps) ▾';
+  btn.dataset.zh = isOpen ? '收起快速启动 ▴' : '2 步快速启动 ▾';
   btn.textContent = currentLang === 'zh' ? btn.dataset.zh : btn.dataset.en;
 });
 
 document.getElementById('copy-qs-btn').addEventListener('click', () => {
-  const cmds = 'pip install yuki_prototype-0.2.0-py3-none-any.whl\nyuki demo';
-  copyText(cmds, '已复制 3 步快速启动命令', 'Copied 3-step quickstart commands');
+  const cmds = document.querySelector('#qs-box pre').textContent.trim();
+  copyText(cmds, '已复制 2 步快速启动命令', 'Copied 2-step quickstart commands');
 });
 
 function fallbackCopy(text) {

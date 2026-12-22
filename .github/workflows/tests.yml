@@ -81,6 +81,17 @@ jobs:
       - name: Smoke-test the wheel
         run: |
           python -m pip install --no-index --no-deps dist/*.whl
+          python -B - <<'PY'
+          from importlib.resources import files
+          from pathlib import Path
+          import tarfile
+          with tarfile.open(next(Path('dist').glob('*.tar.gz'))) as archive:
+              for name in ('det_gemm.cu', 'det_ops.cu'):
+                  path = 'src/yuki/cuda_ext/' + name
+                  member = next(item for item in archive if item.name.endswith('/' + path))
+                  assert archive.extractfile(member).read() == Path(path).read_bytes()
+                  assert (files('yuki') / 'cuda_ext' / name).read_bytes() == Path(path).read_bytes()
+          PY
           python -B -c "import importlib.metadata as m, yuki; assert m.version('yuki-prototype') == yuki.__version__; assert m.metadata('yuki-prototype')['License-Expression'] == 'MIT'; print('wheel metadata OK:', yuki.__version__)"
 
       - name: Upload package artifacts

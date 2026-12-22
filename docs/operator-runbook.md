@@ -70,6 +70,115 @@ python scripts/audit_summary.py path/to/audit-stats.jsonl
 
 
 
+## v5 chain check
+
+Ordinary `scripts/v5_monitor.py --nodes ...` polls `/head` for alerts. The
+`hash` must be a string of exactly 64 lowercase hexadecimal characters.
+A missing or malformed hash raises `bad-head-schema` (exit 1), preserves
+the node's prior state and excludes that sample from hash comparisons.
+A quiet run, even one that exits 0, is not acceptance. For the strict check, supply
+exactly three distinct HTTPS RPC base URLs (no credentials, query strings or
+fragments). Replace the example hosts and paths before use:
+
+```sh
+python scripts/v5_monitor.py --strict-v5 \
+    --nodes https://node-a.invalid https://node-b.invalid https://node-c.invalid \
+    --trust trust.json --report chain-check-001.json --csv heads.csv
+```
+
+Prepare `--trust` from a trusted source independent of the RPC nodes under
+test. The JSON object needs a non-negative integer `chain_id` and a
+`validators` array of three distinct, full hex-encoded hybrid public keys
+in the order the nodes list them in `/health`. Do not use validator IDs,
+abbreviated keys or private keys. Each node must report the same ordered
+list and a distinct, stable producer identity.
+
+`--report` must name a new JSON file in an existing directory. `--csv` is
+optional and appends samples. Keep all three paths separate.
+
+The first complete sample establishes the baseline. The monitor checks v5
+blocks, proposer signatures, 3-of-3 certificates, hash links and agreement
+at shared heights. It can fetch at most 128 intermediate blocks per node
+per poll, in addition to the current head. A larger gap fails the check
+(`backfill-limit`). The default `--interval` is 30 seconds.
+
+The strict report records the largest monotonic time between consecutive
+poll starts in `max_sampling_gap_seconds`, including the final poll. The
+limit (`sampling_gap_limit_seconds`) is twice `--interval` (60 seconds by
+default). A gap **greater than** this limit immediately fails the check
+with `sampling-gap` (exit 1), even if all missed blocks could be fetched.
+`elapsed_seconds` runs from the first complete sample to exit, including
+time spent in a failed or interrupted poll. If the baseline never completes,
+it measures time since monitoring began.
+
+Both the requested `--duration` and elapsed time must be at least seven days
+(604800 seconds, the default). `common_growth` must be at least 20160 blocks:
+the lowest `verified_through` across the nodes minus the highest starting
+height, floored at zero.
+
+| Strict exit | Meaning |
+| --- | --- |
+| 0 | `chain_check=passed` only. |
+| 1 | Check failed: `sampling-gap`, a node or block anomaly, insufficient growth or a run-time I/O error. |
+| 2 | Configuration or setup error, including invalid trust data or an existing report. |
+| 3 | `incomplete`: short duration, even if growth reached the target. |
+| 130 | Interrupted (Ctrl-C or SIGTERM). |
+
+RPC HTTPS does not establish peer TLS (`peer_tls=unverified`). The monitor
+does not replay the ledger (`ledger_replay=not-performed`). Even on exit 0,
+`deployment_acceptance` stays `unverified`.
+
+## Local CPU rehearsal
+
+The isolated feeder seals each of the first 20 accepted works in its own
+window before assigning another task. Later work shares a final window.
+This uses a manual test clock, not real elapsed appeal time. The settlement
+report lists each window's rewards, treasury payout and audit pool (including
+the new-account surcharge). Compare totals against `total_cap`, not the
+single-window `window_cap`.
+
+`scripts/soak_test.py` launches a local CPU run, not the three-node chain
+check. Choose one launch command from the repository root:
+
+```sh
+python scripts/soak_test.py --corpus path/to/corpus.txt --smoke
+python scripts/soak_test.py --corpus path/to/corpus.txt --duration-hours 1
+python scripts/soak_test.py --corpus path/to/corpus.txt --duration-hours 168 --data-dir runs/soak
+```
+
+- `--corpus` is required to launch. Supply `--baseline PATH` for a checkpoint
+  or let the runner train one step. `--baseline-eval PATH` requires
+  `--baseline`. Input files must be readable and nonempty.
+- `--smoke` selects 600 seconds. Any duration below two hours runs in the
+  foreground with smoke checks and returns the child's exit code. **One hour
+  is smoke only.** Two hours or more runs in the background; the default is
+  168 hours.
+- `--data-dir` is the control directory (default `runs/soak`). It holds
+  `soak.lock`, `soak.pid`, `soak.run.json` and the background `soak.log`.
+  Only one run can be active there. Each launch prints a fresh `run-*`
+  directory under it unless `--run-dir PATH` specifies a new or empty
+  directory separate from the control files.
+
+Background launch returns 0 only when the child is alive and the first work
+has been accepted (`accepted_works > 0` in `progress.json` or `status.json`).
+`ready` means started, not passed. If still starting after `--startup-timeout`
+(default 360 seconds, maximum 3600), the launcher exits 3 **and leaves the
+child running**. Check status before retrying. Startup failure or an active
+run returns 1; invalid launch settings return 2.
+
+Use the same control directory for status and cancellation:
+
+```sh
+python scripts/soak_test.py --data-dir runs/soak --status
+python scripts/soak_test.py --data-dir runs/soak --stop
+```
+
+`--status` reports the PID and phase, tails the log when available and
+returns 0 only for `ready`, otherwise 1. `--stop` writes `cancel-request`
+in the matching active run directory. Shutdown is asynchronous; check
+status again. Inspect `acceptance.json` or `failure.json` in the run
+directory for the local outcome.
+
 ## TLS
 
 

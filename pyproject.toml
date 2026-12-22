@@ -43,6 +43,9 @@ yuki-wallet = "yuki.miner_wallet:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"yuki.cuda_ext" = ["*.cu"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]

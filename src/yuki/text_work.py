@@ -886,6 +886,7 @@ class TextWorkerResult:
     losses: tuple[float, ...]
     step_merkle_root: str = ""       # hex; empty for legacy results
     step_leaf_data: tuple = ()       # local-only: not sent in evidence
+    device: str = "unknown"
 
     def step_merkle_root_hex(self) -> str:
         return self.step_merkle_root
@@ -917,6 +918,7 @@ def run_worker_segment(
         losses=tuple(float(loss) for loss in result["losses"]),
         step_merkle_root=result.get("step_merkle_root", ""),
         step_leaf_data=tuple(result.get("step_leaf_data", ())),
+        device=result["device"],
     )
 
 

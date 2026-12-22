@@ -1,6 +1,6 @@
 # Yuki landing page
 
-Single static HTML file with inline CSS. No build step, no external fonts, no JavaScript.
+Static HTML pages, JavaScript and assets. No build step.
 
 ## Local preview
 
@@ -15,7 +15,7 @@ python -m http.server 8080
 GitHub Pages branch deployment can only serve `/` or `/docs`, not `/site`. This
 repository uses a small Actions workflow instead:
 
-1. Push `site/index.html` to `main`.
+1. Merge the reviewed `site/` changes into `main`.
 2. Repository **Settings → Pages**.
 3. Source: **GitHub Actions** (not "Deploy from a branch").
 4. Run the `pages` workflow, or push a change under `site/`.
@@ -24,7 +24,12 @@ repository uses a small Actions workflow instead:
 
 Workflow: [`.github/workflows/pages.yml`](../.github/workflows/pages.yml).
 
-## VPS
+## Standalone hosting
+
+The Pages workflow publishes only to GitHub Pages. It does not update a
+separately hosted copy of `yukiainetwork.com`. Confirm the actual host and
+document root with the site operator before deploying. The paths below are
+examples, not a production configuration.
 
 Caddy:
 
@@ -47,7 +52,11 @@ server {
 }
 ```
 
-Copy `site/index.html` to `/srv/yuki-site/index.html`.
+Publish the complete contents of `site/` from the same commit as the successful
+Pages deployment, including the dashboard, explorer, scripts and `assets/`.
+Compare the public home and dashboard pages on both hosts: check the audit
+status, the Quickstart step count and the copied wheel URL. Confirm that the
+scripts and assets load before declaring the sites in sync.
 
 ## Links
 

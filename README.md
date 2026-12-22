@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Centralized research testnet for distributed AI training. Workers contribute
-GPU/CPU compute to train language model segments; signed results are audited by
+CUDA GPU compute to train language model segments; signed results are audited by
 independent replay and settled on a chain-structured testnet ledger. Blocks are
 proposed by the coordinator and co-signed by a 3-of-3 validator set; there is
 no public P2P consensus network. Rewards are paid in test YUKI (tYUKI), which
@@ -24,10 +24,11 @@ exists only for testnet accounting and carries no value.
 |---|---|
 | **Dashboard / Explorer** | [yukiainetwork.com](https://yukiainetwork.com) — public, no account needed |
 | **Read-only API** | `https://yukiainetwork.com/yuki-api/health` (GET, open) |
-| **Mining access** | Not yet open registration — open a GitHub Issue titled **"Testnet access request"** with your GPU model; the operator will reply with a coordinator URL and LAN token |
+| **Mining access** | Open a public GitHub Issue titled **"Testnet access request"** with your GPU model and a contact handle you are comfortable publishing. Confirm your public wallet address in private. The operator must send the coordinator URL and LAN token only through a verified private channel, never in an Issue or comment. |
 | **Questions / bugs** | [GitHub Issues](https://github.com/Kelia-su/yuki-ai-network/issues) |
 
 > Mining write endpoints require an operator-issued LAN token.
+> Never post tokens, passwords, private keys or wallet backups in issues or comments.
 > Public open onboarding is planned for the next testnet phase (see [FAQ §15](docs/faq-en.md)).
 
 ---
@@ -36,26 +37,20 @@ exists only for testnet accounting and carries no value.
 
 **1. Install**
 ```bash
-# Download yuki_prototype-0.2.0-py3-none-any.whl from the GitHub release page,
-# then install — pip resolves all dependencies automatically:
-pip install yuki_prototype-0.2.0-py3-none-any.whl
-
-# Optional: GPU training (choose the wheel matching your CUDA version):
-#   CUDA 12.1 (Ampere / Ada, sm_80–sm_89):
-pip install torch --index-url https://download.pytorch.org/whl/cu121
-#   CUDA 12.8+ (Blackwell / RTX 50xx, sm_120):
-pip install torch --index-url https://download.pytorch.org/whl/cu128
-#   CPU-only:
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install https://github.com/Kelia-su/yuki-ai-network/releases/download/v0.2.0/yuki_prototype-0.2.0-py3-none-any.whl
 ```
 
-No separate `pip install -r requirements.txt` step is needed.
-All runtime dependencies (`cryptography`, `numpy`, `argon2-cffi`,
-`dilithium-py`) are declared in the wheel and installed automatically.
+**Training requires PyTorch 2.2 or later.** Install one [PyTorch build](https://pytorch.org/get-started/locally/)
+compatible with your Python version, GPU and driver. Settlement requires CUDA by default.
+CPU builds are for local tests and authorized drills only. Example for CUDA 12.8:
+
+```bash
+pip install "torch>=2.2" --index-url https://download.pytorch.org/whl/cu128
+```
 
 **2. Create wallet**
 ```bash
-# Windows
+# Windows (cmd.exe)
 set YUKI_WALLET_PASSWORD=your_strong_password
 yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
 
@@ -69,12 +64,14 @@ See [docs/wallet-guide-en.md](docs/wallet-guide-en.md) for the full wallet
 reference (send / sign / rotate / cold-wallet flow).
 
 **3. Start mining**
+Use a local absolute path. In PowerShell, set `$env:YUKI_WALLET_PASSWORD` privately and run the command on one line without the Bash continuation characters.
+
 ```bash
 yuki-miner \
   --url http://COORDINATOR_IP:PORT \
   --wallet wallet.yukibak \
   --password-env YUKI_WALLET_PASSWORD \
-  --workdir ./work \
+  --workdir "$PWD/work" \
   --allow-lan \
   --lan-token-file lan_token.txt
 ```
@@ -84,7 +81,7 @@ yuki-miner \
 | `--url` | Coordinator HTTP URL (loopback or RFC1918 IP) |
 | `--wallet` | Path to `.yukibak` encrypted wallet file |
 | `--password-env` | Env var holding the wallet password |
-| `--workdir` | Durable job state and receipts directory |
+| `--workdir` | Absolute local directory for durable job state and receipts |
 | `--allow-lan` | Required when coordinator is on a LAN IP |
 | `--lan-token-file` | LAN token file provided by the coordinator operator |
 | `--threads` | CPU threads for training (default 1) |
@@ -92,7 +89,7 @@ yuki-miner \
 | `--dry-run` | Validate config and wallet without connecting |
 
 ```bash
-python scripts/start_miner.py --help   # full option list
+yuki-miner --help   # full option list
 ```
 
 ---
@@ -103,7 +100,7 @@ python scripts/start_miner.py --help   # full option list
 |---|---|---|
 | CPU | 2+ cores | 4+ cores |
 | RAM | 4 GB | 8 GB |
-| GPU | — | NVIDIA CUDA 12.1+, 8 GB+ VRAM |
+| GPU | NVIDIA CUDA for settlement | NVIDIA CUDA 12.1+, 8 GB+ VRAM |
 | Python | 3.11+ | 3.13 |
 
 For 8 GB GPUs the coordinator assigns gradient-checkpointing + AMP configs
@@ -198,20 +195,17 @@ Balances may reset without notice. No production asset issuance is active.
 
 **安装**
 ```bash
-# 从 GitHub Release 页面下载 yuki_prototype-0.2.0-py3-none-any.whl，然后：
-pip install yuki_prototype-0.2.0-py3-none-any.whl
+pip install https://github.com/Kelia-su/yuki-ai-network/releases/download/v0.2.0/yuki_prototype-0.2.0-py3-none-any.whl
 
-# GPU 训练（可选，根据 CUDA 版本选择）：
-pip install torch --index-url https://download.pytorch.org/whl/cu121   # CUDA 12.1
-pip install torch --index-url https://download.pytorch.org/whl/cu128   # CUDA 12.8+
-pip install torch --index-url https://download.pytorch.org/whl/cpu     # 纯 CPU
+# 训练必需：以下是 CUDA 12.8 示例，按环境只安装一种 PyTorch 构建。
+pip install "torch>=2.2" --index-url https://download.pytorch.org/whl/cu128
 ```
 
-无需单独 `pip install -r requirements.txt`，安装 wheel 时 pip 自动处理所有依赖。
+wheel 自动安装钱包与基础命令行依赖。训练另需[安装匹配 Python、显卡和驱动的 PyTorch](https://pytorch.org/get-started/locally/)。默认只有 CUDA 训练任务可参与结算，CPU 仅用于本地测试和授权演练。
 
 **创建钱包**
 ```bash
-# Windows
+# Windows (cmd.exe)
 set YUKI_WALLET_PASSWORD=你的钱包密码
 yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
 
@@ -220,13 +214,15 @@ export YUKI_WALLET_PASSWORD=你的钱包密码
 yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD
 ```
 
-**启动挖矿**
+**申请接入**：在 GitHub 创建标题为 `Testnet access request` 的公开 Issue，仅提供显卡型号和愿意公开的联系账号。钱包公开地址请私下核对。运营方只能通过已核实的私密渠道发送协调器地址和 LAN Token。严禁在 Issue 或评论中发布令牌、密码、私钥或钱包备份。
+
+**启动挖矿**：工作目录必须是本地绝对路径。PowerShell 请私下设置 `$env:YUKI_WALLET_PASSWORD`，去掉 Bash 的续行反斜杠并以单行运行。
 ```bash
 yuki-miner \
   --url http://COORDINATOR_IP:PORT \
   --wallet wallet.yukibak \
   --password-env YUKI_WALLET_PASSWORD \
-  --workdir ./work \
+  --workdir "$PWD/work" \
   --allow-lan \
   --lan-token-file lan_token.txt
 ```

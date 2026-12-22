@@ -74,7 +74,7 @@ and because a floating-point boundary can make two same-model cards outvote an h
 heterogeneous one. At most it may advance training optimistically, while settlement stays
 with the CPU replay.
 
-**Claude** named three overlapping modes: reveal-order copying (a miner who sees another
+An AI review identified three overlapping modes: reveal-order copying (a miner who sees another
 delta can agree without computing, so reveals must be an all-or-nothing batch and
 non-computation must be observable through spot checks); one operator holding two or three
 wallets, which all-agree cannot detect by construction because agreement is exactly what
@@ -104,7 +104,7 @@ may only be an escalation trigger, never the judge.
   boundaries and the combined adjudication statuses.
 * Not yet wired to the coordinator tables or the settlement module; this is the protocol
   core, not the integration.
-* The colleague reviews are recorded above. A later request to Claude failed at the API
+* The colleague reviews are recorded above. A later review request failed at the API
   and is not presented as an opinion; no queued review remains.
 
 ## The three defence layers, implemented

@@ -30,11 +30,17 @@ height 243: blocks are coordinator-proposed and 3-of-3 co-signed
 (`v5-quorum, votes=3`). This is an internal research testnet, not an open
 P2P consensus network.
 
-7-day soak test (first attempt started 2026-12-18 21:54 CST at height 270) is
-superseded: monitoring tooling (`scripts/soak_test.py`,
-`scripts/v5_monitor.py`) landed with the hardening series, and the definitive
-7-day soak restarts from the post-audit code baseline with target height
-start + 20160, zero v4 fallbacks and zero ledger gaps as its pass criteria.
+The first 7-day soak attempt (2026-12-18 21:54 CST at height 270) is
+superseded. **The post-audit 7-day test has not started.** The tooling is
+available; neither ordinary `/head` monitoring nor a local CPU rehearsal
+counts as deployment acceptance.
+
+`scripts/v5_monitor.py --strict-v5` requires at least seven days and 20160
+blocks of common verified growth across three nodes, with no v4 fallback.
+Exit 0 passes the chain check only. HTTPS on the RPC endpoints does not
+prove peer TLS. The monitor does not replay the ledger, so zero ledger gaps
+remain unverified. See the [operator runbook](operator-runbook.md#v5-chain-check)
+for the chain check and the separate `scripts/soak_test.py` rehearsal.
 
 Previous suite (2026-12-12): **1331 passed in 461 seconds**, single-host CPU,
 

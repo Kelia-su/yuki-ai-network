@@ -2378,17 +2378,18 @@
             支持 Windows / Linux 环境下的 RTX 20–60 系消费级显卡（<code class="font-mono">sm_75+</code>）及 H100。8GB 显存显卡开启 <code class="font-mono">grad_checkpoint + AMP</code> 后推荐甜点模型规模为 316M 参数（峰值约 4.9GB 显存）。
           </p>
 
-          <div style="font-weight:800; font-size:0.92rem;">1. 安装 v0.2.0 矿工包（从 GitHub Release 下载 .whl）</div>
-          <div class="code-block"><button class="copy-btn" data-copy="pip install yuki_prototype-0.2.0-py3-none-any.whl&#10;# GPU 训练（按 CUDA 版本选一）&#10;pip install torch --index-url https://download.pytorch.org/whl/cu121">复制</button>pip install yuki_prototype-0.2.0-py3-none-any.whl
-# GPU 训练（按 CUDA 版本选一）
-pip install torch --index-url https://download.pytorch.org/whl/cu121</div>
+          <div style="font-weight:800; font-size:0.92rem;">1. 安装 v0.2.0 矿工包</div>
+          <p>训练还需安装匹配显卡和驱动的 PyTorch，以下以 CUDA 12.8 为例。默认结算要求 CUDA，CPU 仅用于测试和演练。</p>
+          <div class="code-block"><button class="copy-btn" data-copy="pip install https://github.com/Kelia-su/yuki-ai-network/releases/download/v0.2.0/yuki_prototype-0.2.0-py3-none-any.whl&#10;pip install &quot;torch&gt;=2.2&quot; --index-url https://download.pytorch.org/whl/cu128">复制</button>pip install https://github.com/Kelia-su/yuki-ai-network/releases/download/v0.2.0/yuki_prototype-0.2.0-py3-none-any.whl
+pip install "torch&gt;=2.2" --index-url https://download.pytorch.org/whl/cu128</div>
 
           <div style="font-weight:800; font-size:0.92rem;">2. 创建本地混合后量子钱包 (Ed25519 + ML-DSA-44)</div>
           <div class="code-block"><button class="copy-btn" data-copy="yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD">复制</button>yuki-wallet --out wallet.yukibak --password-env YUKI_WALLET_PASSWORD</div>
 
           <div style="font-weight:800; font-size:0.92rem;">3. 启动 DiLoCo 算力矿工节点（免保证金）</div>
-          <div class="code-block"><button class="copy-btn" data-copy="yuki-miner --url http://COORDINATOR_IP:PORT --wallet wallet.yukibak --password-env YUKI_WALLET_PASSWORD --workdir ./work --allow-lan --lan-token-file lan_token.txt">复制</button>yuki-miner --url http://COORDINATOR_IP:PORT --wallet wallet.yukibak \
-  --password-env YUKI_WALLET_PASSWORD --workdir ./work \
+            <p>在 Bash 或 PowerShell 中运行，使用本地绝对路径。LAN Token 仅通过私密渠道领取，切勿贴到公开 Issue。</p>
+            <div class="code-block"><button class="copy-btn" data-copy="yuki-miner --url http://COORDINATOR_IP:PORT --wallet wallet.yukibak --password-env YUKI_WALLET_PASSWORD --workdir &quot;$PWD/work&quot; --allow-lan --lan-token-file lan_token.txt">复制</button>yuki-miner --url http://COORDINATOR_IP:PORT --wallet wallet.yukibak \
+          --password-env YUKI_WALLET_PASSWORD --workdir "$PWD/work" \
   --allow-lan --lan-token-file lan_token.txt</div>
         </div>
 

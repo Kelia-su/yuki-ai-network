@@ -7,9 +7,9 @@ not hashes, and no hashrate is invented.
 
 Scope of this first version:
 
-* CPU only, with a required PyTorch install.  Threads are really applied to
+* Assignments select the training device. CPU thread settings apply to
   PyTorch and the BLAS/OpenMP environment; they are not merely displayed.
-* No standalone EXE, no GPU path and no heterogeneous-device audit claim.
+* Training requires PyTorch; there is no standalone EXE.
 * The wallet backup is decrypted locally.  Passwords are read from an
   environment variable or a prompt and are never stored in config or output.
 * ``--dry-run`` validates settings and the public back-up header only; it does
@@ -18,7 +18,7 @@ Scope of this first version:
   end-to-end targets/second for accepted jobs (including download, audit and
   retries), not a fabricated training-loop number.
 * ``--max-seconds`` is cooperative: it clamps HTTP timeouts to the remaining
-  deadline and stops between calls, but it cannot abort an in-progress CPU
+    deadline and stops between calls, but it cannot abort an in-progress
   training call inside ``worker_once``.  No hard-deadline claim is made.
 * Operational counters and the permanent-rejection cache live in an atomic
   ``miner-state.json`` under the work directory.  Receipts remain the final
@@ -43,6 +43,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, Request, build_opener, urlopen
 
+from .crypto.address import ADDRESS_BYTES, AddressError, parse_address
 from .crypto.backup import decrypt_backup, inspect_backup
 from .crypto.wallet import Wallet
 from .fileio import atomic_replace, read_text
@@ -234,7 +235,7 @@ def _check_config_types(data: dict) -> None:
                     raise MinerError("password_env must be a variable name, not an assignment")
         elif name == "user":
             if value is not None and not isinstance(value, str):
-                raise MinerError("user must be a hex address string or null")
+                raise MinerError("user must be a wallet address string or null")
         elif name == "allow_lan":
             if not isinstance(value, bool):
                 raise MinerError("allow_lan must be a JSON boolean")
@@ -318,9 +319,13 @@ def build_config(values: dict) -> MinerConfig:
         raise MinerError("retry_pause must be positive")
     user = values["user"]
     if user is not None:
-        if not re.fullmatch(r"[0-9a-fA-F]{64}", user):
-            raise MinerError("user must be a 64-character hexadecimal account address")
-        user = user.lower()
+        try:
+            address = parse_address(user)
+        except AddressError as exc:
+            raise MinerError(f"invalid user address: {exc}") from None
+        if len(address) != ADDRESS_BYTES:
+            raise MinerError("invalid user address length")
+        user = address.hex()
     workdir = _workdir_from_value(values["workdir"])
     return MinerConfig(
         url=url, wallet=wallet, password_env=values["password_env"], user=user,
@@ -350,12 +355,12 @@ _DEFAULT_VALUES = {
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m yuki.miner",
-        description="CPU text-training miner (not a hash miner)",
+        description="PyTorch text-training miner (not a hash miner)",
     )
     parser.add_argument("-o", "--url", help="loopback (or explicitly allowed RFC1918) controller URL")
     parser.add_argument("--wallet", help="encrypted local wallet backup")
     parser.add_argument("--password-env", help="environment variable holding the wallet password")
-    parser.add_argument("-u", "--user", help="expected wallet account address (64 hex)")
+    parser.add_argument("-u", "--user", help="expected wallet address (64 hex digits, optional yki1 prefix)")
     parser.add_argument("--workdir", help="absolute local directory for durable jobs and receipts")
     parser.add_argument("-t", "--threads", type=int, help=f"CPU threads (default {DEFAULT_THREADS})")
     parser.add_argument(
@@ -504,8 +509,8 @@ def configure_cpu_backend(threads: int) -> BackendInfo:
         import torch
     except ImportError:
         raise MinerError(
-            "PyTorch is required for the CPU training backend; install the project's "
-            "torch dependency (there is no standalone EXE build in this phase)") from None
+            "Training requires PyTorch >= 2.2; install a compatible CUDA build from "
+            "https://pytorch.org/get-started/locally/ (CPU only for local drills)") from None
     try:
         torch.set_num_threads(threads)
     except (AttributeError, RuntimeError, ValueError) as exc:
@@ -783,6 +788,7 @@ class MinerSession:
             context = ssl.create_default_context(cafile=str(config.cafile))
             self.job_client.opener = build_opener(HTTPSHandler(context=context)).open
         self.backend = backend or BackendInfo("cpu", "unknown", config.threads, config.threads)
+        self.last_training_device = "unknown"
         self.clock = clock
         self.sleep = sleep
         self.console = console or (lambda line: print(line, flush=True))
@@ -1020,10 +1026,13 @@ class MinerSession:
             return "n/a"
         return f"{float(self.total_weight) / self.end_to_end_seconds:.2f} targets/s (end-to-end)"
 
+    def _record_training_device(self, device: str) -> None:
+        self.last_training_device = device
+
     def _status_text(self) -> str:
         parts = [
             f"uptime={_format_uptime(self.clock() - self._started)}",
-            f"device={self.backend.device}",
+            f"last_training_device={self.last_training_device}",
             f"threads={self.backend.threads}",
             f"accepted={self.accepted}",
             f"rejected={self.rejected}",
@@ -1044,12 +1053,12 @@ class MinerSession:
             self.console(self._status_text())
 
     def _print_banner(self) -> None:
-        self.console("Yuki training miner - CPU prototype (not a hash miner)")
+        self.console("Yuki training miner (not a hash miner)")
         self.console(
             f"endpoint={self.base} account={self.wallet.address().hex()} "
             f"key_version={self.config.key_version}")
         self.console(
-            f"device={self.backend.device} torch={self.backend.torch_version} "
+            f"device=assignment-dependent torch={self.backend.torch_version} "
             f"threads={self.backend.threads} interop={self.backend.interop_threads} "
             f"intensity={self.config.intensity}({INTENSITY_LABELS[self.config.intensity]}/"
             f"{INTENSITY_STEPS[self.config.intensity]}steps)")
@@ -1070,7 +1079,7 @@ class MinerSession:
             self.console(f"recovery=pending saved result(s) without receipt: {len(self._pending_jobs)}")
         self.console(
             "max_seconds is cooperative: individual HTTP timeouts are seeded from the "
-            "remaining deadline, but an in-flight CPU training call cannot be aborted; "
+            "remaining deadline, but an in-flight training call cannot be aborted; "
             "final elapsed is reported.")
         self.console(
             "Speed is work-units/second for accepted jobs including download, audit and retry; "
@@ -1098,7 +1107,7 @@ class MinerSession:
                     self.base, job.assignment_digest, self.wallet,
                     self.config.workdir / job.assignment_digest,
                     timeout=timeout, key_version=self.config.key_version,
-                    allow_lan=self.config.allow_lan, **extra)
+                    allow_lan=self.config.allow_lan, on_trained=self._record_training_device, **extra)
             except KeyboardInterrupt:
                 raise
             except Exception as exc:

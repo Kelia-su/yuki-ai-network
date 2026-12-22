@@ -46,9 +46,9 @@ The worker client had no LAN-token support: `--lan-token-file` existed only for 
 registration, so a LAN worker could not authenticate to a LAN coordinator.  The worker
 parser and `worker_once` now accept `--lan-token-file` and send `X-Yuki-Lan-Token`.
 
-## Red-team plan (Claude)
+## Red-team plan
 
-Claude was asked to act as a funded attacker with several registered accounts.  Its
+An AI reviewer was asked to act as a funded attacker with several registered accounts.  Its
 ranked attacks, and the current state:
 
 | # | Attack | Current state |

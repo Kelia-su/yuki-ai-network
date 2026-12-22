@@ -10,14 +10,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ### How to upgrade
 
 ```bash
-pip install yuki_prototype-0.2.0-py3-none-any.whl
-# GPU training (CUDA 12.1 / 12.8 — choose one):
-pip install torch --index-url https://download.pytorch.org/whl/cu121
-pip install torch --index-url https://download.pytorch.org/whl/cu128
+pip install https://github.com/Kelia-su/yuki-ai-network/releases/download/v0.2.0/yuki_prototype-0.2.0-py3-none-any.whl
+# Required for training: choose one compatible PyTorch build (CUDA 12.8 example):
+pip install "torch>=2.2" --index-url https://download.pytorch.org/whl/cu128
 ```
 
 Miners no longer need a local clone or `requirements.txt`.  Installing the
-wheel with `pip` resolves all runtime dependencies automatically.  Four
+wheel with `pip` resolves base CLI dependencies; training also requires PyTorch.
+Settlement requires CUDA by default. CPU training is for tests and drills. Four
 console commands are now available after installation:
 
 | Command | Purpose |
@@ -137,8 +137,9 @@ console commands are now available after installation:
 
 ### New console entry points
 
-`pyproject.toml` now declares `yuki-miner` and `yuki-node` as `[project.scripts]`
-so miners get working shell commands without manual path setup.
+`pyproject.toml` declares four commands under `[project.scripts]`: `yuki`,
+`yuki-miner`, `yuki-node` and `yuki-wallet`. Installing the wheel makes all
+four available without manual path setup.
 
 ---
 

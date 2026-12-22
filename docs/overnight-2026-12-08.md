@@ -52,14 +52,14 @@ Two consequences:
 
 Two failures worth keeping:
 
-* **The Claude worker died silently.** Requests sat in the inbox with no error and
+* **One review worker died silently.** Requests sat in the inbox with no error and
   no processing marker. A watchdog now checks all three workers every two minutes.
 * **The first watchdog killed processes by asking whether they were alive.**
   `os.kill(pid, 0)` is the portable idiom, but on Windows any signal other than
   CTRL_C or CTRL_BREAK is delivered through `TerminateProcess`, so the liveness
   check was a kill. It now uses `OpenProcess` with query rights.
 
-Claude's quota ran out during the night and a replacement key did not restore
+That worker's API quota ran out during the night and a replacement key did not restore
 service, so the remaining fixes were implemented here and reviewed by Gemini,
 which accepted all three of the items it had raised.
 
@@ -243,7 +243,7 @@ with the bond, share and challenge code in place.
 
 The team uses an OpenAI/Anthropic-compatible gateway at `api-x.uk` (not the
 `code.anyxml.com` host that the first bridge build assumed). Two things were needed
-to make the Claude bridge work:
+to make the Anthropic-compatible bridge work:
 
 * the base URL must be the provider's own domain - pointing at the wrong one returns
   `401 Invalid token` from the gateway, which looks exactly like a bad key;

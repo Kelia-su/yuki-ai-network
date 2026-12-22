@@ -25,19 +25,28 @@ from __future__ import annotations
 
 import argparse
 import csv
+from http.client import HTTPException
 import json
+import math
+import re
 import signal
 import sys
+import tempfile
 import time
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 DEFAULT_INTERVAL = 30.0       # seconds between ticks
 DEFAULT_DURATION = 7 * 24 * 3600  # one week
+TARGET_GROWTH = 20160
+MAX_BACKFILL = 128
 _FETCH_TIMEOUT = 8.0
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _V5_VERSION = 5
 # A single same-height tick is normal when the polling interval is shorter
 # than the block interval.  Only alert after this many consecutive equal-height
@@ -49,15 +58,89 @@ STALL_THRESHOLD = 3
 # Fetching
 # ---------------------------------------------------------------------------
 
-def fetch_head(url: str, timeout: float = _FETCH_TIMEOUT) -> dict | None:
-    """Return the JSON dict from ``GET /head``, or None on any error."""
+class ResponseError(ValueError):
+    pass
+
+
+def _fetch(url: str, path: str, timeout: float = _FETCH_TIMEOUT) -> dict | None:
     try:
-        req = Request(url.rstrip("/") + "/head",
+        req = Request(url.rstrip("/") + path,
                       headers={"User-Agent": "yuki-v5-monitor/1.0"})
         with urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read(64 * 1024))
-    except (URLError, OSError, ValueError):
+            if url.startswith("https://") and resp.geturl() != req.full_url:
+                return None
+            body = resp.read(MAX_RESPONSE_BYTES + 1)
+    except (URLError, OSError, HTTPException, ValueError):
         return None
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise ResponseError("response-too-large")
+    try:
+        value = json.loads(body)
+    except (ValueError, RecursionError) as exc:
+        raise ResponseError("bad-response-json") from exc
+    if not isinstance(value, dict):
+        raise ResponseError("bad-response-schema")
+    return value
+
+
+def fetch_head(url: str, timeout: float = _FETCH_TIMEOUT) -> dict | None:
+    return _fetch(url, "/head", timeout)
+
+
+class StrictVerifier:
+    def __init__(self, trust: dict):
+        from yuki.consensus.signing import Validator, validator_id
+        from yuki.crypto.hybrid import HybridPublicKey
+
+        if not isinstance(trust, dict):
+            raise ValueError("expected a trust object")
+        self.chain_id = trust.get("chain_id")
+        keys = trust.get("validators")
+        if (type(self.chain_id) is not int or self.chain_id < 0 or not isinstance(keys, list)
+                or len(keys) != 3 or not all(isinstance(key, str) for key in keys)):
+            raise ValueError("expected chain_id and three validator public keys")
+        self.keys = {}
+        self.validators = {}
+        for key in keys:
+            public = HybridPublicKey.from_bytes(bytes.fromhex(key))
+            identity = validator_id(public)
+            self.keys[public.to_bytes().hex()] = identity
+            self.validators[identity] = Validator(identity, public)
+        if len(self.validators) != 3:
+            raise ValueError("expected three distinct validators")
+
+    def identity(self, health: dict) -> str:
+        producer = health.get("producer")
+        if (type(health.get("chain_id")) is not int or health["chain_id"] != self.chain_id
+                or health.get("validators") != list(self.keys)
+                or not isinstance(producer, str) or producer not in self.keys):
+            raise ResponseError("unexpected-node")
+        return self.keys[producer]
+
+    def verify(self, data: dict, height: int) -> str:
+        from yuki.consensus.types import CommitCertificate
+        from yuki.native_node import DOMAIN_NATIVE_BLOCK_SIGN_V5, NativeBlock
+
+        if type(data.get("version")) is not int or data["version"] != _V5_VERSION:
+            raise ResponseError("non-v5-block")
+        try:
+            block = NativeBlock.from_dict(data)
+            if block.height != height:
+                raise ResponseError("wrong-height")
+            digest = block.hash
+            proposer = self.validators[self.keys[block.producer]]
+            if not proposer.verify(block.signing_message(), block.signature, ctx=DOMAIN_NATIVE_BLOCK_SIGN_V5):
+                raise ResponseError("invalid-proposer-signature")
+            cert = CommitCertificate.from_dict(json.loads(block.commit_cert_json))
+            if (cert.chain_id != self.chain_id or cert.height != height or cert.block_hash != digest
+                    or not cert.has_threshold(3, list(self.validators), verify_sigs=True,
+                                              validator_public_keys=self.validators)):
+                raise ResponseError("invalid-quorum")
+            return digest
+        except ResponseError:
+            raise
+        except (KeyError, ValueError, TypeError, RecursionError, OverflowError) as exc:
+            raise ResponseError("invalid-block") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -113,8 +196,10 @@ def analyse_tick(
 
     height = head.get("height")
     version = head.get("version")
+    digest = head.get("hash")
 
-    if isinstance(height, bool) or not isinstance(height, int):
+    if (type(height) is not int or height < 0 or type(version) is not int
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
         problems.append("bad-head-schema")
         # Same reasoning as unreachable: preserve streak on schema errors.
         return prev_height, saw_v5, problems, stall_streak
@@ -218,17 +303,21 @@ def run_monitor(
             hashes: dict[str, str | None] = {}
 
             for url in node_urls:
-                head = fetch_head(url)
-                height, new_saw_v5, problems, new_streak = analyse_tick(
-                    url, head, prev_heights[url], saw_v5[url],
-                    stall_streak=stall_streaks[url],
-                    stall_threshold=stall_threshold,
-                )
+                try:
+                    head = fetch_head(url)
+                    height, new_saw_v5, problems, new_streak = analyse_tick(
+                        url, head, prev_heights[url], saw_v5[url],
+                        stall_streak=stall_streaks[url],
+                        stall_threshold=stall_threshold,
+                    )
+                except ResponseError as exc:
+                    head, problems = None, [str(exc)]
+                    height, new_saw_v5, new_streak = prev_heights[url], saw_v5[url], stall_streaks[url]
                 prev_heights[url] = height
                 saw_v5[url] = new_saw_v5
                 stall_streaks[url] = new_streak
                 heights[url] = height
-                hashes[url] = head.get("hash") if head else None
+                hashes[url] = head.get("hash") if head and "bad-head-schema" not in problems else None
 
                 for prob in problems:
                     _alert(prob, node=url, height=height)
@@ -267,6 +356,169 @@ def run_monitor(
     return counters
 
 
+def _strict_urls(urls: list[str]) -> list[str]:
+    normalized = []
+    for url in urls:
+        parts = urlsplit(url)
+        if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+                or parts.query or parts.fragment or parts.port == 0):
+            raise ValueError("strict mode requires HTTPS base URLs without credentials or query strings")
+        host = parts.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        port = f":{parts.port}" if parts.port not in (None, 443) else ""
+        normalized.append(f"https://{host}{port}{parts.path.rstrip('/')}")
+    if len(normalized) != 3 or len(set(normalized)) != 3:
+        raise ValueError("strict mode requires three distinct nodes")
+    return normalized
+
+
+class ChainWindow:
+    def __init__(self, urls, verifier):
+        self.verifier = verifier
+        self.hashes: dict[int, str] = {}
+        self.nodes = {url: {"identity": None, "start": None, "end": None, "verified_through": None,
+                            "growth": 0, "unverified": 0, "stall_streak": 0} for url in urls}
+
+    def sample(self, url, stall_threshold):
+        node = self.nodes[url]
+        health = _fetch(url, "/health")
+        if health is None:
+            raise ResponseError("health-unreachable")
+        identity = self.verifier.identity(health)
+        if node["identity"] is None:
+            if any(other["identity"] == identity for other in self.nodes.values()):
+                raise ResponseError("duplicate-node")
+            node["identity"] = identity
+        elif node["identity"] != identity:
+            raise ResponseError("node-changed")
+        head = fetch_head(url)
+        previous = node["verified_through"]
+        height, _, problems, streak = analyse_tick(url, head, previous, previous is not None,
+                                                   node["stall_streak"], stall_threshold)
+        node["stall_streak"] = streak
+        if head is None or "bad-head-schema" in problems:
+            raise ResponseError(problems[0])
+        if node["start"] is None:
+            node["start"] = height
+        node["end"] = height
+        node["growth"] = height - node["start"]
+        first = height if previous is None else min(previous + 1, height)
+        node["unverified"] = height - first + 1
+        if problems:
+            raise ResponseError(problems[0])
+        if height - first > MAX_BACKFILL:
+            raise ResponseError("backfill-limit")
+        for current in range(first, height + 1):
+            data = head if current == height else _fetch(url, f"/block/{current}")
+            if data is None:
+                raise ResponseError("block-unavailable")
+            digest = self.verifier.verify(data, current)
+            if self.hashes.setdefault(current, digest) != digest:
+                raise ResponseError("cross-node-mismatch")
+            if current - 1 in self.hashes and data.get("previous_hash") != self.hashes[current - 1]:
+                raise ResponseError("broken-link")
+            node["verified_through"] = current
+            node["unverified"] -= 1
+        return head
+
+    def common_growth(self):
+        if any(node["verified_through"] is None for node in self.nodes.values()):
+            return 0
+        return max(0, min(node["verified_through"] for node in self.nodes.values())
+                   - max(node["start"] for node in self.nodes.values()))
+
+
+def _write_report(path, result):
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     delete=False) as output:
+        temp = Path(output.name)
+        json.dump(result, output, indent=2, sort_keys=True)
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def run_strict(args, csv_path):
+    urls = _strict_urls(args.nodes)
+    report_path = args.report.resolve()
+    if report_path == args.trust.resolve() or (csv_path and csv_path.resolve() in
+                                                (report_path, args.trust.resolve())):
+        raise ValueError("trust, CSV and report must be separate files")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    try:
+        verifier = StrictVerifier(json.loads(args.trust.read_text(encoding="utf-8-sig")))
+    finally:
+        sys.path.pop(0)
+    window = ChainWindow(urls, verifier)
+    result = {"chain_check": "incomplete", "deployment_acceptance": "unverified",
+              "peer_tls": "unverified", "ledger_replay": "not-performed", "rpc_tls": "https",
+              "chain_id": verifier.chain_id, "nodes": window.nodes, "started_at": _now_iso(),
+              "required_seconds": DEFAULT_DURATION, "required_growth": TARGET_GROWTH,
+              "max_sampling_gap_seconds": 0, "sampling_gap_limit_seconds": 2 * args.interval,
+              "requested_seconds": args.duration, "elapsed_seconds": 0, "ticks": 0}
+    with report_path.open("x", encoding="utf-8") as output:
+        json.dump(result, output)
+    run_started = time.monotonic()
+    started = None
+    previous_tick = None
+    try:
+        with ExitStack() as stack:
+            writer = None
+            if csv_path:
+                stream, writer = open_csv(csv_path)
+                stack.enter_context(stream)
+            while True:
+                tick = time.monotonic()
+                if previous_tick is not None:
+                    gap = tick - previous_tick
+                    result["max_sampling_gap_seconds"] = max(result["max_sampling_gap_seconds"], gap)
+                    if gap > result["sampling_gap_limit_seconds"]:
+                        result.update(chain_check="failed", reason="sampling-gap")
+                        _alert("sampling-gap", gap_seconds=gap, limit_seconds=result["sampling_gap_limit_seconds"])
+                        break
+                previous_tick = tick
+                final = started is not None and tick - started >= args.duration
+                for url in urls:
+                    head = window.sample(url, args.stall_threshold)
+                    if writer:
+                        writer.writerow({"ts": _now_iso(), "node": url, "height": head["height"],
+                                         "hash": head["hash"], "version": head["version"]})
+                if writer:
+                    stream.flush()
+                result["ticks"] += 1
+                if started is None:
+                    started = time.monotonic()
+                result["elapsed_seconds"] = max(0, tick - started)
+                result["common_growth"] = window.common_growth()
+                if final:
+                    if result["elapsed_seconds"] < DEFAULT_DURATION or args.duration < DEFAULT_DURATION:
+                        result["reason"] = "short-duration"
+                    elif result["common_growth"] < TARGET_GROWTH:
+                        result.update(chain_check="failed", reason="insufficient-growth")
+                    else:
+                        result["chain_check"] = "passed"
+                    break
+                _write_report(report_path, result)
+                delay = min(tick + args.interval, started + args.duration) - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+    except KeyboardInterrupt:
+        result.update(chain_check="interrupted", reason="interrupted")
+    except ResponseError as exc:
+        result.update(chain_check="failed", reason=str(exc), failed_node=url)
+        _alert(str(exc), node=url)
+    except OSError:
+        result.update(chain_check="failed", reason="io-error")
+    result["elapsed_seconds"] = max(0, time.monotonic() - (started if started is not None else run_started))
+    result.update(ended_at=_now_iso(), common_growth=window.common_growth())
+    _write_report(report_path, result)
+    print(json.dumps({"event": "monitor-done", "chain_check": result["chain_check"],
+                      "deployment_acceptance": result["deployment_acceptance"]}))
+    return {"passed": 0, "failed": 1, "incomplete": 3, "interrupted": 130}[result["chain_check"]]
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -290,12 +542,15 @@ def main(argv=None) -> int:
         "--stall-threshold", type=int, default=STALL_THRESHOLD,
         metavar="N",
         help=f"alert after N consecutive equal-height ticks (default {STALL_THRESHOLD})")
+    parser.add_argument("--strict-v5", action="store_true", help="verify a three-node v5 chain window")
+    parser.add_argument("--trust", type=Path, help="trusted chain_id and validators JSON")
+    parser.add_argument("--report", type=Path, help="new strict chain report JSON path")
     args = parser.parse_args(argv)
 
-    if args.interval <= 0:
+    if not math.isfinite(args.interval) or args.interval <= 0:
         print("--interval must be positive", file=sys.stderr)
         return 2
-    if args.duration <= 0:
+    if not math.isfinite(args.duration) or args.duration <= 0:
         print("--duration must be positive", file=sys.stderr)
         return 2
     if args.stall_threshold < 1:
@@ -303,6 +558,22 @@ def main(argv=None) -> int:
         return 2
 
     csv_path = Path(args.csv) if args.csv else None
+
+    if args.strict_v5:
+        if not args.report or not args.trust:
+            print("--strict-v5 requires --trust and --report", file=sys.stderr)
+            return 2
+        previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+        try:
+            return run_strict(args, csv_path)
+        except (OSError, ValueError, ImportError) as exc:
+            print(f"Cannot run strict monitor: {exc}", file=sys.stderr)
+            return 2
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+    if args.report or args.trust:
+        print("--report and --trust require --strict-v5", file=sys.stderr)
+        return 2
 
     def _sigterm(_sig, _frame):
         sys.exit(0)

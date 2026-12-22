@@ -7,7 +7,7 @@ child processes on this machine only:
   runs a chained-feeder thread;
 * the real CPU miner using ``python -m yuki.miner`` and an encrypted test wallet.
 
-The coordinator binds ``127.0.0.1`` only.  No SSH, LAN, remote host, 101 machine
+The coordinator binds ``127.0.0.1`` only.  No SSH, LAN, remote host
 or Internet endpoint is used.  A short ``--smoke`` run is explicitly marked as
 smoke-only and can never claim a two-hour pass.
 
@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -42,10 +44,11 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 # These variables must exist before torch/numpy are imported by any child.
-for _thread_var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-    os.environ.setdefault(_thread_var, "1")
+if __name__ == "__main__":
+    for _thread_var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(_thread_var, "1")
 
-from yuki import fileio, text_lm, text_work, units  # noqa: E402
+from yuki import fileio, issuance, text_lm, text_work, units  # noqa: E402
 from yuki.crypto.backup import (  # noqa: E402
     decrypt_backup,
     encrypt_backup,
@@ -66,26 +69,19 @@ from yuki.text_dispatch import (  # noqa: E402
 
 SCOPE = (
     "Single-host two-process local loopback 2-hour soak "
-    "(Cinnamoroll 127.0.0.1 only; 101 paused; NOT dual-machine LAN)"
+    "(127.0.0.1 only; NOT dual-machine LAN)"
 )
 PASSWORD_ENV = "YUKI_SOAK_PASSWORD"
 WINDOW_ID = "soak-window"
-# Every task, the seal, and both settlement checks use this one day.
+NEW_ACCOUNT_WORKS = 20
 SETTLEMENT_DAY = 0
 WINDOW_CAP = "10"
 DEFAULT_SECONDS = 7200.0
 DEFAULT_SMOKE_SECONDS = 90.0
 DEFAULT_STEPS = 256
 DEFAULT_SMOKE_STEPS = 64
-DEFAULT_ROOT = Path(r"D:\YukiRuntime\local-soak-2h")
-DEFAULT_CORPUS = Path(r"X:\Yuki\datasets\alice-pg11\corpus.txt")
-DEFAULT_BASELINE = Path(
-    r"D:\YukiRuntime\acceptance\stage6-baseline-cache\baseline.pt"
-)
-DEFAULT_BASELINE_EVAL = Path(
-    r"D:\YukiRuntime\acceptance\stage6-baseline-cache\evaluation.json"
-)
-TERMINAL_LOG = Path(r"X:\Yuki\collaboration\codex-terminal.jsonl")
+DEFAULT_ROOT = ROOT / "runs" / "soak"
+MAX_SECONDS = 365 * 86400
 DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -167,6 +163,7 @@ def _env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env["PYTHONPATH"] = str(SRC) + (os.pathsep + existing if existing else "")
     env["PYTHONUTF8"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
+    env["YUKI_ALLOW_CPU_TRAINING"] = "1"
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         env[name] = "1"
     if extra:
@@ -345,14 +342,20 @@ def _distinct_work_count(db: Path) -> int | None:
     return _safe_count(db, "SELECT COUNT(DISTINCT work_id) AS n FROM works")
 
 
+def _work_counts(db: Path) -> tuple[int, int]:
+    row = _db_query(db, "SELECT COUNT(*) AS total, COUNT(DISTINCT work_id) AS unique_ids FROM works")[0]
+    return int(row["total"]), int(row["unique_ids"])
+
+
+PENDING_SQL = (
+    "SELECT COUNT(*) AS n FROM text_dispatch_tasks d "
+    "LEFT JOIN works w ON w.task_id = d.task_id "
+    "WHERE w.work_id IS NULL"
+)
+
+
 def _pending_count(db: Path) -> int | None:
-    return _safe_count(
-        db,
-        "SELECT COUNT(*) AS n FROM text_dispatch_tasks d "
-        "LEFT JOIN works w ON w.task_id = d.task_id "
-        "WHERE d.window_id = ? AND w.work_id IS NULL",
-        (WINDOW_ID,),
-    )
+    return _safe_count(db, PENDING_SQL)
 
 
 def _work_count_for_id(db: Path, work_id: str) -> int:
@@ -377,6 +380,7 @@ class SoakFeeder(threading.Thread):
         self.progress_path = Path(config["run_dir"]) / "progress.json"
         self.worker = str(config["worker_account"])
         self.window_id = str(config["window_id"])
+        self.completed = 0
         self.steps = int(config["steps"])
         self.corpus_path = Path(config["corpus"])
         self.initial_baseline = Path(config["baseline"])
@@ -421,6 +425,7 @@ class SoakFeeder(threading.Thread):
                 pending.append((descriptor, row))
             else:
                 completed.append((descriptor, row, work))
+        self.completed = len(completed)
         if completed:
             descriptor, _row, work = max(
                 completed, key=lambda item: int(item[0]["end_step"])
@@ -433,6 +438,19 @@ class SoakFeeder(threading.Thread):
             self.pending_task_id = str(row["task_id"])
             self.pending_end_step = int(descriptor["end_step"])
         self._progress()
+
+    def _next_window(self) -> str:
+        if 0 < self.completed <= NEW_ACCOUNT_WORKS:
+            if self.completed == 1:
+                self.node.advance_test_clock(SETTLEMENT_DAY + 8)
+                self.node.resolve_disputes(SETTLEMENT_DAY)
+            self.node.seal_training_window(
+                SETTLEMENT_DAY, f"{self.window_id}-{self.completed}",
+                window_cap=Decimal(str(self.config["window_cap"])),
+            )
+        if self.completed < NEW_ACCOUNT_WORKS:
+            return f"{self.window_id}-{self.completed + 1}"
+        return self.window_id
 
     def _loop(self) -> None:
         while not self.stop_event.is_set():
@@ -450,6 +468,7 @@ class SoakFeeder(threading.Thread):
                 if self.pending_end_step is not None:
                     self.current_step = self.pending_end_step
                 self.latest_checkpoint = str(self.current_baseline)
+                self.completed += 1
                 self.pending_task_id = None
                 self.pending_end_step = None
             if not (Path(self.config["run_dir"]) / "worker-ready").is_file():
@@ -477,7 +496,7 @@ class SoakFeeder(threading.Thread):
                 baseline_path=self.current_baseline,
                 corpus_path=self.corpus_path,
                 settlement_day=SETTLEMENT_DAY,
-                window_id=self.window_id,
+                window_id=self._next_window(),
             )
             self.pending_task_id = assignment.task_id
             self.pending_end_step = end_step
@@ -490,8 +509,7 @@ class SoakFeeder(threading.Thread):
             return [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT * FROM text_dispatch_tasks WHERE window_id = ? ORDER BY rowid",
-                    (self.window_id,),
+                    "SELECT * FROM text_dispatch_tasks ORDER BY rowid"
                 ).fetchall()
             ]
 
@@ -501,7 +519,14 @@ class SoakFeeder(threading.Thread):
                 "SELECT * FROM works WHERE task_id = ? ORDER BY rowid DESC LIMIT 1",
                 (task_id,),
             ).fetchone()
-            return None if row is None else dict(row)
+            if row is None:
+                return None
+            if row["status"] != "audited" or row["audit_mode"] not in ("replayed", "replicated"):
+                raise SoakError(
+                    f"task {task_id} cannot advance: status={row['status']}, "
+                    f"audit_mode={row['audit_mode']}; check miner and coordinator backend fingerprints"
+                )
+            return dict(row)
 
     def _checkpoint_for_work(self, work: dict) -> Path:
         evidence_path = self.runtime / "accepted" / str(work["result_digest"])
@@ -526,20 +551,15 @@ class SoakFeeder(threading.Thread):
                 accepted = int(
                     conn.execute("SELECT COUNT(*) AS n FROM works").fetchone()["n"]
                 )
-                pending = int(
-                    conn.execute(
-                        "SELECT COUNT(*) AS n FROM text_dispatch_tasks d "
-                        "LEFT JOIN works w ON w.task_id = d.task_id "
-                        "WHERE d.window_id = ? AND w.work_id IS NULL",
-                        (self.window_id,),
-                    ).fetchone()["n"]
-                )
+                pending = int(conn.execute(PENDING_SQL).fetchone()["n"])
         except (sqlite3.Error, TypeError):
             accepted = None
             pending = None
-        _write_json_optional(
+        write_progress = _write_json if self.stopped else _write_json_optional
+        write_progress(
             self.progress_path,
             {
+            "instance_id": self.config.get("instance_id"),
                 "updated_at": _utc_now(),
                 "accepted_works": accepted,
                 "pending": pending,
@@ -613,7 +633,7 @@ def _run_coordinator(config_path: Path, port: int, instance_id: str = "") -> int
             previous[sig] = signal.signal(sig, handler)
         except (OSError, RuntimeError, ValueError):
             pass
-    feeder = SoakFeeder(coordinator, config, stop)
+    feeder = SoakFeeder(coordinator, {**config, "instance_id": instance_id}, stop)
     server = None
     try:
         server = make_server(coordinator, "127.0.0.1", int(port))
@@ -664,14 +684,12 @@ def _fresh_run_dir(value: str | None) -> Path:
     if value:
         candidate = Path(value)
     else:
-        candidate = DEFAULT_ROOT / (
-            "local-2h-" + datetime.now().strftime("%Y%m%d-%H%M%S")
-        )
+        candidate = DEFAULT_ROOT / f"run-{secrets.token_hex(8)}"
     path = validate_database_path(candidate / "location").parent.resolve()
     if path.exists() and any(path.iterdir()):
         raise SoakError(f"run directory is not empty: {path}")
     path.mkdir(parents=True, exist_ok=True)
-    (path / "logs").mkdir(exist_ok=True)
+    (path / "logs").mkdir()
     return path
 
 
@@ -744,16 +762,16 @@ def _loss_from_eval(value) -> float | None:
 def _prepare_baseline(
     run_dir: Path,
     corpus_path: Path,
-    cache_path: Path,
-    cache_eval: Path,
+    cache_path: Path | None,
+    cache_eval: Path | None,
     env: dict[str, str],
 ) -> tuple[Path, int, float, str, str]:
     corpus = text_lm.load_corpus(corpus_path)
     baseline = run_dir / "baseline.pt"
     source = "cache"
     loaded = None
-    used_cache = False
-    if cache_path.is_file():
+    baseline_val = None
+    if cache_path is not None and cache_path.is_file():
         try:
             import shutil
 
@@ -763,7 +781,6 @@ def _prepare_baseline(
             )
             if loaded.config.precision != "float64":
                 raise SoakError("cached baseline is not CPU float64")
-            used_cache = True
         except Exception as exc:
             source = f"cache_invalid_fallback_trained ({type(exc).__name__})"
             loaded = None
@@ -786,27 +803,20 @@ def _prepare_baseline(
         loaded = text_lm.load_checkpoint(
             baseline, expected_corpus_sha256=corpus.sha256
         )
-    baseline_val = None
-    if used_cache and cache_eval.is_file():
         try:
-            baseline_val = _loss_from_eval(_read_json(cache_eval))
-        except (OSError, ValueError):
+            baseline_val = report["metrics"]["validation"]["loss"]
+        except (KeyError, TypeError):
             baseline_val = None
-    if baseline_val is None:
-        if (run_dir / "baseline.report.json").is_file():
-            try:
-                report = _read_json(run_dir / "baseline.report.json")
-                baseline_val = float(report["metrics"]["validation"]["loss"])
-            except (OSError, ValueError, KeyError, TypeError):
-                baseline_val = None
+    elif cache_eval is not None:
+        _log("--baseline-eval reports lack a checkpoint digest; re-evaluating the baseline on CPU")
     if baseline_val is None:
         result = text_lm.evaluate_checkpoint(
             corpus, baseline, splits=("val",), device="cpu"
         )
-        baseline_val = float(result["splits"]["val"]["loss"])
+        baseline_val = result["splits"]["val"]["loss"]
         _write_json(run_dir / "baseline.evaluation.json", result)
-    if not isinstance(baseline_val, (int, float)) or not (baseline_val == baseline_val):
-        raise SoakError("baseline validation loss is not finite")
+    if type(baseline_val) not in (int, float) or not math.isfinite(baseline_val) or baseline_val < 0:
+        raise SoakError("baseline validation loss must be a finite non-negative number")
     return baseline, int(loaded.step), float(baseline_val), source, loaded.config.precision
 
 
@@ -867,6 +877,7 @@ def _wait_ready(
     deadline = time.monotonic() + timeout
     last_error = ""
     while time.monotonic() < deadline:
+        _check_cancel(run_dir)
         if proc.poll() is not None:
             raise SoakError(
                 f"coordinator exited early with {proc.returncode}:\n{_tail(log_path)}"
@@ -890,11 +901,15 @@ def _wait_ready(
     )
 
 
+def _check_cancel(run_dir: Path) -> None:
+    if (run_dir / "cancel-request").is_file():
+        raise SoakCancelled("cancel-request present")
+
+
 def _sleep_checked(seconds: float, run_dir: Path) -> None:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if (run_dir / "cancel-request").is_file():
-            raise SoakCancelled("cancel-request present")
+        _check_cancel(run_dir)
         time.sleep(min(2.0, max(0.0, deadline - time.monotonic())))
 
 
@@ -903,8 +918,7 @@ def _wait_for_accepts(
 ) -> int:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if (run_dir / "cancel-request").is_file():
-            raise SoakCancelled("cancel-request present")
+        _check_cancel(run_dir)
         count = _works_count(db)
         if count is not None and count > before:
             return count
@@ -912,16 +926,52 @@ def _wait_for_accepts(
     raise SoakError(f"no new accepted work within {timeout:g}s (before={before})")
 
 
-def _wait_pending_zero(db: Path, run_dir: Path, timeout: float) -> None:
+def _stop_feeding_and_drain(
+    db: Path, run_dir: Path, instance_id: str, coordinator: subprocess.Popen,
+    miner: subprocess.Popen, timeout: float,
+) -> None:
+    if not instance_id:
+        raise SoakError("missing coordinator instance_id for drain")
+    _write_flag(run_dir / "stop-feeding")
     deadline = time.monotonic() + timeout
+    uri = db.resolve().as_uri() + "?mode=ro"
+    stopped = False
+    last = "waiting for feeder stop"
     while time.monotonic() < deadline:
-        if (run_dir / "cancel-request").is_file():
-            raise SoakCancelled("cancel-request present")
-        pending = _pending_count(db)
-        if pending == 0:
-            return
-        time.sleep(2.0)
-    raise SoakError(f"pending work did not drain within {timeout:g}s")
+        _check_cancel(run_dir)
+        for label, process in (("coordinator", coordinator), ("miner", miner)):
+            code = process.poll()
+            if code is not None:
+                raise SoakError(f"{label} exited with {code} during drain ({last}):\n"
+                                f"{_tail(run_dir / 'logs' / f'{label}.log')}")
+        try:
+            if not stopped:
+                last = "waiting for feeder stop in progress.json"
+                progress = _read_json(run_dir / "progress.json")
+                if isinstance(progress, dict):
+                    current = progress.get("instance_id") == instance_id
+                    if current and progress.get("error"):
+                        raise SoakError(f"feeder failed during drain: {progress['error']}")
+                    stopped = current and progress.get("stopped") is True
+                    last += f" (instance_id={progress.get('instance_id')!r}, stopped={progress.get('stopped')!r})"
+            if stopped:
+                last = "reading SQLite drain counts"
+                with closing(sqlite3.connect(uri, uri=True, timeout=0)) as connection:
+                    pending, works = connection.execute(
+                        f"SELECT ({PENDING_SQL}), (SELECT COUNT(*) FROM works)"
+                    ).fetchone()
+                last = f"pending={pending}, works={works}"
+                if pending == 0:
+                    last += ", reading miner-state.json"
+                    state = _read_json(run_dir / "miner" / "miner-state.json")
+                    accepted = state.get("accepted_unique") if isinstance(state, dict) else None
+                    last += f", accepted_unique={accepted!r}"
+                    if type(accepted) is int and accepted == works:
+                        return
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            last += f": {type(exc).__name__}: {exc}"
+        time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+    raise SoakError(f"drain timed out after {timeout:g}s for instance_id={instance_id}: {last}")
 
 
 def _terminal_event(run_dir: Path, field: dict) -> None:
@@ -933,8 +983,7 @@ def _terminal_event(run_dir: Path, field: dict) -> None:
         **field,
     }
     try:
-        TERMINAL_LOG.parent.mkdir(parents=True, exist_ok=True)
-        with TERMINAL_LOG.open("a", encoding="utf-8") as handle:
+        with (run_dir / "progress.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(line, sort_keys=True) + "\n")
     except OSError:
         pass
@@ -978,6 +1027,30 @@ def _write_status(
 # -- faults ----------------------------------------------------------------
 
 
+def _miner_network_errors(run_dir: Path) -> int:
+    try:
+        state = _read_json(run_dir / "miner" / "miner-state.json")
+    except FileNotFoundError:
+        return 0
+    count = state.get("network_errors") if isinstance(state, dict) else None
+    if type(count) is not int or count < 0:
+        raise SoakError("invalid miner network_errors counter")
+    return count
+
+
+def _wait_for_outage(run_dir: Path, previous: int, timeout: float = 180.0) -> int:
+    deadline = time.monotonic() + timeout
+    while True:
+        _check_cancel(run_dir)
+        count = _miner_network_errors(run_dir)
+        if count > previous:
+            return count
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SoakError(f"miner did not record a new network error during outage (count={count})")
+        _sleep_checked(min(0.5, remaining), run_dir)
+
+
 def _fault_coordinator(
     run_dir: Path,
     env: dict[str, str],
@@ -990,6 +1063,7 @@ def _fault_coordinator(
     downtime: float,
 ) -> tuple[dict, subprocess.Popen, object, dict]:
     before_stop = _works_count(db) or 0
+    errors_before = _miner_network_errors(run_dir)
     exit_code = _stop_child(
         coordinator_proc, coordinator_log, "coordinator", expected=(0,), timeout=180,
         allow_force=False,
@@ -997,6 +1071,7 @@ def _fault_coordinator(
     before = _works_count(db) or before_stop
     stopped_at = time.monotonic()
     _sleep_checked(downtime, run_dir)
+    errors_during = _wait_for_outage(run_dir, errors_before)
     actual_downtime = time.monotonic() - stopped_at
     recovery_started = time.monotonic()
     new_proc, new_log, log_path, new_instance = _start_coordinator(
@@ -1012,6 +1087,8 @@ def _fault_coordinator(
         raise
     record = {
         "name": "coordinator_stop_restart",
+        "network_errors_before": errors_before,
+        "network_errors_during": errors_during,
         "scheduled_elapsed": round(elapsed, 3),
         "stop_exit": exit_code,
         "downtime_seconds": round(actual_downtime, 3),
@@ -1040,17 +1117,19 @@ def _fault_miner(
         miner_proc, miner_log, "miner", expected=(0, 130), timeout=180,
         allow_force=False,
     )
-    before = _works_count(db) or before_stop
-    distinct_before = _distinct_work_count(db) or 0
-    new_proc, new_log, log_path = _start_miner(run_dir, env, logs)
+    before, distinct_before = _work_counts(db)
+    new_proc, new_log, _ = _start_miner(run_dir, env, logs)
     try:
-        after = _wait_for_accepts(db, before, 180, run_dir)
-        distinct_after = _distinct_work_count(db)
+        _wait_for_accepts(db, before, 180, run_dir)
+        after, distinct_after = _work_counts(db)
+        if after <= before or distinct_after != after:
+            raise SoakError(
+                f"miner restart produced duplicate or ambiguous work rows: "
+                f"before={before}, total={after}, distinct={distinct_after}"
+            )
     except BaseException:
         _cleanup_child(new_proc, new_log, "miner")
         raise
-    if distinct_after is None or int(distinct_after) != int(after):
-        raise SoakError("miner restart produced duplicate or ambiguous work rows")
     record = {
         "name": "miner_stop_restart",
         "scheduled_elapsed": round(elapsed, 3),
@@ -1060,7 +1139,7 @@ def _fault_miner(
         "accepted_after": after,
         "new_accepts": after - before,
         "distinct_work_ids_before": distinct_before,
-        "distinct_work_ids_after": int(distinct_after),
+        "distinct_work_ids_after": distinct_after,
         "duplicate_work": False,
     }
     return record, new_proc, new_log
@@ -1181,20 +1260,51 @@ def _latest_accepted_checkpoint(db: Path, runtime: Path) -> tuple[Path, str]:
     return checkpoint_path, checkpoint_sha
 
 
-def _recorded_treasury_payout(database: Path, day: int, window_id: str) -> Decimal:
-    """Treasury amount recorded for one window, independent of the balance."""
-    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
-    try:
-        row = connection.execute(
-            "SELECT amount FROM treasury_payouts "
-            "WHERE day = ? AND window_id = ? AND status = 'confirmed'",
-            (day, window_id),
-        ).fetchone()
-    finally:
-        connection.close()
-    if row is None:
-        raise SoakError("sealed window has no recorded treasury payout")
-    return Decimal(str(row[0]))
+def _verify_window(database: Path, window: str, cap: Decimal, introductory: bool) -> dict:
+    params = (SETTLEMENT_DAY, window)
+    rows = _db_query(
+        database,
+        "SELECT w.weight, r.amount, r.status FROM works w LEFT JOIN rewards r "
+        "ON r.work_id = w.work_id AND r.day = w.settlement_day AND r.window_id = w.window_id "
+        "WHERE w.settlement_day = ? AND w.window_id = ?", params,
+    )
+    weight = sum(Decimal(str(row["weight"])) for row in rows)
+    if weight <= 0 or (introductory and len(rows) != 1):
+        raise SoakError(f"invalid work count or weight in {window}")
+    base = Decimal(1) - issuance.PROTOCOL_FEE_RATE - issuance.AUDIT_FEE_RATE
+    with localcontext() as context:
+        context.prec = 60
+        rewards = surcharge = units.ZERO
+        for row in rows:
+            share = cap * Decimal(str(row["weight"])) / weight
+            extra = units.floor8(share * issuance.NEW_ACCOUNT_SURCHARGE_RATE) if introductory else units.ZERO
+            expected = units.floor8(share * base - extra)
+            if row["status"] != "confirmed" or Decimal(str(row["amount"])) != expected:
+                raise SoakError(f"incorrect or unconfirmed reward in {window}: expected {expected}")
+            rewards += expected
+            surcharge += extra
+        treasury = units.floor8((rewards + surcharge) * issuance.PROTOCOL_FEE_RATE / base)
+        audit = units.floor8((rewards + surcharge) * issuance.AUDIT_FEE_RATE / base)
+    payouts = _db_query(database, "SELECT amount, status FROM treasury_payouts "
+                        "WHERE day = ? AND window_id = ?", params)
+    if (len(payouts) != 1 or payouts[0]["status"] != "confirmed"
+            or Decimal(str(payouts[0]["amount"])) != treasury):
+        raise SoakError(f"incorrect treasury payout in {window}")
+    pool = _db_query(database, "SELECT source, amount FROM audit_pool "
+                     "WHERE day = ? AND window_id = ?", params)
+    expected_pool = {"base": audit}
+    if surcharge:
+        expected_pool["surcharge"] = surcharge
+    if len(pool) != len(expected_pool) or any(
+        expected_pool.get(row["source"]) != Decimal(str(row["amount"])) for row in pool
+    ) or len({row["source"] for row in pool}) != len(pool):
+        raise SoakError(f"incorrect audit pool in {window}")
+    unissued = cap - rewards - treasury - audit - surcharge
+    bound = (len(rows) / base + 2) * Decimal(1).scaleb(-units.DECIMALS)
+    if not units.ZERO <= unissued < bound:
+        raise SoakError(f"invalid rounding remainder in {window}: {unissued}")
+    return dict(window_id=window, reward_rows=len(rows), rewards=rewards, treasury=treasury,
+                audit=audit, surcharge=surcharge, unissued=unissued, bound=bound)
 
 
 def _settle(run_dir: Path, config: dict, password: str) -> dict:
@@ -1214,84 +1324,31 @@ def _settle(run_dir: Path, config: dict, password: str) -> dict:
     try:
         advance = node.advance_test_clock(SETTLEMENT_DAY + 8)
         node.resolve_disputes(SETTLEMENT_DAY)
-        sealed = node.seal_training_window(
-            SETTLEMENT_DAY, str(config["window_id"]), window_cap=Decimal(str(config["window_cap"]))
-        )
+        cap = Decimal(str(config["window_cap"]))
+        count = _works_count(database)
+        if not count:
+            raise SoakError("cannot settle without accepted work")
+        prefix = str(config["window_id"])
+        windows = [f"{prefix}-{index + 1}" for index in range(min(count, NEW_ACCOUNT_WORKS))]
+        if count > NEW_ACCOUNT_WORKS:
+            windows.append(prefix)
+        sealed = node.seal_training_window(SETTLEMENT_DAY, windows[-1], window_cap=cap)
         blocks = [node.produce_block() for _ in range(4)]
         reconcile = node.reconcile()
         worker_account = node.account(bytes.fromhex(str(config["worker_account"])))
         treasury_account = node.account(bytes.fromhex(str(config["treasury_account"])))
         worker_balance = units.format_amount(worker_account.balance)
         treasury_balance = units.format_amount(treasury_account.balance)
-        cap = Decimal(str(config["window_cap"]))
-        paid = Decimal(worker_balance) + Decimal(treasury_balance)
-        # Rounding is legitimate: each reward floors to 10^-12 and the remainder
-        # is unissued, never carried (whitepaper 16.4(4)).  Demanding exact
-        # equality with the cap only passed while the reward count happened to
-        # divide evenly (n=6); with 584 rewards the drift is real but benign.
-        # Verify every row against an independent recomputation instead, then
-        # bound the total.
-        quanta = Decimal(1).scaleb(-units.DECIMALS)
-        # Read-only, closed explicitly: this check must not be able to alter
-        # the database it is judging.
-        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
-        try:
-            rows = list(
-                connection.execute(
-                    "SELECT r.amount AS amount, w.weight AS weight "
-                    "FROM rewards r JOIN works w ON w.work_id = r.work_id "
-                    "WHERE r.day = ? AND r.window_id = ? AND r.status = 'confirmed'",
-                    (SETTLEMENT_DAY, str(config["window_id"])),
-                ).fetchall()
-            )
-        finally:
-            connection.close()
-        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
-        try:
-            pending_rows = connection.execute(
-                "SELECT COUNT(*) FROM rewards WHERE day = ? AND window_id = ? "
-                "AND status NOT IN ('confirmed', 'reverted')",
-                (SETTLEMENT_DAY, str(config["window_id"])),
-            ).fetchone()[0]
-        finally:
-            connection.close()
-        if int(pending_rows):
-            raise SoakError(
-                f"{pending_rows} rewards are neither confirmed nor reverted after settlement"
-            )
-        total_weight = sum(int(row[1]) for row in rows)
-        if not rows or total_weight <= 0:
-            raise SoakError("sealed window has no rewards or no weight")
-        with localcontext() as context:
-            # units floors with the module exponent; do the division with enough
-            # precision that a 12-decimal comparison cannot fail on rounding.
-            context.prec = 60
-            user_budget = units.floor8(cap * Decimal("0.99"))
-            for amount, weight in rows:
-                expected = units.floor8(
-                    user_budget * Decimal(int(weight)) / Decimal(total_weight)
-                )
-                if Decimal(str(amount)) != expected:
-                    raise SoakError(
-                        f"reward for weight {weight} is {amount}, expected {expected}"
-                    )
-            reward_total = sum(Decimal(str(amount)) for amount, _ in rows)
-            expected_treasury = units.floor8(reward_total / 99)
-        recorded = _recorded_treasury_payout(database, SETTLEMENT_DAY, str(config["window_id"]))
-        if recorded != expected_treasury:
-            raise SoakError(
-                f"treasury payout for this window is {recorded}, expected floor12(sum/99) = {expected_treasury}"
-            )
-        if Decimal(treasury_balance) != recorded:
-            raise SoakError(
-                f"treasury balance {treasury_balance} differs from the recorded payout {recorded}"
-            )
-        unissued = cap - paid
-        bound = (len(rows) + 2) * quanta
-        if not (Decimal(0) <= unissued < bound):
-            raise SoakError(
-                f"unpaid allowance {unissued} is outside [0, {bound}) for {len(rows)} rewards"
-            )
+        totals = [_verify_window(database, window, cap, window != prefix) for window in windows]
+        if (sum(item["reward_rows"] for item in totals) != count
+                or _db_scalar(database, "SELECT COUNT(*) FROM rewards") != count):
+            raise SoakError("reward count differs from accepted work count")
+        if Decimal(worker_balance) != sum(item["rewards"] for item in totals):
+            raise SoakError("worker balance differs from confirmed rewards")
+        if Decimal(treasury_balance) != sum(item["treasury"] for item in totals):
+            raise SoakError("treasury balance differs from confirmed payouts")
+        unissued = sum(item["unissued"] for item in totals)
+        bound = sum(item["bound"] for item in totals)
 
         if reconcile.get("reconciled") is not True:
             raise SoakError("node reconcile() is false after settlement")
@@ -1303,11 +1360,14 @@ def _settle(run_dir: Path, config: dict, password: str) -> dict:
                 str(key): str(value) for key, value in treasury_payout.items()
             }
         return {
-            "window_id": str(config["window_id"]),
+            "window_id": windows[-1],
+            "windows": [{key: str(value) if isinstance(value, Decimal) else value
+                         for key, value in item.items()} for item in totals],
+            "total_cap": str(cap * len(windows)),
             "window_cap": str(config["window_cap"]),
             "unpaid_allowance": str(unissued),
             "unpaid_bound": str(bound),
-            "reward_rows": len(rows),
+            "reward_rows": count,
             "advance": advance,
             "sealed": {
                 "manifest_digest": str(sealed.get("manifest_digest", "")),
@@ -1361,6 +1421,7 @@ def _assert_no_password_leak(run_dir: Path, password: str) -> None:
 
 
 def _run_soak(args, run_dir: Path, password: str) -> dict:
+    _check_cancel(run_dir)
     prepared_at = _utc_now()
     logs = run_dir / "logs"
     seconds = float(args.seconds)
@@ -1375,11 +1436,12 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
     baseline, baseline_step, baseline_val, baseline_source, precision = _prepare_baseline(
         run_dir,
         corpus,
-        Path(args.baseline),
-        Path(args.baseline_eval),
+        args.baseline,
+        args.baseline_eval,
         env,
     )
 
+    _check_cancel(run_dir)
     worker_backup, worker_address = _create_test_wallet(
         run_dir, env, logs, "worker", "soak-worker"
     )
@@ -1424,6 +1486,7 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
     miner_log = None
     coordinator_ready = None
     try:
+        _check_cancel(run_dir)
         coordinator_proc, coordinator_log, coordinator_log_path, coord_instance = _start_coordinator(
             run_dir, env, logs, 0
         )
@@ -1474,6 +1537,7 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
         if password in (dry.stdout + dry.stderr):
             raise SoakError("miner dry-run leaked the test password")
 
+        _check_cancel(run_dir)
         miner_proc, miner_log, miner_log_path = _start_miner(run_dir, env, logs)
         started = time.monotonic()
         started_at = _utc_now()
@@ -1490,8 +1554,7 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
         last_works = 0
         last_progress = started
         while True:
-            if (run_dir / "cancel-request").is_file():
-                raise SoakCancelled("cancel-request present")
+            _check_cancel(run_dir)
             if coordinator_proc.poll() is not None:
                 raise SoakError(
                     f"coordinator exited unexpectedly with {coordinator_proc.returncode}:\n"
@@ -1567,8 +1630,10 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
             time.sleep(2.0)
 
         _log("duration reached; stopping new work and draining pending tasks")
-        _write_flag(run_dir / "stop-feeding")
-        _wait_pending_zero(Path(config["database"]), run_dir, 300.0)
+        _stop_feeding_and_drain(
+            Path(config["database"]), run_dir, coordinator_ready["instance_id"],
+            coordinator_proc, miner_proc, 300.0,
+        )
         miner_exit = _stop_child(
             miner_proc, miner_log, "miner", expected=(0, 130), timeout=180
         )
@@ -1655,10 +1720,6 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
             "network_error_observed": int(miner_state["network_errors"]) >= 1,
             "settlement_reconciled": settlement["reconcile"]["reconciled"] is True,
             "mint_sources_reconciled": settlement["reconcile"]["mint_sources_reconciled"] is True,
-            # Each reward floors to 10^-12 and the remainder is unissued, so the
-            # paid total is below the cap by design.  The bound is one quantum
-            # per reward: an accounting error that drops or duplicates a reward
-            # is far larger than that.
             "cap_accounted_within_rounding": (
                 Decimal(settlement["unpaid_allowance"]) >= 0
                 and Decimal(settlement["unpaid_allowance"]) < Decimal(settlement["unpaid_bound"])
@@ -1688,9 +1749,8 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
             "seconds_requested": seconds,
             "run_dir": str(run_dir),
             "environment": {
-                "host": "Cinnamoroll local Windows host",
+                "host": "local host",
                 "bind": "127.0.0.1 only",
-                "remote_101": "paused",
                 "python": sys.version.split()[0],
                 "torch": __import__("torch").__version__,
                 "numpy": __import__("numpy").__version__,
@@ -1764,9 +1824,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seconds", type=float, default=None)
     parser.add_argument("--smoke", action="store_true", help="short smoke mode; never a 2h pass")
     parser.add_argument("--steps", type=int, default=None, help="training steps per chained segment")
-    parser.add_argument("--corpus", default=str(DEFAULT_CORPUS))
-    parser.add_argument("--baseline", default=str(DEFAULT_BASELINE))
-    parser.add_argument("--baseline-eval", default=str(DEFAULT_BASELINE_EVAL))
+    parser.add_argument("--corpus", type=Path, help="local corpus (required except for coordinator)")
+    parser.add_argument("--baseline", type=Path, help="optional checkpoint; otherwise train one step")
+    parser.add_argument("--baseline-eval", type=Path, help="legacy evaluation path; baseline is re-evaluated on CPU")
     parser.add_argument("--stall-seconds", type=float, default=300.0)
     return parser
 
@@ -1799,14 +1859,22 @@ def main(argv=None) -> int:
         args.seconds = DEFAULT_SMOKE_SECONDS if args.smoke else DEFAULT_SECONDS
     if args.steps is None:
         args.steps = DEFAULT_SMOKE_STEPS if args.smoke else DEFAULT_STEPS
-    if args.seconds <= 0:
-        parser.error("--seconds must be positive")
+    if not math.isfinite(args.seconds) or not 1 <= args.seconds <= MAX_SECONDS:
+        parser.error("--seconds must be between 1 second and 365 days")
     if not args.smoke and args.seconds < 7200.0:
         parser.error("full soak requires --seconds >= 7200; use --smoke for a short run")
     if args.steps < 1:
         parser.error("--steps must be positive")
-    if args.stall_seconds <= 0:
-        parser.error("--stall-seconds must be positive")
+    if not math.isfinite(args.stall_seconds) or not 0 < args.stall_seconds <= MAX_SECONDS:
+        parser.error("--stall-seconds must be positive and at most 365 days")
+    if args.corpus is None:
+        parser.error("--corpus is required for a local run")
+    if args.baseline_eval is not None and args.baseline is None:
+        parser.error("--baseline-eval requires --baseline")
+    for option, path in (("--corpus", args.corpus), ("--baseline", args.baseline),
+                         ("--baseline-eval", args.baseline_eval)):
+        if path is not None and (not path.is_file() or not path.stat().st_size or not os.access(path, os.R_OK)):
+            parser.error(f"{option} must be a readable nonempty file: {path}")
     password = secrets.token_urlsafe(32)
     try:
         run_dir = _fresh_run_dir(args.run_dir)
