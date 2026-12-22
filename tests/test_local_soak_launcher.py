@@ -141,7 +141,7 @@ def test_miner_restart_snapshot_and_cleanup(tmp_path, monkeypatch, duplicate):
         return 1
 
     monkeypatch.setattr(driver, "_wait_for_accepts", accept)
-    args = (tmp_path, {}, tmp_path, Mock(), Mock(), database, 10.0)
+    args = (tmp_path, {}, tmp_path, Mock(), Mock(), database, 10.0, 12.5)
     try:
         if duplicate:
             with pytest.raises(driver.SoakError, match="total=2, distinct=1"):
@@ -150,6 +150,8 @@ def test_miner_restart_snapshot_and_cleanup(tmp_path, monkeypatch, duplicate):
         else:
             record, process, log = driver._fault_miner(*args)
             assert (process, log) == (replacement, handle)
+            assert record["scheduled_elapsed"] == 10.0
+            assert record["triggered_elapsed"] == 12.5
             assert record["accepted_after"] == record["distinct_work_ids_after"] == record["new_accepts"] == 2
             cleanup.assert_not_called()
     finally:
@@ -164,6 +166,35 @@ def test_outage_waits_for_new_error(drain, tmp_path, monkeypatch):
         driver._wait_for_outage(tmp_path, 2, timeout=1)
     monkeypatch.setattr(driver, "_sleep_checked", lambda *_: driver._write_json(state, {"network_errors": 3}))
     assert driver._wait_for_outage(tmp_path, 2) == 3
+
+
+def test_fault_schedule_refreshes_actual_elapsed_after_blocking_fault(monkeypatch):
+    now = 26.0
+    monkeypatch.setattr(driver.time, "monotonic", lambda: now)
+    due = driver._due_faults(
+        started=0.0,
+        seconds=100.0,
+        fault_specs=((0.25, "first"), (0.50, "second"), (0.75, "third")),
+    )
+    assert next(due) == ("first", 25.0, 26.0)
+    now = 57.0
+    assert list(due) == [("second", 50.0, 57.0)]
+
+
+def test_timing_summary_separates_run_window_from_drain_and_acceptance():
+    timing = driver._timing_summary(
+        started=100.0,
+        stop_feeding_requested=7310.0,
+        drain_finished=7340.0,
+        acceptance_finished=7395.0,
+    )
+
+    assert timing == {
+        "elapsed_seconds": 7295.0,
+        "run_window_seconds": 7210.0,
+        "drain_seconds": 30.0,
+        "final_acceptance_seconds": 55.0,
+    }
 
 
 @pytest.mark.parametrize("status, mode", [

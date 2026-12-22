@@ -1024,6 +1024,33 @@ def _write_status(
     return disk
 
 
+def _due_faults(
+    started: float,
+    seconds: float,
+    fault_specs,
+):
+    for fraction, kind in fault_specs:
+        triggered_elapsed = time.monotonic() - started
+        scheduled_elapsed = seconds * fraction
+        if triggered_elapsed < scheduled_elapsed:
+            break
+        yield kind, scheduled_elapsed, triggered_elapsed
+
+
+def _timing_summary(
+    started: float,
+    stop_feeding_requested: float,
+    drain_finished: float,
+    acceptance_finished: float,
+) -> dict:
+    return {
+        "elapsed_seconds": round(acceptance_finished - started, 3),
+        "run_window_seconds": round(stop_feeding_requested - started, 3),
+        "drain_seconds": round(drain_finished - stop_feeding_requested, 3),
+        "final_acceptance_seconds": round(acceptance_finished - drain_finished, 3),
+    }
+
+
 # -- faults ----------------------------------------------------------------
 
 
@@ -1059,7 +1086,8 @@ def _fault_coordinator(
     coordinator_log,
     ready: dict,
     db: Path,
-    elapsed: float,
+    scheduled_elapsed: float,
+    triggered_elapsed: float,
     downtime: float,
 ) -> tuple[dict, subprocess.Popen, object, dict]:
     before_stop = _works_count(db) or 0
@@ -1089,7 +1117,8 @@ def _fault_coordinator(
         "name": "coordinator_stop_restart",
         "network_errors_before": errors_before,
         "network_errors_during": errors_during,
-        "scheduled_elapsed": round(elapsed, 3),
+        "scheduled_elapsed": round(scheduled_elapsed, 3),
+        "triggered_elapsed": round(triggered_elapsed, 3),
         "stop_exit": exit_code,
         "downtime_seconds": round(actual_downtime, 3),
         "recovery_seconds": round(time.monotonic() - recovery_started, 3),
@@ -1110,7 +1139,8 @@ def _fault_miner(
     miner_proc: subprocess.Popen,
     miner_log,
     db: Path,
-    elapsed: float,
+    scheduled_elapsed: float,
+    triggered_elapsed: float,
 ) -> tuple[dict, subprocess.Popen, object]:
     before_stop = _works_count(db) or 0
     exit_code = _stop_child(
@@ -1132,7 +1162,8 @@ def _fault_miner(
         raise
     record = {
         "name": "miner_stop_restart",
-        "scheduled_elapsed": round(elapsed, 3),
+        "scheduled_elapsed": round(scheduled_elapsed, 3),
+        "triggered_elapsed": round(triggered_elapsed, 3),
         "stop_exit": exit_code,
         "accepted_before_stop": before_stop,
         "accepted_before": before,
@@ -1180,7 +1211,8 @@ def _fault_probes(
     miner_dir: Path,
     db: Path,
     worker: str,
-    elapsed: float,
+    scheduled_elapsed: float,
+    triggered_elapsed: float,
     run_dir: Path,
 ) -> dict:
     before = _works_count(db) or 0
@@ -1227,7 +1259,8 @@ def _fault_probes(
     after = _wait_for_accepts(db, before, 180, run_dir)
     return {
         "name": "result_and_identity_probes",
-        "scheduled_elapsed": round(elapsed, 3),
+        "scheduled_elapsed": round(scheduled_elapsed, 3),
+        "triggered_elapsed": round(triggered_elapsed, 3),
         "payload": str(payload_path),
         "raw_replay_status": raw_status,
         "raw_replay_work_id": work_id,
@@ -1575,9 +1608,13 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
                 raise SoakError(
                     f"no new accepted work for {args.stall_seconds:g}s"
                 )
-            while fault_index < len(fault_specs) and elapsed >= seconds * fault_specs[fault_index][0]:
-                fraction, kind = fault_specs[fault_index]
-                _log(f"fault {fault_index + 1}/3 ({kind}) at elapsed {elapsed:.1f}s")
+            for kind, scheduled_elapsed, triggered_elapsed in _due_faults(
+                started, seconds, fault_specs[fault_index:]
+            ):
+                _log(
+                    f"fault {fault_index + 1}/3 ({kind}) scheduled at "
+                    f"{scheduled_elapsed:.1f}s, triggered at {triggered_elapsed:.1f}s"
+                )
                 if kind == "coordinator":
                     record, coordinator_proc, coordinator_log, coordinator_ready = _fault_coordinator(
                         run_dir,
@@ -1587,7 +1624,8 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
                         coordinator_log,
                         coordinator_ready,
                         Path(config["database"]),
-                        elapsed,
+                        scheduled_elapsed,
+                        triggered_elapsed,
                         6.0 if smoke else 20.0,
                     )
                     base = f"http://{coordinator_ready['host']}:{coordinator_ready['port']}"
@@ -1599,7 +1637,8 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
                         miner_proc,
                         miner_log,
                         Path(config["database"]),
-                        elapsed,
+                        scheduled_elapsed,
+                        triggered_elapsed,
                     )
                 else:
                     assert coordinator_ready is not None
@@ -1608,13 +1647,16 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
                         run_dir / "miner",
                         Path(config["database"]),
                         worker_address,
-                        elapsed,
+                        scheduled_elapsed,
+                        triggered_elapsed,
                         run_dir,
                     )
                 faults.append(record)
                 fault_index += 1
                 last_works = _works_count(Path(config["database"])) or last_works
                 last_progress = time.monotonic()
+            now = time.monotonic()
+            elapsed = now - started
             if elapsed >= seconds:
                 break
             if now >= next_status:
@@ -1630,10 +1672,12 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
             time.sleep(2.0)
 
         _log("duration reached; stopping new work and draining pending tasks")
+        stop_feeding_requested = time.monotonic()
         _stop_feeding_and_drain(
             Path(config["database"]), run_dir, coordinator_ready["instance_id"],
             coordinator_proc, miner_proc, 300.0,
         )
+        drain_finished = time.monotonic()
         miner_exit = _stop_child(
             miner_proc, miner_log, "miner", expected=(0, 130), timeout=180
         )
@@ -1707,9 +1751,16 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
             )
         _assert_no_password_leak(run_dir, password)
 
-        elapsed = time.monotonic() - started
+        acceptance_finished = time.monotonic()
+        timing = _timing_summary(
+            started,
+            stop_feeding_requested,
+            drain_finished,
+            acceptance_finished,
+        )
+        run_window = stop_feeding_requested - started
         checks = {
-            "elapsed_seconds_at_least_requested": elapsed >= seconds,
+            "elapsed_seconds_at_least_requested": run_window >= seconds,
             "three_faults_executed": len(faults) == 3,
             "pending_drained": pending == 0,
             "submissions_clean": submissions_leftover == 0,
@@ -1732,7 +1783,7 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
         two_hour_passed = bool(
             (not smoke)
             and seconds >= 7200.0
-            and elapsed >= 7200.0
+            and run_window >= 7200.0
             and all(checks.values())
         )
         return {
@@ -1745,7 +1796,7 @@ def _run_soak(args, run_dir: Path, password: str) -> dict:
             "prepared_at": prepared_at,
             "started_at": started_at,
             "finished_at": _utc_now(),
-            "elapsed_seconds": round(elapsed, 3),
+            **timing,
             "seconds_requested": seconds,
             "run_dir": str(run_dir),
             "environment": {
