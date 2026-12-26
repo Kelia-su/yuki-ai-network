@@ -1,0 +1,82 @@
+[
+  {
+    "device": "CPU",
+    "os": "Windows",
+    "torch": "2.15.0+cu132",
+    "numpy": "2.5.5",
+    "seconds": 5.992954100001953,
+    "ce": 2.0701615810394287,
+    "source_sha256": "32ea2bcd1029e2a32991e227ed298d23b29d1ee2ead26b3a32dbb175c2f5e690",
+    "state_sha256": "fcfa25fbedf0c93821b4721cbcdcdcb5e5fddc9edddf55df3fc5f5997c16705d"
+  },
+  {
+    "device": "NVIDIA GeForce RTX 3070 Laptop GPU",
+    "os": "Windows",
+    "torch": "2.15.0+cu132",
+    "numpy": "2.5.5",
+    "seconds": 6.102125299992622,
+    "ce": 2.0701615810394287,
+    "source_sha256": "6a58d1de8f55e503a92fa4563b308da47ecb107bf571aed03e0ec4781637cc14",
+    "state_sha256": "fcfa25fbedf0c93821b4721cbcdcdcb5e5fddc9edddf55df3fc5f5997c16705d"
+  },
+  {
+    "device": "NVIDIA L4",
+    "os": "Linux",
+    "torch": "2.14.1+cu130",
+    "numpy": "2.4.6",
+    "seconds": 4.086598093999896,
+    "ce": 2.0701615810394287,
+    "source_sha256": "af2b4d10860492b6efef326c85f51b30741c307798bf7fabacbb169022b523d9",
+    "state_sha256": "fcfa25fbedf0c93821b4721cbcdcdcb5e5fddc9edddf55df3fc5f5997c16705d"
+  },
+  {
+    "device": "NVIDIA A100-SXM4-40GB",
+    "os": "Linux",
+    "torch": "2.14.1+cu130",
+    "numpy": "2.4.6",
+    "seconds": 3.8103931150000108,
+    "ce": 2.0701615810394287,
+    "source_sha256": "82c265b5c2e159bd9405c0804cadd785002ea903cd4d06793f80305575e50ba8",
+    "state_sha256": "fcfa25fbedf0c93821b4721cbcdcdcb5e5fddc9edddf55df3fc5f5997c16705d"
+  },
+  {
+    "device": "Tesla T4",
+    "os": "Linux",
+    "torch": "2.14.1+cu130",
+    "numpy": "2.4.6",
+    "seconds": 4.990198047999996,
+    "ce": 2.0701615810394287,
+    "source_sha256": "bb42534b6848804b2d49130f598d0a10a6db2b5a6e1250dc7013569ceaaa9501",
+    "state_sha256": "fcfa25fbedf0c93821b4721cbcdcdcb5e5fddc9edddf55df3fc5f5997c16705d"
+  },
+  {
+    "device": "Tesla T4",
+    "os": "Linux",
+    "torch": "2.14.1+cu130",
+    "numpy": "2.4.6",
+    "seconds": 4.317598700999952,
+    "ce": 2.0701615810394287,
+    "source_sha256": "92ff888e6fc31db5cce953d664ce51fd7a9fb9995ef9ef9d0c3be8b2fc884d5f",
+    "state_sha256": "fcfa25fbedf0c93821b4721cbcdcdcb5e5fddc9edddf55df3fc5f5997c16705d"
+  },
+  {
+    "device": "Tesla T4",
+    "os": "Linux",
+    "torch": "2.14.1+cu130",
+    "numpy": "2.4.6",
+    "seconds": 4.777139912999985,
+    "ce": 2.0701615810394287,
+    "source_sha256": "8be5197b292f41e658c2695dd41d76d3b5e4d410d651e902a15eb910f832505f",
+    "state_sha256": "fcfa25fbedf0c93821b4721cbcdcdcb5e5fddc9edddf55df3fc5f5997c16705d"
+  },
+  {
+    "device": "NVIDIA A100-SXM4-40GB",
+    "os": "Linux",
+    "torch": "2.14.1+cu130",
+    "numpy": "2.4.6",
+    "seconds": 3.793831707999999,
+    "ce": 2.0701615810394287,
+    "source_sha256": "8ae1947100222ad1a4a49e0212f3b9afdce6f3d4cafcc26cba7de1c6656b0112",
+    "state_sha256": "fcfa25fbedf0c93821b4721cbcdcdcb5e5fddc9edddf55df3fc5f5997c16705d"
+  }
+]

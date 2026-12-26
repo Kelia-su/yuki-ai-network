@@ -1,0 +1,58 @@
+{
+  "batch": {
+    "step17": [
+      17,
+      50965,
+      "52844740",
+      "69fa8410fd204132968bcdc135635283c0623410127ecf9d168b0acf6f707118",
+      "c84094548260f9582999822c24f304a7916fe2e3a54699424681170064de7c05",
+      "e2c65e9ba655a787989c709b74ef9aa0f083fcb0e481b8dfdeaf2d0dd99ad44e"
+    ],
+    "state_sha256": "15f4528c0829d0a8d81a7d962d7fd79781078356876cdd8ae89b3f85f8155f85",
+    "device": "NVIDIA A100-SXM4-40GB",
+    "ce": 2.070119619369507,
+    "equal_losses": 16
+  },
+  "skip": {
+    "step17": [
+      17,
+      50965,
+      "f6894740",
+      "eda8ce8bdf3a1a86572c1a13ea8283f4df1fd32360f6903e9dddfd87b4bad790",
+      "eed1fd43827cdb9e73efa0408e90bdc2d02e43c14aedf1921ed1ea249373aba3",
+      "4b654e9f5a5c54aca922bdbb337f3480ee463f82e8f3b83e7ff6d4617565a01f"
+    ],
+    "state_sha256": "100887d2f3f445196bed3b77deaa012024ea44d9db82d1f87bae800fc38bfff4",
+    "device": "NVIDIA A100-SXM4-40GB",
+    "ce": 2.0716450214385986,
+    "equal_losses": 17
+  },
+  "weight": {
+    "step17": [
+      17,
+      50965,
+      "f6894740",
+      "eda8ce8bdf3a1a86572c1a13ea8283f4df1fd32360f6903e9dddfd87b4bad790",
+      "ff8bd30d3ae834bbfb680c675e7da0e9b3abb4640bc5afcb74adfdeafb8d37f3",
+      "0b6bd097b6691a457b071d4343b5dde8b8e4deb89df4f892a6b3b1496835a8c9"
+    ],
+    "state_sha256": "1bf8dd34a627a0a2f454a604e5fa78c9709f63d8970fffaede69e2cacb5db6e3",
+    "device": "NVIDIA A100-SXM4-40GB",
+    "ce": 2.0701615810394287,
+    "equal_losses": 128
+  },
+  "moment": {
+    "step17": [
+      17,
+      50965,
+      "f6894740",
+      "eda8ce8bdf3a1a86572c1a13ea8283f4df1fd32360f6903e9dddfd87b4bad790",
+      "75e82d7d81c653e91732c7cd76e66c85268ae9b341526c553c57da01b2b8c36f",
+      "11d99f429023012ce12f38c4f796a6b07ccdfe2f1edb2b5d567ce34ba9512437"
+    ],
+    "state_sha256": "3a71414697528c0863eaac89bf239f9bbbe9c90311e67127b7bcdc2bdd42a899",
+    "device": "NVIDIA A100-SXM4-40GB",
+    "ce": 2.070164203643799,
+    "equal_losses": 49
+  }
+}
