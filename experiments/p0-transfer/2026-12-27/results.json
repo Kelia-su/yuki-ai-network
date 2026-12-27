@@ -73,5 +73,9 @@
       "unused": "absent",
       "sha256": "355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956"
     }
-  ]
+  ],
+  "protocol": "BitTorrent v1 (BEP 3)",
+  "piece_size_bytes": 1048576,
+  "infohash": "9c962a6dc41a8ced8bf75e3d72625be4d7645525",
+  "timing_status": "not recorded in original experiment"
 }
