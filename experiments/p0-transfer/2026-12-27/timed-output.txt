@@ -1,0 +1,25 @@
+## tracker linux -> windows
+EVIDENCE conn peer=<endpoint> source=Tr
+PASS fetch tracker=<endpoint> dht=off selected=67108864 unused=absent useful=67108864 sources=Tr:67108864 sha256=355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956 discovery_seconds=0.094758 transfer_seconds=5.687893 elapsed_seconds=6.024681 throughput_mib_s=10.622970 transfer_mib_s=11.251971 infohash=9c962a6dc41a8ced8bf75e3d72625be4d7645525
+
+## tracker windows -> linux
+EVIDENCE conn peer=<endpoint> source=Tr
+PASS fetch tracker=<endpoint> dht=off selected=67108864 unused=absent useful=67108864 sources=Tr:67108864 sha256=355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956 discovery_seconds=0.673183 transfer_seconds=5.758534 elapsed_seconds=6.926792 throughput_mib_s=9.239487 transfer_mib_s=11.113940 infohash=9c962a6dc41a8ced8bf75e3d72625be4d7645525
+
+## dht linux -> windows
+EVIDENCE conn peer=<endpoint> source=Hg
+PASS fetch discovery=dht tracker=off dht=<endpoint> selected=67108864 unused=absent useful=67108864 sources=Hg:67108864 sha256=355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956 discovery_seconds=0.094490 transfer_seconds=5.708752 elapsed_seconds=6.059061 throughput_mib_s=10.562693 transfer_mib_s=11.210857 infohash=9c962a6dc41a8ced8bf75e3d72625be4d7645525
+
+## dht windows -> linux
+EVIDENCE conn peer=<endpoint> source=Hg
+PASS fetch discovery=dht tracker=off dht=<endpoint> selected=67108864 unused=absent useful=67108864 sources=Hg:67108864 sha256=355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956 discovery_seconds=0.682213 transfer_seconds=5.804638 elapsed_seconds=7.034769 throughput_mib_s=9.097668 transfer_mib_s=11.025666 infohash=9c962a6dc41a8ced8bf75e3d72625be4d7645525
+
+## pex linux -> windows
+EVIDENCE conn peer=<endpoint> source=Tr
+EVIDENCE conn peer=<endpoint> source=X
+PASS fetch discovery=pex tracker=<endpoint> dht=off selected=67108864 unused=absent useful=67108864 sources=X:67108864 sha256=355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956 discovery_seconds=0.102449 transfer_seconds=5.686021 elapsed_seconds=5.999109 throughput_mib_s=10.668251 transfer_mib_s=11.255675 infohash=9c962a6dc41a8ced8bf75e3d72625be4d7645525
+
+## pex windows -> linux
+EVIDENCE conn peer=<endpoint> source=Tr
+EVIDENCE conn peer=<endpoint> source=X
+PASS fetch discovery=pex tracker=<endpoint> dht=off selected=67108864 unused=absent useful=67108864 sources=X:67108864 sha256=355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956 discovery_seconds=0.684612 transfer_seconds=5.755789 elapsed_seconds=6.935182 throughput_mib_s=9.228308 transfer_mib_s=11.119241 infohash=9c962a6dc41a8ced8bf75e3d72625be4d7645525

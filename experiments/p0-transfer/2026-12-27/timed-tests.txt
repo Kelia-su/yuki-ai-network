@@ -1,0 +1,71 @@
+boundary_test.go:208: fixture metadata: protocol="BitTorrent v1 (BEP 3)" v1=true v2=false piece_size=1048576 num_pieces=65 total_bytes=68157440 aligned=true infohash=9c962a6dc41a8ced8bf75e3d72625be4d7645525 target_sha256=355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956
+--- PASS: TestFixtureMetadata (0.08s)
+boundary_test.go:631: boundary metadata: protocol="BitTorrent v1 (BEP 3)" infohash=28ee41624967b9250d624940885c736395a0024e piece_size=1048576 num_pieces=6 total_bytes=5297201 aligned=false
+boundary_test.go:633: boundary priorities & wanted: target_prio=1 unused_prio=0 wanted_file_bytes=2109497 wanted_piece_bytes=3145728 wanted_missing=0 completed_pieces=[0 1 2]
+boundary_test.go:635: boundary wire & useful: sources=Tr:3145728 useful_bytes=3145728 chunks_useful=192/192 sent_requests=192 max_chunk_offset=3145728 wasted_chunks=0
+boundary_test.go:637: boundary target.bin stats: length=2109497 completed=2109497 disk_size=2109497 sha256=267dfe58317322fab79e47a5d3e68a9deae59a107d6e83dd4a1fa808a23aa532
+boundary_test.go:639: boundary adjacent unused.bin.part stats: file_length=3187704 completed_prefix=1036231 disk_logical_size=3187704 zero_tail_bytes=2151473 sparse_attr=false(known=true) alloc_bytes=0(known=false) entries=[target.bin unused.bin.part] prefix_sha256=dbc46799dc22e6ca497c57487852d284079264b6a4051ffc62b01a510fcf1934 shared_piece2_sha1=6c8a38957611a2e16702de875c4a5d49cc36de11
+--- PASS: TestUnalignedBoundary (0.28s)
+--- PASS: TestDHTDiscovery (0.94s)
+--- PASS: TestIsolatedPeerStore (0.00s)
+--- PASS: TestGuardTrackerIsolation (0.00s)
+--- PASS: TestDiscoveryResolveAndNegative (0.00s)
+--- PASS: TestPairDiscoveryDHTLoopback (0.94s)
+--- PASS: TestPairDiscoveryPEXLoopback (0.98s)
+--- PASS: TestIsolation (0.00s)
+--- PASS: TestTransfer (0.95s)
+--- PASS: TestBinaries (0.00s)
+--- PASS: TestCLINegative (0.01s)
+--- PASS: TestPairNegative (0.01s)
+--- PASS: TestPairResolveAndMetadata (0.10s)
+--- PASS: TestPairLoopback (1.00s)
+--- PASS: TestPEXDiscovery (1.13s)
+--- PASS: TestFetchTimingAndConcurrency (0.12s)
+boundary_test.go:208: fixture metadata: protocol="BitTorrent v1 (BEP 3)" v1=true v2=false piece_size=1048576 num_pieces=65 total_bytes=68157440 aligned=true infohash=9c962a6dc41a8ced8bf75e3d72625be4d7645525 target_sha256=355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956
+--- PASS: TestFixtureMetadata (0.12s)
+boundary_test.go:631: boundary metadata: protocol="BitTorrent v1 (BEP 3)" infohash=28ee41624967b9250d624940885c736395a0024e piece_size=1048576 num_pieces=6 total_bytes=5297201 aligned=false
+boundary_test.go:633: boundary priorities & wanted: target_prio=1 unused_prio=0 wanted_file_bytes=2109497 wanted_piece_bytes=3145728 wanted_missing=0 completed_pieces=[0 1 2]
+boundary_test.go:635: boundary wire & useful: sources=Tr:3145728 useful_bytes=3145728 chunks_useful=192/192 sent_requests=192 max_chunk_offset=3145728 wasted_chunks=0
+boundary_test.go:637: boundary target.bin stats: length=2109497 completed=2109497 disk_size=2109497 sha256=267dfe58317322fab79e47a5d3e68a9deae59a107d6e83dd4a1fa808a23aa532
+boundary_test.go:639: boundary adjacent unused.bin.part stats: file_length=3187704 completed_prefix=1036231 disk_logical_size=3187704 zero_tail_bytes=2151473 sparse_attr=false(known=true) alloc_bytes=0(known=false) entries=[target.bin unused.bin.part] prefix_sha256=dbc46799dc22e6ca497c57487852d284079264b6a4051ffc62b01a510fcf1934 shared_piece2_sha1=6c8a38957611a2e16702de875c4a5d49cc36de11
+--- PASS: TestUnalignedBoundary (0.27s)
+--- PASS: TestDHTDiscovery (1.06s)
+--- PASS: TestIsolatedPeerStore (0.00s)
+--- PASS: TestGuardTrackerIsolation (0.00s)
+--- PASS: TestDiscoveryResolveAndNegative (0.00s)
+--- PASS: TestPairDiscoveryDHTLoopback (1.12s)
+--- PASS: TestPairDiscoveryPEXLoopback (1.22s)
+--- PASS: TestIsolation (0.00s)
+--- PASS: TestTransfer (1.98s)
+--- PASS: TestBinaries (0.00s)
+--- PASS: TestCLINegative (0.01s)
+--- PASS: TestPairNegative (0.01s)
+--- PASS: TestPairResolveAndMetadata (0.10s)
+--- PASS: TestPairLoopback (1.04s)
+--- PASS: TestPEXDiscovery (1.14s)
+--- PASS: TestFetchTimingAndConcurrency (0.09s)
+boundary_test.go:208: fixture metadata: protocol="BitTorrent v1 (BEP 3)" v1=true v2=false piece_size=1048576 num_pieces=65 total_bytes=68157440 aligned=true infohash=9c962a6dc41a8ced8bf75e3d72625be4d7645525 target_sha256=355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956
+--- PASS: TestFixtureMetadata (0.10s)
+boundary_test.go:631: boundary metadata: protocol="BitTorrent v1 (BEP 3)" infohash=28ee41624967b9250d624940885c736395a0024e piece_size=1048576 num_pieces=6 total_bytes=5297201 aligned=false
+boundary_test.go:633: boundary priorities & wanted: target_prio=1 unused_prio=0 wanted_file_bytes=2109497 wanted_piece_bytes=3145728 wanted_missing=0 completed_pieces=[0 1 2]
+boundary_test.go:635: boundary wire & useful: sources=Tr:3145728 useful_bytes=3145728 chunks_useful=192/192 sent_requests=192 max_chunk_offset=3145728 wasted_chunks=0
+boundary_test.go:637: boundary target.bin stats: length=2109497 completed=2109497 disk_size=2109497 sha256=267dfe58317322fab79e47a5d3e68a9deae59a107d6e83dd4a1fa808a23aa532
+boundary_test.go:639: boundary adjacent unused.bin.part stats: file_length=3187704 completed_prefix=1036231 disk_logical_size=3187704 zero_tail_bytes=2151473 sparse_attr=false(known=true) alloc_bytes=0(known=false) entries=[target.bin unused.bin.part] prefix_sha256=dbc46799dc22e6ca497c57487852d284079264b6a4051ffc62b01a510fcf1934 shared_piece2_sha1=6c8a38957611a2e16702de875c4a5d49cc36de11
+--- PASS: TestUnalignedBoundary (0.27s)
+--- PASS: TestDHTDiscovery (1.03s)
+--- PASS: TestIsolatedPeerStore (0.00s)
+--- PASS: TestGuardTrackerIsolation (0.00s)
+--- PASS: TestDiscoveryResolveAndNegative (0.00s)
+--- PASS: TestPairDiscoveryDHTLoopback (1.06s)
+--- PASS: TestPairDiscoveryPEXLoopback (1.12s)
+--- PASS: TestIsolation (0.00s)
+--- PASS: TestTransfer (0.96s)
+--- PASS: TestBinaries (0.00s)
+--- PASS: TestCLINegative (0.01s)
+--- PASS: TestPairNegative (0.01s)
+--- PASS: TestPairResolveAndMetadata (0.11s)
+--- PASS: TestPairLoopback (1.01s)
+--- PASS: TestPEXDiscovery (1.12s)
+--- PASS: TestFetchTimingAndConcurrency (0.11s)
+PASS
+ok  	yuki-p2p	28.995s

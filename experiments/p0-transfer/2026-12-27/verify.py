@@ -66,6 +66,37 @@ def check_runs(filename, timed):
     print(filename, "6/6 consistent", infohash)
 
 
+def check_repeat_evidence():
+    data = json.loads((ROOT / "timed-results.json").read_text())
+    raw = (ROOT / "timed-output.txt").read_text().strip().split("\n\n")
+    assert len(raw) == len(data["runs"]) == 6
+    for row, block in zip(data["runs"], raw):
+        lines = block.splitlines()
+        assert lines[0] == "## {mode} {sender} -> {receiver}".format(**row)
+        passed, = [line for line in lines if line.startswith("PASS fetch ")]
+        fields = dict(tok.split("=", 1) for tok in passed.split() if "=" in tok)
+        assert fields["infohash"] == data["infohash"] and fields["sha256"] == row["sha256"]
+        assert fields["unused"] == "absent" and fields["selected"] == fields["useful"] == "67108864"
+        assert fields["sources"] == row["source"] + ":67108864"
+        assert fields.get("discovery", "tracker") == row["mode"]
+        if row["mode"] == "dht":
+            assert fields["tracker"] == "off"
+        else:
+            assert fields["dht"] == "off"
+        for key in ("elapsed_seconds", "discovery_seconds", "transfer_seconds",
+                    "throughput_mib_s", "transfer_mib_s"):
+            assert float(fields[key]) == row[key], key
+    tests = (ROOT / "timed-tests.txt").read_text()
+    cases = Counter(re.findall(r"^--- PASS: (Test\w+) ", tests, re.M))
+    assert len(cases) == 17 and set(cases.values()) == {3}
+    for fact in ("completed_pieces=[0 1 2]", "completed_prefix=1036231", "max_chunk_offset=3145728",
+                 "zero_tail_bytes=2151473", "wanted_file_bytes=2109497", "unused_prio=0"):
+        assert tests.count(fact) == 3, fact
+    print("Timed output and three local boundary runs consistent")
+
+
 if __name__ == "__main__":
     check_archive()
     check_runs("results.json", False)
+    check_runs("timed-results.json", True)
+    check_repeat_evidence()
