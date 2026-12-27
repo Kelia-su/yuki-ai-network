@@ -1,0 +1,77 @@
+{
+  "date": "2026-12-27",
+  "architecture": "amd64",
+  "test_base": "f7a1723",
+  "initial_attempt": {
+    "mode": "tracker",
+    "sender": "linux",
+    "receiver": "windows",
+    "result": "timeout",
+    "timeout_seconds": 15,
+    "received_bytes": 41107456
+  },
+  "fetch_timeout_seconds": 60,
+  "seed_timeout_seconds": 70,
+  "runs": [
+    {
+      "mode": "tracker",
+      "sender": "linux",
+      "receiver": "windows",
+      "result": "pass",
+      "source": "Tr",
+      "useful_bytes": 67108864,
+      "unused": "absent",
+      "sha256": "355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956"
+    },
+    {
+      "mode": "tracker",
+      "sender": "windows",
+      "receiver": "linux",
+      "result": "pass",
+      "source": "Tr",
+      "useful_bytes": 67108864,
+      "unused": "absent",
+      "sha256": "355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956"
+    },
+    {
+      "mode": "dht",
+      "sender": "linux",
+      "receiver": "windows",
+      "result": "pass",
+      "source": "Hg",
+      "useful_bytes": 67108864,
+      "unused": "absent",
+      "sha256": "355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956"
+    },
+    {
+      "mode": "dht",
+      "sender": "windows",
+      "receiver": "linux",
+      "result": "pass",
+      "source": "Hg",
+      "useful_bytes": 67108864,
+      "unused": "absent",
+      "sha256": "355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956"
+    },
+    {
+      "mode": "pex",
+      "sender": "linux",
+      "receiver": "windows",
+      "result": "pass",
+      "source": "X",
+      "useful_bytes": 67108864,
+      "unused": "absent",
+      "sha256": "355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956"
+    },
+    {
+      "mode": "pex",
+      "sender": "windows",
+      "receiver": "linux",
+      "result": "pass",
+      "source": "X",
+      "useful_bytes": 67108864,
+      "unused": "absent",
+      "sha256": "355cff2b05f48202f37d7c32f380927a67526783f44b30ae40c76621e13ab956"
+    }
+  ]
+}
